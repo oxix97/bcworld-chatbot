@@ -46,6 +46,18 @@ uv run uvicorn review_chatbot.api:app --host 127.0.0.1 --port 8520 --no-access-l
 npm --prefix web run dev
 ```
 
+## Vercel 배포
+
+Git 연동 프로젝트의 루트는 저장소 최상위로 설정합니다. 웹에서 공용 파일 `data/grades.json`을 참조하므로 `web`만 배포 입력으로 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)에 따라 `web`에서 의존성을 설치하고 빌드한 뒤 `web/dist`만 제공합니다.
+
+운영 API 주소는 Vercel 프로젝트의 Routing Rules에서 관리합니다. 새 프로젝트에서는 `/api/review` 경로와 정확히 일치하는 요청을 백엔드 리뷰 엔드포인트로 전달하는 외부 Rewrite를 설정합니다. 원본의 캐시 정책을 유지하고 세션 응답은 캐시하지 않습니다.
+
+배포 후 Preview와 운영 도메인에서 다음을 확인합니다.
+
+1. 홈이 HTTP 200으로 열리고 `/assets/` 아래의 빌드된 JavaScript를 로드합니다.
+2. `GET /api/review`가 HTTP 200과 JSON을 반환합니다. 같은 브라우저에서 다시 요청해 리뷰 ID가 유지되는지 확인합니다.
+3. 가상 사례로 작성과 초기화를 확인합니다. 실제 모델을 사용하면 요금이 발생할 수 있습니다.
+
 ## 테스트와 평가
 
 ```bash
