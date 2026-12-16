@@ -1,7 +1,6 @@
 import re
 
 from ..domain.models import C, Feedback
-from .prompts import QUESTIONS
 from .schemas import Draft
 
 
@@ -85,9 +84,6 @@ class MockAIClient:
             )
             if re.search(p, x.action)
         ]
-
-    def generate_question(self, key, x=None):
-        return QUESTIONS[key]
 
     def generate_performance(self, x):
         title = (

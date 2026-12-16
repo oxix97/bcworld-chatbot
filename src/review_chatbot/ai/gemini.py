@@ -11,7 +11,7 @@ from ..policies.safety import guard, validate
 from ..policies.writing import unique_sentences
 from .config import ProviderError
 from .corrections import correct
-from .prompts import EXTRACT, OVERALL, QUESTIONS, REVISE, SYSTEM
+from .prompts import EXTRACT, OVERALL, REVISE, SYSTEM
 from .schemas import Analysis, Draft, Message, Revision
 
 logger = logging.getLogger(__name__)
@@ -206,20 +206,6 @@ class GeminiAIClient:
             for k, reason in zip(C, [x.analysis.problem, x.analysis.expertise])
             if reason
         ]
-
-    def generate_question(self, key, x):
-        q = self.ask(
-            "지정된 누락 항목만 묻는 짧고 구체적인 질문 한 문장을 작성한다. 마지막에 물음표 하나만 쓴다.",
-            {
-                "target": key,
-                "example": QUESTIONS[key],
-                "context": x.situation,
-                "action": x.action,
-                "result": x.result,
-            },
-            Message,
-        ).body.strip()
-        return q if q.endswith("?") and q.count("?") == 1 else QUESTIONS[key]
 
     def generate_performance(self, x):
         a = x.analysis

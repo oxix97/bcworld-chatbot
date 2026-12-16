@@ -120,7 +120,8 @@ def test_gemini_flow(monkeypatch):
     assert ai.usage["thinking_tokens"] == 8
 
 
-def test_questions_and_retry(monkeypatch):
+def test_questions_and_retry(monkeypatch, caplog):
+    caplog.set_level("INFO", logger="review_chatbot.ai.gemini")
     monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
     s = ReviewService(
         client=client_for(
@@ -130,12 +131,17 @@ def test_questions_and_retry(monkeypatch):
                 comment="원인을 분석했습니다.",
                 achievement="원인을 분석했습니다.",
             ),
-            {"body": "결산 과정에서 어떤 변화가 있었나요?"},
         )
     )
     assert s.run(P[0], text="결산 때 제가 원인을 분석했습니다.") == "ASK"
-    assert s.r.entries[P[0]].turns[-1].reply.startswith("결산")
-    assert s.ai.usage["attempts"] == 3
+    assert s.r.entries[P[0]].turns[-1].reply == "그 뒤 어떤 변화가 있었나요?"
+    assert s.ai.usage["attempts"] == 2
+    assert "attempt=1 status=429" in caplog.text
+    assert "attempt=2 status=200 elapsed_ms=" in caplog.text
+    assert "purpose=analysis" in caplog.text
+    assert "test-only" not in caplog.text and "결산" not in caplog.text
+    item = s.r.entries[P[0]]
+    assert item.body == "원인을 분석했습니다." and not item.achievement
 
 
 @pytest.mark.parametrize(
@@ -262,7 +268,7 @@ def test_correct_role():
 
 
 def test_vague_improvement_requires_action():
-    s = ReviewService(client=client_for(analysis(), {"body": "어떤 조치를 했나요?"}))
+    s = ReviewService(client=client_for(analysis()))
     assert s.run(P[0], text="전표가 자주 반려되는 문제를 개선했습니다.") == "ASK"
     assert not s.r.entries[P[0]].body
     assert next(iter(s.r.experiences.values())).asked == ["행동"]
