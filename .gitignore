@@ -31,3 +31,21 @@ test-results/
 # Local evaluation reports
 evals/*.json
 outputs/
+
+# Private local material and deployment configuration
+/private/
+/deploy/
+/scripts/
+/.streamlit/
+/compose.yaml
+/requirements.md
+/today.md
+/web/vercel.json
+/output/
+/outputs/
+/evals/baseline/
+
+# Internal documents stay local; only public guides are tracked
+/docs/*
+!/docs/evaluation.md
+!/docs/gemini.md
