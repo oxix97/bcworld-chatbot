@@ -82,7 +82,11 @@ def test_config(monkeypatch):
     assert create_client(Settings()).__class__.__name__ == "MockAIClient"
     monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
     result = TestClient(api.app).get("/api/review")
-    assert result.status_code == 503 and "키" in result.text
+    assert (
+        result.status_code == 503
+        and "관리자" in result.text
+        and "키" not in result.text
+    )
 
 
 def test_gemini_flow(monkeypatch):
@@ -296,7 +300,7 @@ def test_503_retry_preserves_state(monkeypatch):
     s = ReviewService(client=client_for(503, analysis(), 503, 503))
     s.run(P[0], text="결산 원인을 분석해 누락을 발견했습니다.")
     before = s.r.model_copy(deep=True)
-    with pytest.raises(ProviderError, match="503"):
+    with pytest.raises(ProviderError, match="잠시 후"):
         s.run(P[0], text="결과 보완")
     assert s.r == before and s.ai.usage["attempts"] == 4
 
