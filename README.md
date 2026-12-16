@@ -50,13 +50,11 @@ npm --prefix web run dev
 
 Git 연동 프로젝트의 루트는 저장소 최상위로 설정합니다. 웹에서 공용 파일 `data/grades.json`을 참조하므로 `web`만 배포 입력으로 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)에 따라 `web`에서 의존성을 설치하고 빌드한 뒤 `web/dist`만 제공합니다.
 
-운영 API 주소는 Vercel 프로젝트의 Routing Rules에서 관리합니다. 새 프로젝트에서는 `/api/review` 경로와 정확히 일치하는 요청을 백엔드 리뷰 엔드포인트로 전달하는 외부 Rewrite를 설정합니다. 원본의 캐시 정책을 유지하고 세션 응답은 캐시하지 않습니다.
+[vercel.json](vercel.json)은 `/api/review`만 운영 리뷰 API로 전달합니다. 같은 경로의 Dashboard Routing Rule을 별도로 추가하지 않습니다.
 
-배포 후 Preview와 운영 도메인에서 다음을 확인합니다.
-
-1. 홈이 HTTP 200으로 열리고 `/assets/` 아래의 빌드된 JavaScript를 로드합니다.
-2. `GET /api/review`가 HTTP 200과 JSON을 반환합니다. 같은 브라우저에서 다시 요청해 리뷰 ID가 유지되는지 확인합니다.
-3. 가상 사례로 작성과 초기화를 확인합니다. 실제 모델을 사용하면 요금이 발생할 수 있습니다.
+1. 저장소 루트에서 `npm --prefix web ci`와 `npm --prefix web run build`를 실행합니다. `web/dist/index.html`과 참조된 `/assets/` 파일이 생성됐는지 확인합니다.
+2. Preview에서는 정적 HTML과 번들만 확인합니다. Preview도 운영 리뷰 API를 향하며, `GET /api/review`는 세션을 생성할 수 있습니다. 앱 자동 초기 요청을 포함한 운영 API 호출은 하지 않습니다.
+3. 세션 유지·작성·초기화는 모의 API 또는 격리된 스테이징에서 가상 데이터로 검증합니다.
 
 ## 테스트와 평가
 
