@@ -231,7 +231,7 @@ class ReviewService:
                 reply = self.ask_skill(gap, x)
             else:
                 x.asked = [*x.asked, gap]
-                reply = self.ai.generate_question(gap, x)
+                reply = QUESTIONS[gap]
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
         safety.validate(reply, f"{x.facts} {x.situation} {x.task} {e.body}")
