@@ -1,0 +1,100 @@
+import json
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..ai.schemas import Analysis
+from .enums import Action, Quality, Status
+
+DATA = Path(__file__).resolve().parents[3] / "data"
+criteria = json.loads((DATA / "competencies.json").read_text())
+GRADES = json.loads((DATA / "grades.json").read_text())
+P = ["성과 1", "성과 2"]
+C = list(criteria["active"])
+O = "종합평가"
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(validate_assignment=True, extra="forbid")
+
+
+class UserContext(Model):
+    department: str
+    role: str
+    evaluation_type: str
+
+
+class Experience(Model):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    situation: str = ""
+    task: str = ""
+    team_action: str = ""
+    action: str = ""
+    result: str = ""
+    asked: list[str] = Field(default_factory=list, max_length=3)
+    revision: int = 0
+    conflict: bool = False
+    analysis: Analysis | None = Field(default=None, exclude=True)
+
+    @property
+    def facts(self):
+        return " ".join(filter(None, [self.team_action, self.action, self.result]))
+
+
+class Feedback(Model):
+    evidence: str = ""
+    suggestion: str = ""
+
+
+class Turn(Model):
+    message: str
+    action: Action
+    reply: str
+
+
+class Entry(Model):
+    source: str = ""
+    body: str = ""
+    proposal: str = ""
+    edited: bool = False
+    status: Status = "EDITING"
+    quality: Quality = "EMPTY"
+    grade: Literal["S", "A", "B", "C", "D"] | None = None
+    turns: list[Turn] = []
+    feedback: Feedback = Feedback()
+
+
+class Performance(Entry):
+    title: str = ""
+    achievement: str = ""
+
+
+class Competency(Entry):
+    criteria_version: str = criteria["version"]
+
+
+class Overall(Entry):
+    sources: list[str] = []
+
+
+class Review(Model):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    user: UserContext = Field(
+        default_factory=lambda: UserContext.model_validate_json(
+            (DATA / "user.json").read_text()
+        )
+    )
+    experiences: dict[str, Experience] = {}
+    entries: dict[str, Performance | Competency | Overall] = Field(
+        default_factory=lambda: {
+            **{k: Performance() for k in P},
+            **{k: Competency() for k in C},
+            O: Overall(),
+        }
+    )
+
+    @property
+    def count(self):
+        return sum(self.entries[k].status == "CONFIRMED" for k in C)

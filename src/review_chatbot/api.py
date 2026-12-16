@@ -1,0 +1,148 @@
+from pathlib import Path
+from secrets import token_urlsafe
+from time import monotonic
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from .ai.config import ProviderError, Settings, create_client
+from .domain.models import C, O, P, criteria
+from .examples import EXAMPLES
+from .services.review import ReviewService
+
+app = FastAPI()
+settings = Settings.load()
+pending = set()
+
+
+@app.exception_handler(ProviderError)
+async def provider_error(req, exc):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+sessions: dict[str, tuple[float, ReviewService]] = {}
+
+
+class Command(BaseModel):
+    key: str
+    op: Literal[
+        "chat",
+        "link",
+        "new",
+        "feedback",
+        "skip",
+        "edit",
+        "grade",
+        "confirm",
+        "accept",
+        "overall",
+        "apply",
+        "keep",
+        "revise",
+    ]
+    text: str = Field(default="", max_length=3000)
+    source: str = ""
+
+
+def current(req, res, reset=False):
+    now = monotonic()
+    for k, (ts, _) in list(sessions.items()):
+        if now - ts > 3600:
+            del sessions[k]
+    sid = req.cookies.get("bc_review", "")
+    if sid in pending:
+        raise HTTPException(409, "이전 요청을 처리 중입니다.")
+    if reset:
+        sessions.pop(sid, None)
+    if sid not in sessions:
+        if req.method == "POST" and not reset:
+            raise HTTPException(409, "세션이 만료됐습니다. 새로고침하세요.")
+        if len(sessions) >= 100:
+            raise HTTPException(503, "세션 한도 초과")
+        sid = token_urlsafe()
+        res.set_cookie("bc_review", sid, httponly=True, samesite="strict")
+        sessions[sid] = (now, ReviewService(client=create_client(settings)))
+    s = sessions[sid][1]
+    sessions[sid] = (now, s)
+    res.headers["Cache-Control"] = "no-store"
+    return s
+
+
+def view(s):
+    return {
+        "review": s.r,
+        "provider": settings.provider,
+        "model": getattr(s.ai, "last_model", settings.model)
+        if settings.provider == "gemini"
+        else "Mock AI",
+        "level": settings.level if settings.provider == "gemini" else None,
+        "usage": getattr(s.ai, "usage", {}),
+        "reasons": {
+            p: dict(zip(C, [a.problem, a.expertise]))
+            for p in s.confirmed(P)
+            if (a := s.r.experiences[s.r.entries[p].source].analysis)
+        },
+        "count": s.r.count,
+        "criteria": criteria,
+        "examples": dict(zip(P, EXAMPLES)),
+        "recommendations": {
+            p: s.ai.recommend_competencies(s.r.experiences[s.r.entries[p].source])
+            for p in s.confirmed(P)
+        },
+    }
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/review")
+async def read(req: Request, res: Response):
+    return view(current(req, res))
+
+
+@app.delete("/api/review")
+async def reset(req: Request, res: Response):
+    return view(current(req, res, True))
+
+
+@app.post("/api/review")
+async def update(c: Command, req: Request, res: Response):
+    s = current(req, res)
+    k, op = c.key, c.op
+    if (
+        k not in s.r.entries
+        or (c.text and op not in ("chat", "edit", "grade"))
+        or (op == "overall" and k != O)
+        or (op in ("new", "link") and k not in C)
+        or (op == "link" and c.source not in P)
+        or (op == "grade" and c.text not in ["", *"SABCD"])
+    ):
+        raise HTTPException(400, "평가 항목을 확인하세요.")
+    sid = req.cookies["bc_review"]
+    pending.add(sid)
+    try:
+        code = await run_in_threadpool(s.run, k, op, c.text, c.source)
+    except ValidationError:
+        raise HTTPException(422, "응답 형식 오류") from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    finally:
+        pending.discard(sid)
+    if code == "MASK":
+        raise HTTPException(400, "민감정보를 제거하고 다시 입력하세요.")
+    if code == "REDIRECT":
+        raise HTTPException(
+            400, "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
+        )
+    return view(s)
+
+
+dist = Path(__file__).resolve().parents[2] / "web/dist"
+if dist.exists():
+    app.mount("/", StaticFiles(directory=dist, html=True))

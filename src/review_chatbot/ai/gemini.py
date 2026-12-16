@@ -1,0 +1,242 @@
+import json
+import re
+from time import monotonic, sleep
+
+import httpx
+from pydantic import ValidationError
+
+from ..domain.models import C, Feedback
+from ..policies.safety import guard, validate
+from .config import ProviderError
+from .corrections import correct
+from .prompts import EXTRACT, OVERALL, QUESTIONS, REVISE, SYSTEM
+from .schemas import Analysis, Draft, Message, Revision
+
+
+class GeminiAIClient:
+    def __init__(self, config, transport=None):
+        self.config = config
+        self.transport = transport
+        self.last_model = config.model
+        self.usage = {
+            "attempts": 0,
+            "elapsed_ms": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+
+    def ask(self, task, payload, schema):
+        cfg = self.config
+        text = json.dumps(payload, ensure_ascii=False)
+        if guard(text) == "MASK":
+            raise ValueError("민감정보를 제거하세요.")
+        body = {
+            "systemInstruction": {"parts": [{"text": SYSTEM + "\n" + task}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": schema.model_json_schema(),
+                "thinkingConfig": {"thinkingLevel": cfg.level.upper()},
+            },
+        }
+        start = monotonic()
+        try:
+            with httpx.Client(
+                transport=self.transport, timeout=cfg.timeout, trust_env=False
+            ) as client:
+                model = cfg.model
+                for attempt in range(cfg.retries + 1 + int(bool(cfg.fallback))):
+                    self.last_model = model
+                    self.usage["attempts"] += 1
+                    try:
+                        response = client.post(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                            headers={"x-goog-api-key": cfg.key.get_secret_value()},
+                            json=body,
+                        )
+                    except httpx.TransportError:
+                        if model != cfg.model or attempt >= cfg.retries:
+                            raise ProviderError(
+                                "Gemini 연결 실패 또는 시간 초과입니다. 다시 시도하세요."
+                            ) from None
+                    else:
+                        if response.is_success:
+                            return self.parse(response.json(), schema)
+                        if (
+                            response.status_code == 429
+                            and cfg.fallback
+                            and model == cfg.model
+                            and model != cfg.fallback
+                        ):
+                            model = cfg.fallback
+                            continue
+                        if (
+                            model != cfg.model
+                            or response.status_code
+                            not in (408, 429, 500, 502, 503, 504)
+                            or attempt >= cfg.retries
+                        ):
+                            raise ProviderError(
+                                f"Gemini 요청 실패 (HTTP {response.status_code}). 키, 모델과 할당량을 확인하세요."
+                            )
+                    sleep(0.5 * 2**attempt)
+        except (
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            ValidationError,
+            httpx.HTTPError,
+        ):
+            raise ProviderError(
+                "Gemini 응답을 검증할 수 없습니다. 기존 내용을 유지합니다."
+            ) from None
+        finally:
+            self.usage["elapsed_ms"] += round((monotonic() - start) * 1000)
+
+    def parse(self, data, schema):
+        usage = data.get("usageMetadata", {})
+        for metric, field in [
+            ("input_tokens", "promptTokenCount"),
+            ("output_tokens", "candidatesTokenCount"),
+            ("thinking_tokens", "thoughtsTokenCount"),
+        ]:
+            self.usage[metric] += int(usage.get(field, 0))
+        candidate = data["candidates"][0]
+        if candidate.get("finishReason") != "STOP":
+            raise ProviderError("Gemini가 답변을 완료하지 못했습니다.")
+        raw = "".join(
+            p["text"] for p in candidate["content"]["parts"] if not p.get("thought")
+        )
+        return schema.model_validate_json(raw, strict=True)
+
+    def extract_evidence(self, x, text):
+        previous = x.model_dump(
+            include={
+                "situation",
+                "task",
+                "team_action",
+                "action",
+                "result",
+                "conflict",
+                "asked",
+            }
+        )
+        a = correct(x.analysis, text) or self.ask(
+            EXTRACT, {"previous": previous, "input": text}, Analysis
+        )
+        if a.reject:
+            raise ValueError("실제로 수행한 업무를 입력하세요.")
+        if a.multiple:
+            raise ValueError(
+                "목표가 다른 업무가 함께 있습니다. 먼저 작성할 업무 하나를 남겨 보내세요. 같은 목표라면 공통 목표를 덧붙여 주세요."
+            )
+        if (
+            not x.action
+            and re.search(r"(개선|해결)(했|하였|함)", text)
+            and not re.search(
+                r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인했|도입|변경|자동화|수정|추가|적용|점검|검증|정비|설계|교육|협의|구축|개발",
+                text,
+            )
+        ):
+            x.situation = text
+            x.analysis = None
+            return x
+        if a.conflict:
+            x.conflict = True
+            return x
+        team = re.search(r"(체크리스트|확인표)(?:는|를) 팀이 (?:만들|제작|작성)", text)
+        if team:
+            x.team_action = f"{team[1]} 제작은 팀이 담당했습니다."
+        elif re.search(r"(?:체크리스트|확인표)(?:는|를) (?:제가|저는|직접)", text):
+            x.team_action = ""
+        if x.team_action:
+            # A competency answer supplements the actor's actions, not the observed outcome.
+            if x.result and not re.search(
+                r"줄었|감소|증가|늘었|정정|건으로|수정됐", text
+            ):
+                a.result = x.result
+            a.achievement = " ".join(filter(None, [x.team_action, a.result]))
+            if a.action.startswith(x.team_action.removesuffix("습니다.") + "고 저는 "):
+                a.action = a.comment
+            if "원인" not in text + x.action and "원인" in a.problem_comment:
+                a.problem_comment = a.comment
+        facts = f"{x.situation} {x.task} {x.facts} {text}"
+        for value in a.model_dump().values():
+            if isinstance(value, str):
+                validate(value, facts)
+        if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
+            a.title = a.title.strip() or "업무 수행 내역"
+            a.achievement = a.achievement.strip() or " ".join(
+                filter(None, [a.action, a.result])
+            )
+            a.comment = a.comment.strip() or a.achievement
+        if a.action and (
+            (a.problem and not a.problem_comment.strip())
+            or (a.expertise and not a.expertise_comment.strip())
+        ):
+            raise ProviderError("역량 행동에 대응하는 문안이 없습니다.")
+        for attr in ("situation", "task", "action", "result", "conflict"):
+            setattr(x, attr, getattr(a, attr))
+        x.analysis = a
+        return x
+
+    def recommend_competencies(self, x):
+        if not x.analysis or not x.action:
+            return []
+        return [
+            k
+            for k, reason in zip(C, [x.analysis.problem, x.analysis.expertise])
+            if reason
+        ]
+
+    def generate_question(self, key, x):
+        q = self.ask(
+            "지정된 누락 항목만 묻는 짧고 구체적인 질문 한 문장을 작성한다. 마지막에 물음표 하나만 쓴다.",
+            {
+                "target": key,
+                "example": QUESTIONS[key],
+                "context": x.situation,
+                "action": x.action,
+                "result": x.result,
+            },
+            Message,
+        ).body.strip()
+        return q if q.endswith("?") and q.count("?") == 1 else QUESTIONS[key]
+
+    def generate_performance(self, x):
+        a = x.analysis
+        return Draft(body=a.comment, title=a.title, achievement=a.achievement)
+
+    def generate_competency(self, x, key):
+        a = x.analysis
+        return Draft(body=a.problem_comment if key == C[0] else a.expertise_comment)
+
+    def generate_feedback(self, x, gap):
+        return Feedback(
+            evidence=x.action,
+            suggestion=x.analysis.feedback
+            if x.analysis
+            else "업무 사례를 먼저 작성하세요.",
+        )
+
+    def review_feedback(self, x, body, key):
+        answer = self.ask(
+            "항목에 맞게 문안의 구체성, 사실 일치와 개인 기여를 검토한다. 잘한 점과 보완할 근거를 간결한 평서문으로 제시한다.",
+            {"area": key, "facts": x.facts, "draft": body},
+            Message,
+        )
+        validate(answer.body, x.facts + " " + body)
+        return Feedback(evidence=x.action, suggestion=answer.body)
+
+    def generate_overall(self, items):
+        return Draft(body=self.ask(OVERALL, items, Message).body)
+
+    def revise_draft(self, body, facts="", instruction=""):
+        a = self.ask(
+            REVISE, {"draft": body, "facts": facts, "request": instruction}, Revision
+        )
+        validate(a.reason, facts + " " + body)
+        return Draft(body=a.body, reason=a.reason)

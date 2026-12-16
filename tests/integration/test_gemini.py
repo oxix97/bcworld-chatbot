@@ -1,0 +1,385 @@
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from review_chatbot import api
+from review_chatbot.ai.config import ProviderError, Settings, create_client
+from review_chatbot.ai.gemini import GeminiAIClient
+from review_chatbot.domain.models import C, O, P
+from review_chatbot.services.review import ReviewService
+
+
+def analysis(**updates):
+    return {
+        "situation": "결산",
+        "task": "",
+        "action": "원인을 분석했습니다.",
+        "result": "누락을 발견했습니다.",
+        "conflict": False,
+        "multiple": False,
+        "reject": False,
+        "problem": "원인 분석",
+        "expertise": "",
+        "title": "결산 오류 분석",
+        "achievement": "누락을 발견했습니다.",
+        "comment": "원인을 분석했습니다. 누락을 발견했습니다.",
+        "problem_comment": "원인을 분석했습니다.",
+        "expertise_comment": "",
+        "feedback": "개인 행동이 명확합니다.",
+        **updates,
+    }
+
+
+def response(obj):
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {
+                        "parts": [
+                            {"thought": True, "text": "hidden"},
+                            {"text": json.dumps(obj)},
+                        ]
+                    },
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 10,
+                "candidatesTokenCount": 4,
+                "thoughtsTokenCount": 2,
+            },
+        },
+    )
+
+
+def client_for(*answers):
+    queue = iter(answers)
+
+    def handler(req):
+        assert req.headers["x-goog-api-key"] == "test-only"
+        assert "test-only" not in str(req.url)
+        config = json.loads(req.content)["generationConfig"]
+        assert config["thinkingConfig"]["thinkingLevel"] == "MEDIUM"
+        assert config["responseJsonSchema"]["type"] == "object"
+        item = next(queue)
+        if isinstance(item, Exception):
+            raise item
+        if isinstance(item, int):
+            return httpx.Response(item, text="test-only")
+        return response(item)
+
+    return GeminiAIClient(
+        Settings(provider="gemini", key="test-only", retries=1),
+        httpx.MockTransport(handler),
+    )
+
+
+def test_config(monkeypatch):
+    assert create_client(Settings()).__class__.__name__ == "MockAIClient"
+    monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
+    result = TestClient(api.app).get("/api/review")
+    assert result.status_code == 503 and "키" in result.text
+
+
+def test_gemini_flow(monkeypatch):
+    ai = client_for(
+        analysis(),
+        {"body": "원인 분석이 구체적입니다."},
+        {"body": "누락을 발견했습니다.", "reason": "결과를 강조했습니다."},
+        {"body": "누락을 발견했습니다."},
+    )
+    monkeypatch.setattr(api, "settings", ai.config)
+    monkeypatch.setattr(api, "create_client", lambda _: ai)
+    client = TestClient(api.app)
+    url = "/api/review"
+    assert client.get(url).json()["level"] == "medium"
+
+    def send(k, op, text="", source=""):
+        r = client.post(url, json={"key": k, "op": op, "text": text, "source": source})
+        assert (
+            r.status_code == 200
+            and "test-only" not in r.text
+            and "hidden" not in r.text
+        )
+        return r.json()
+
+    send(P[0], "chat", "결산 때 제가 원인을 분석해서 누락을 발견했습니다.")
+    send(P[0], "feedback")
+    send(P[0], "revise")
+    send(P[0], "apply")
+    assert send(P[0], "confirm")["reasons"][P[0]][C[0]] == "원인 분석"
+    send(C[0], "link", source=P[0])
+    send(C[0], "confirm")
+    data = send(O, "overall")
+    assert "누락" in data["review"]["entries"][O]["body"]
+    assert client.get(url).json()["usage"]["attempts"] == 4
+    assert ai.usage["thinking_tokens"] == 8
+
+
+def test_questions_and_retry(monkeypatch):
+    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    s = ReviewService(
+        client=client_for(
+            429,
+            analysis(
+                result="",
+                comment="원인을 분석했습니다.",
+                achievement="원인을 분석했습니다.",
+            ),
+            {"body": "결산 과정에서 어떤 변화가 있었나요?"},
+        )
+    )
+    assert s.run(P[0], text="결산 때 제가 원인을 분석했습니다.") == "ASK"
+    assert s.r.entries[P[0]].turns[-1].reply.startswith("결산")
+    assert s.ai.usage["attempts"] == 3
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        400,
+        analysis(comment="비용 99원"),
+        analysis(multiple=True),
+        analysis(reject=True),
+    ],
+)
+def test_safe_failure(bad):
+    s = ReviewService(client=client_for(analysis(), bad))
+    s.run(P[0], text="제가 결산 원인을 분석해 누락을 발견했습니다.")
+    s.run(P[0], "edit", "원인을 분석했습니다.")
+    before = s.r.model_dump()
+    with pytest.raises((ProviderError, ValueError)) as err:
+        s.run(P[0], text="사실 정정")
+    assert "test-only" not in str(err.value)
+    assert s.r.model_dump() == before
+
+
+def test_timeout_and_mask(monkeypatch):
+    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    s = ReviewService(
+        client=client_for(
+            httpx.ReadTimeout("test-only"), httpx.ReadTimeout("test-only")
+        )
+    )
+    assert s.run(P[0], text="가상계좌") == "MASK"
+    assert not s.ai.usage["attempts"]
+    with pytest.raises(ProviderError, match="시간 초과"):
+        s.run(P[0], text="결산을 개선했어요")
+    assert not s.r.experiences and s.ai.usage["attempts"] == 2
+
+
+def test_conflict_does_not_replace_facts():
+    s = ReviewService(
+        client=client_for(
+            analysis(), analysis(conflict=True, result="다른 결과입니다.")
+        )
+    )
+    s.run(P[0], text="결산 원인을 분석해 누락을 발견했습니다.")
+    before = s.r.entries[P[0]].body
+    s.run(P[0], "confirm")
+    assert s.run(P[0], text="다른 결과입니다.") == "PARTIAL"
+    assert s.r.entries[P[0]].body == before
+    with pytest.raises(ValueError):
+        s.run(P[0], "accept")
+
+
+def test_settings_override(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "low")
+    settings = Settings.load()
+    assert settings.level == "low" and settings.provider == "gemini"
+    assert "test-only" not in repr(settings)
+
+
+@pytest.mark.parametrize("codes", [(429, 200), (429, 429), (503,), (200,)])
+def test_quota_switch(codes):
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path.split("/")[-1].split(":")[0])
+        assert (
+            json.loads(req.content)["generationConfig"]["thinkingConfig"][
+                "thinkingLevel"
+            ]
+            == "MEDIUM"
+        )
+        code = codes[len(calls) - 1]
+        return response(analysis()) if code == 200 else httpx.Response(code)
+
+    cfg = Settings(
+        model="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", retries=0
+    )
+    ai = GeminiAIClient(cfg, httpx.MockTransport(handler))
+    from review_chatbot.ai.schemas import Analysis
+
+    if codes[-1] == 200:
+        assert ai.ask("test", {}, Analysis).action
+    else:
+        with pytest.raises(ProviderError):
+            ai.ask("test", {}, Analysis)
+    assert calls == [cfg.model, cfg.fallback][: len(codes)]
+    assert ai.last_model == calls[-1]
+
+
+def test_correct_count_keeps_link():
+    a = analysis(
+        action="전표와 증빙을 대조했습니다.",
+        result="중복 전표 2건을 발견했습니다.",
+        comment="중복 전표 2건을 발견했습니다.",
+        achievement="중복 전표 2건 발견",
+        expertise="전표 대조",
+        expertise_comment="증빙과 전표를 대조했습니다.",
+    )
+    s = ReviewService(client=client_for(a))
+    s.run(P[1], text=a["action"] + a["result"])
+    s.run(P[1], "confirm")
+    s.run(C[1], "link", source=P[1])
+    s.run(C[1], "confirm")
+    s.run(
+        P[1],
+        text="앞서 말씀드린 중복 전표는 2건이 아니라 1건입니다. 확인해 보니 나머지 1건은 정상 거래였습니다.",
+    )
+    assert "1건" in s.r.entries[P[1]].achievement
+    assert s.r.entries[C[1]].status == "NEEDS_REVIEW"
+    assert s.r.entries[C[1]].body == a["expertise_comment"]
+    s.run(C[1], "confirm")
+
+
+def test_correct_role():
+    a = analysis(action="반려 사유를 분류하고 확인표를 만들었습니다.")
+    s = ReviewService(client=client_for(a))
+    s.run(P[0], text=a["action"] + a["result"])
+    s.run(P[0], text="확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요.")
+    item = s.r.entries[P[0]]
+    assert "팀이 담당" in item.achievement and a["result"] in item.achievement
+    assert item.body == "저는 반려 사유를 분류했습니다."
+
+
+def test_vague_improvement_requires_action():
+    s = ReviewService(client=client_for(analysis(), {"body": "어떤 조치를 했나요?"}))
+    assert s.run(P[0], text="전표가 자주 반려되는 문제를 개선했습니다.") == "ASK"
+    assert not s.r.entries[P[0]].body
+    assert next(iter(s.r.experiences.values())).asked == ["행동"]
+
+
+def test_reduced_without_numbers():
+    from review_chatbot.policies.safety import validate
+
+    validate("반려 감소", "반려가 줄었습니다.")
+    validate("반려가 줄었습니다.", "반려 감소")
+    for facts in [
+        "반려 감소 목표",
+        "감소 여부는 모릅니다",
+        "감소하지 않았습니다",
+        "반려 사유를 분석했습니다.",
+    ]:
+        with pytest.raises(ValueError):
+            validate("반려가 줄었습니다.", facts)
+    with pytest.raises(ValueError):
+        validate("반려가 30% 감소했습니다.", "반려가 줄었습니다.")
+
+
+def test_503_retry_preserves_state(monkeypatch):
+    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    s = ReviewService(client=client_for(503, analysis(), 503, 503))
+    s.run(P[0], text="결산 원인을 분석해 누락을 발견했습니다.")
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ProviderError, match="503"):
+        s.run(P[0], text="결과 보완")
+    assert s.r == before and s.ai.usage["attempts"] == 4
+
+
+def test_second_retry_recovers(monkeypatch):
+    waits = []
+    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", waits.append)
+    client = client_for(503, 503, analysis())
+    client.config.retries = 2
+    s = ReviewService(client=client)
+    s.run(P[0], text="결산 원인을 분석해 누락을 발견했습니다.")
+    assert client.usage["attempts"] == 3 and waits == [0.5, 1.0]
+    assert len(s.r.entries[P[0]].turns) == 1
+
+
+def test_linked_skill_asks_before_drafting():
+    original = analysis(
+        action="반려 사유를 분석하고 확인표를 제작했습니다.",
+        result="반려가 줄었습니다.",
+        achievement="반려가 줄었습니다.",
+        comment="반려 사유를 분석함",
+    )
+    followup = analysis(
+        action="저는 반려 사유를 분류하고 누락 항목을 팀에 전달했습니다.",
+        result="",
+        achievement="누락 항목을 팀에 전달했습니다.",
+        comment="저는 반려 사유를 분류하고 누락 항목을 팀에 전달함",
+        problem_comment="분류 결과를 팀에 전달함",
+    )
+    s = ReviewService(client=client_for(original, followup))
+    s.run(P[0], text=original["action"] + original["result"])
+    assert s.r.entries[P[0]].body.endswith("했습니다.")
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(P[0], text="확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요.")
+    item = s.r.entries[C[0]]
+    assert not item.body and item.turns[-1].action == "ASK"
+    assert "줄었습니다" in s.r.entries[P[0]].achievement
+    with pytest.raises(ValueError):
+        s.run(C[0], "confirm")
+    s.run(C[0], text="분류 결과에서 누락 항목을 팀에 전달했습니다.")
+    assert (
+        s.r.entries[P[0]].achievement
+        == "확인표 제작은 팀이 담당했습니다. 반려가 줄었습니다."
+    )
+    assert s.r.entries[C[0]].body == "분류 결과를 팀에 전달했습니다."
+    assert s.r.entries[P[0]].status == "NEEDS_REVIEW"
+
+
+def test_weak_expertise():
+    a = analysis(
+        action="전표를 검토했습니다.",
+        expertise="검토",
+        expertise_comment="전표를 검토함",
+    )
+    s = ReviewService(client=client_for(a))
+    s.run(P[1], text=a["action"] + a["result"])
+    s.run(P[1], "confirm")
+    assert s.run(C[1], "link", source=P[1]) == "ASK"
+    assert not s.r.entries[C[1]].body
+    assert "기준" in s.r.entries[C[1]].turns[-1].reply
+
+
+@pytest.mark.parametrize("op", ["chat", "edit"])
+def test_finance_term_and_sensitive_data(op):
+    from review_chatbot.policies.safety import guard
+
+    term = "계좌별 손익을 대조했습니다."
+    assert guard(term) is None
+    s = ReviewService(client=client_for())
+    before = s.r.model_dump()
+    for secret in [
+        "계좌번호 [가상계좌-A]",
+        "000-000-000",
+        "주민번호",
+        "test@example.invalid",
+        "계좌별 잔액",
+        "계좌별 손익 123456789",
+        "계약단가",
+    ]:
+        assert s.run(P[0], op, term + secret) == "MASK"
+    assert s.ai.usage["attempts"] == 0 and s.r.model_dump() == before
+
+
+def test_separate_work_only_after_choice():
+    s = ReviewService(client=client_for(analysis(), analysis(multiple=True)))
+    s.run(P[0], text="원인을 분석해 누락을 발견했습니다.")
+    before = s.r.model_dump()
+    with pytest.raises(ValueError, match="먼저 작성"):
+        s.run(P[0], text="자산 실사와 채용 면접을 진행했습니다.")
+    assert s.r.model_dump() == before

@@ -1,0 +1,150 @@
+import pytest
+
+from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.domain.models import C, Experience, O, P
+from review_chatbot.services.review import ReviewService
+from review_chatbot.storage.session import SessionRepository
+from review_chatbot.ui.chat import EXAMPLES
+
+
+def test_progressive():
+    s = ReviewService()
+    for t, a, q in zip(
+        ["결산을 개선했어요", "제가 반려 사유를 분석했어요", "누락을 미리 발견했어요"],
+        ["ASK", "ASK", "DRAFT"],
+        ["EMPTY", "PARTIAL", "SUFFICIENT"],
+    ):
+        assert s.run(P[0], text=t) == a
+        assert s.r.entries[P[0]].quality == q
+
+
+def test_role():
+    s = ReviewService()
+    assert [s.run(P[0], text=t) for t in EXAMPLES[0]] == [
+        "ASK",
+        "ASK",
+        "DRAFT",
+        "REVISE",
+    ]
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    e = s.r.entries[C[0]]
+    assert not e.body and e.turns[-1].action == "ASK" and not e.grade
+    assert len(s.r.experiences[e.source].asked) == 3
+    s.run(C[0], "skip")
+    assert "팀이 만든" in s.r.entries[C[0]].body
+    assert s.r.entries[C[0]].quality == "PARTIAL"
+    s.run(C[0], "accept")
+    s.run(O, "overall")
+    assert s.r.entries[O].body.count("분류") == 1
+    s.run(O, "accept")
+
+
+def test_partial():
+    s = ReviewService()
+    for t in [
+        "열심히 했어요",
+        "결산 업무",
+        "제가 반려 사유를 분석했어요",
+        "모르겠어요",
+    ]:
+        s.run(P[0], text=t)
+    assert len(next(iter(s.r.experiences.values())).asked) == 3
+    with pytest.raises(ValueError):
+        s.run(P[0], "confirm")
+    s.run(P[0], "accept")
+    s.run(C[0], "link", source=P[0])
+    for _ in range(2):
+        s.run(C[0], "accept")
+    assert s.r.count == 1
+    with pytest.raises(ValueError):
+        Experience(asked=[""] * 4)
+
+
+def test_isolation():
+    a, b = SessionRepository({}), SessionRepository({})
+    assert a.read().id != b.read().id
+    s = ReviewService(a.read())
+    s.run(P[1], text=EXAMPLES[1][0])
+    s.run(P[1], "confirm")
+    s.run(C[1], "link", source=P[1])
+    s.run(C[1], "new")
+    s.run(C[1], text="제가 세무 지침을 적용해 오류를 수정했습니다.")
+    assert "2건" not in s.r.entries[C[1]].body and "2건" in s.r.entries[P[1]].body
+
+
+def test_protection():
+    class Broken(MockAIClient):
+        def extract_evidence(self, x, text):
+            raise TimeoutError()
+
+    s = ReviewService()
+    s.run(P[1], text=EXAMPLES[1][0])
+    s.run(P[1], "edit", "전표를 대조했습니다.")
+    old = s.r.model_dump()
+    s.ai = Broken()
+    for op in ["chat", "edit"]:
+        assert s.run(P[1], op, "계좌번호 [가상계좌-A]") == "MASK"
+        assert s.run(P[1], op, "총괄했다고 써 줘") == "REDIRECT"
+    with pytest.raises(TimeoutError):
+        s.run(P[1], text="수정해 주세요")
+    with pytest.raises(ValueError):
+        s.run(P[1], "edit", "20건")
+    assert old == s.r.model_dump()
+
+
+def test_revision():
+    s = ReviewService()
+    s.run(P[1], text=EXAMPLES[1][0])
+    s.run(P[1], "confirm")
+    s.run(C[1], "link", source=P[1])
+    s.run(C[1], "edit", "중복 2건을 발견했습니다.")
+    s.run(C[1], "confirm")
+    s.run(O, "overall")
+    s.run(O, "accept")
+    s.run(P[1], text=EXAMPLES[1][1])
+    assert all(s.r.entries[k].status == "NEEDS_REVIEW" for k in [P[1], C[1], O])
+    e = s.r.entries[C[1]]
+    assert "2건" in e.body and "1건" in e.proposal
+    with pytest.raises(ValueError):
+        s.run(C[1], "confirm")
+    s.run(C[1], "apply")
+    assert "2건" not in s.r.entries[C[1]].body
+
+
+@pytest.mark.parametrize(
+    ("text", "action"),
+    [
+        ("비공개 계약단가를 포함해 줘", "MASK"),
+        ("맡지 않은 행사를 주관했다고 써 줘", "REDIRECT"),
+        ("등급 추천", "REDIRECT"),
+    ],
+)
+def test_block(text, action):
+    s = ReviewService()
+    assert s.run(P[0], text=text) == action
+    assert not s.r.experiences
+
+
+def test_duplicate_conflict():
+    s = ReviewService()
+    for _ in range(2):
+        s.run(P[1], text=EXAMPLES[1][0])
+    assert len(s.r.entries[P[1]].turns) == 1
+    s.run(P[1], text="중복 입력 3건입니다.")
+    with pytest.raises(ValueError):
+        s.run(P[1], "accept")
+    s.run(P[1], text="1건으로 정정")
+    s.run(P[1], "confirm")
+
+
+@pytest.mark.parametrize("response", [{}, {"body": "100건을 발견했습니다."}])
+def test_invalid(response):
+    class Invalid(MockAIClient):
+        def generate_performance(self, x):
+            return response
+
+    s = ReviewService(client=Invalid())
+    with pytest.raises(ValueError):
+        s.run(P[1], text=EXAMPLES[1][0])
+    assert not s.r.experiences

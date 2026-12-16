@@ -1,0 +1,123 @@
+{
+  "review": {
+    "id": "preview",
+    "user": {
+      "department": "가상 부서",
+      "role": "팀원",
+      "evaluation_type": "셀프 평가"
+    },
+    "experiences": {},
+    "entries": {
+      "성과 1": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "title": "",
+        "achievement": ""
+      },
+      "성과 2": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "title": "",
+        "achievement": ""
+      },
+      "문제해결능력": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v1 · 공식 확인 전"
+      },
+      "전문성": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v1 · 공식 확인 전"
+      },
+      "종합평가": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "sources": []
+      }
+    }
+  },
+  "provider": "mock",
+  "model": "화면 미리보기",
+  "level": null,
+  "usage": {},
+  "reasons": {},
+  "count": 0,
+  "criteria": {
+    "version": "예시 v1 · 공식 확인 전",
+    "active": {
+      "문제해결능력": "원인 분석과 조치",
+      "전문성": "업무 기준 적용과 대조 판단"
+    },
+    "inactive": [
+      "커뮤니케이션",
+      "도전성",
+      "책임감",
+      "조직문화개선",
+      "Integrity"
+    ]
+  },
+  "examples": {
+    "성과 1": [
+      "월말 결산 때 증빙 누락이 반복됐어요.",
+      "제가 반려 사유를 분류해 자주 빠지는 서류를 확인하고 제출 전 확인표를 만들었어요.",
+      "담당자가 제출 전에 누락 서류를 발견할 수 있게 됐어요.",
+      "확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요."
+    ],
+    "성과 2": [
+      "제가 전표와 증빙을 대조해 중복 입력 2건을 찾아 정정을 요청했습니다.",
+      "중복 입력 1건으로 정정해 주세요."
+    ]
+  },
+  "recommendations": {}
+}

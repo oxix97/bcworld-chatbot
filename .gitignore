@@ -1,0 +1,33 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+web/node_modules/
+web/dist/
+
+.env.*
+!.env.example
+
+# Python artifacts
+*.py[cod]
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Streamlit credentials
+.streamlit/secrets.toml
+
+# Logs and OS files
+*.log
+.DS_Store
+
+# Browser test artifacts
+output/playwright/
+playwright-report/
+test-results/
+
+# Local evaluation reports
+evals/*.json
+outputs/

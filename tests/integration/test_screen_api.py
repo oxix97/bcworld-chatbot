@@ -1,0 +1,121 @@
+"""Supplementary HTTP checks grouped by self-review screen."""
+
+from fastapi.testclient import TestClient
+
+from review_chatbot.api import app
+from review_chatbot.domain.models import C, O, P
+from review_chatbot.examples import EXAMPLES
+
+URL = "/api/review"
+
+
+def send(client, key, op, text="", source="", expected=200):
+    response = client.post(
+        URL, json={"key": key, "op": op, "text": text, "source": source}
+    )
+    assert response.status_code == expected, response.text
+    return response.json()
+
+
+def test_start_and_reset():
+    client = TestClient(app)
+    send(client, P[0], "chat", "결산", expected=409)
+    first = client.get(URL).json()
+    assert first["count"] == 0 and not first["review"]["experiences"]
+    assert (
+        len(first["criteria"]["active"]) == 2
+        and len(first["criteria"]["inactive"]) == 5
+    )
+    send(client, P[1], "chat", EXAMPLES[1][0])
+    assert client.get(URL).json()["review"]["experiences"]
+    reset = client.delete(URL).json()
+    assert (
+        reset["review"]["id"] != first["review"]["id"]
+        and not reset["review"]["experiences"]
+        and reset["count"] == 0
+    )
+
+
+def test_chat_partial():
+    client = TestClient(app)
+    client.get(URL)
+    key = P[0]
+    for t, a in zip(EXAMPLES[0], ["ASK", "ASK", "DRAFT", "REVISE"], strict=True):
+        item = send(client, key, "chat", t)["review"]["entries"][key]
+        assert item["turns"][-1]["action"] == a
+    assert "팀이 만든" in item["achievement"] and "분류" in item["body"]
+    client.delete(URL)
+    send(client, key, "chat", "제가 반려 사유를 분석했어요.")
+    assert (
+        send(client, key, "skip")["review"]["entries"][key]["turns"][-1]["action"]
+        == "PARTIAL"
+    )
+    send(client, key, "confirm", expected=400)
+    assert (
+        send(client, key, "accept")["review"]["entries"][key]["status"] == "CONFIRMED"
+    )
+
+
+def test_competency():
+    client = TestClient(app)
+    client.get(URL)
+    p, k = P[1], C[1]
+    send(client, p, "chat", EXAMPLES[1][0])
+    send(client, k, "link", source=p, expected=400)
+    send(client, p, "confirm")
+    entries = send(client, k, "link", source=p)["review"]["entries"]
+    assert entries[p]["source"] == entries[k]["source"]
+    assert send(client, k, "grade", "A")["review"]["entries"][k]["grade"] == "A"
+    for _ in range(2):
+        assert send(client, k, "confirm")["count"] == 1
+    result = send(client, k, "new")
+    entries = result["review"]["entries"]
+    assert (
+        result["count"] == 0
+        and entries[k]["source"] != entries[p]["source"]
+        and not entries[k]["body"]
+        and "2건" in entries[p]["body"]
+    )
+
+
+def test_edit():
+    client = TestClient(app)
+    client.get(URL)
+    k = P[1]
+
+    def entry(op, text=""):
+        return send(client, k, op, text)["review"]["entries"][k]
+
+    original = entry("chat", EXAMPLES[1][0])["body"]
+    assert entry("feedback")["turns"][-1]["action"] == "FEEDBACK"
+    proposed = entry("revise")
+    assert proposed["proposal"] and proposed["body"] == original
+    kept = entry("keep")
+    assert kept["body"] == original and not kept["proposal"]
+    proposal = entry("revise")["proposal"]
+    assert entry("apply")["body"] == proposal
+    entry("confirm")
+    edited = entry("edit", "전표를 대조했습니다.")
+    assert (
+        edited["status"] == "NEEDS_REVIEW" and edited["body"] == "전표를 대조했습니다."
+    )
+    send(client, k, "edit", "중복 99건", expected=400)
+    assert client.get(URL).json()["review"]["entries"][k] == edited
+
+
+def test_final_and_invalid():
+    client = TestClient(app)
+    client.get(URL)
+    send(client, O, "overall", expected=400)
+    send(client, P[0], "grade", "Z", expected=400)
+    send(client, P[0], "submit", expected=422)
+    send(client, P[0], "chat", "가" * 3001, expected=422)
+    assert not client.get(URL).json()["review"]["experiences"]
+
+
+def test_empty_confirmation():
+    client = TestClient(app)
+    first = client.get(URL).json()
+    for k in [*P, *C, O]:
+        send(client, k, "confirm", expected=400)
+    assert client.get(URL).json()["review"] == first["review"]
