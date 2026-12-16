@@ -1,5 +1,11 @@
 {
   "installCommand": "npm --prefix web ci",
   "buildCommand": "npm --prefix web run build",
-  "outputDirectory": "web/dist"
+  "outputDirectory": "web/dist",
+  "rewrites": [
+    {
+      "source": "/api/review",
+      "destination": "https://stockwellness.duckdns.org/bcworldchatbot/api/review"
+    }
+  ]
 }
