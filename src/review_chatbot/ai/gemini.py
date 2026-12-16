@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from time import monotonic, sleep
 
@@ -12,6 +13,8 @@ from .config import ProviderError
 from .corrections import correct
 from .prompts import EXTRACT, OVERALL, QUESTIONS, REVISE, SYSTEM
 from .schemas import Analysis, Draft, Message, Revision
+
+logger = logging.getLogger(__name__)
 
 
 class GeminiAIClient:
@@ -27,7 +30,7 @@ class GeminiAIClient:
             "thinking_tokens": 0,
         }
 
-    def ask(self, task, payload, schema):
+    def ask(self, task, payload, schema, *, purpose="analysis"):
         cfg = self.config
         text = json.dumps(payload, ensure_ascii=False)
         if guard(text) == "MASK":
@@ -50,12 +53,16 @@ class GeminiAIClient:
                 for attempt in range(cfg.retries + 1 + int(bool(cfg.fallback))):
                     self.last_model = model
                     self.usage["attempts"] += 1
+                    model_used = model
+                    started = monotonic()
+                    status = "transport_error"
                     try:
                         response = client.post(
                             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                             headers={"x-goog-api-key": cfg.key.get_secret_value()},
                             json=body,
                         )
+                        status = response.status_code
                     except httpx.TransportError:
                         if model != cfg.model or attempt >= cfg.retries:
                             raise ProviderError(
@@ -81,6 +88,15 @@ class GeminiAIClient:
                             raise ProviderError(
                                 f"Gemini 요청 실패 (HTTP {response.status_code}). 키, 모델과 할당량을 확인하세요."
                             )
+                    finally:
+                        logger.info(
+                            "gemini purpose=%s model=%s attempt=%d status=%s elapsed_ms=%d",
+                            purpose,
+                            model_used,
+                            attempt + 1,
+                            status,
+                            round((monotonic() - started) * 1000),
+                        )
                     sleep(0.5 * 2**attempt)
         except (
             KeyError,
@@ -233,16 +249,20 @@ class GeminiAIClient:
             "항목에 맞게 문안의 구체성, 사실 일치와 개인 기여를 검토한다. 잘한 점과 보완할 근거를 간결한 평서문으로 제시한다.",
             {"area": key, "facts": x.facts, "draft": body},
             Message,
+            purpose="feedback",
         )
         validate(answer.body, x.facts + " " + body)
         return Feedback(evidence=x.action, suggestion=answer.body)
 
     def generate_overall(self, items):
-        return Draft(body=self.ask(OVERALL, items, Message).body)
+        return Draft(body=self.ask(OVERALL, items, Message, purpose="overall").body)
 
     def revise_draft(self, body, facts="", instruction=""):
         a = self.ask(
-            REVISE, {"draft": body, "facts": facts, "request": instruction}, Revision
+            REVISE,
+            {"draft": body, "facts": facts, "request": instruction},
+            Revision,
+            purpose="revision",
         )
         validate(a.reason, facts + " " + body)
         return Draft(body=a.body, reason=a.reason)
