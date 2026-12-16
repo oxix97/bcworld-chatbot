@@ -26,3 +26,27 @@ def formal(text):
         lambda m: endings[m[1]] + ".",
         text.strip(),
     )
+
+
+def sentence_key(text):
+    return formal(text).replace("되었습니다.", "됐습니다.").rstrip(".")
+
+
+def contains_result(text, result):
+    return bool(
+        re.search(
+            r"(?<!\w)" + re.escape(sentence_key(result)) + r"(?=\.|$)",
+            sentence_key(text),
+        )
+    )
+
+
+def unique_sentences(text, *, exclude=""):
+    seen = {sentence_key(s) for s in re.split(r"(?<=\.)\s+", exclude)}
+    kept = []
+    for sentence in re.split(r"(?<=\.)\s+", text.strip()):
+        key = sentence_key(sentence)
+        if key not in seen:
+            kept.append(sentence)
+            seen.add(key)
+    return " ".join(kept)

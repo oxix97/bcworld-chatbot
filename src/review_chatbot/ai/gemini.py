@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from ..domain.models import C, Feedback
 from ..policies.safety import guard, validate
+from ..policies.writing import unique_sentences
 from .config import ProviderError
 from .corrections import correct
 from .prompts import EXTRACT, OVERALL, QUESTIONS, REVISE, SYSTEM
@@ -169,10 +170,8 @@ class GeminiAIClient:
                 validate(value, facts)
         if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
             a.title = a.title.strip() or "업무 수행 내역"
-            a.achievement = a.achievement.strip() or " ".join(
-                filter(None, [a.action, a.result])
-            )
-            a.comment = a.comment.strip() or a.achievement
+            a.achievement = a.achievement.strip() or a.result
+            a.comment = a.comment.strip() or a.action
         if a.action and (
             (a.problem and not a.problem_comment.strip())
             or (a.expertise and not a.expertise_comment.strip())
@@ -208,7 +207,14 @@ class GeminiAIClient:
 
     def generate_performance(self, x):
         a = x.analysis
-        return Draft(body=a.comment, title=a.title, achievement=a.achievement)
+        achievement = unique_sentences(a.achievement)
+        comment = unique_sentences(a.comment, exclude=achievement)
+        if not comment:
+            comment = unique_sentences(x.action or a.comment)
+            achievement = unique_sentences(achievement, exclude=comment)
+            if not achievement:
+                achievement = unique_sentences(x.result, exclude=comment)
+        return Draft(body=comment, title=a.title, achievement=achievement)
 
     def generate_competency(self, x, key):
         a = x.analysis
