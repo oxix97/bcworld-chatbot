@@ -16,7 +16,7 @@ import {
   Copy,
   Menu,
 } from "lucide-react";
-import { request, type Data, type Entry } from "./api";
+import { request, SessionExpired, type Data, type Entry } from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
 const gradeLabel = (code: string | null) =>
@@ -61,6 +61,7 @@ function App() {
     [input, type] = useState(""),
     [edit, write] = useState(""),
     [notice, msg] = useState(""),
+    [expired, setExpired] = useState(false),
     [busy, lock] = useState(false),
     [query, search] = useState(""),
     [closed, toggle] = useState(window.innerWidth < 900),
@@ -136,6 +137,7 @@ function App() {
       finish(false);
       if (op === "chat") type("");
       if (op === "reset") {
+        setExpired(false);
         go("성과 1", "home");
         search("");
         toggle(window.innerWidth < 900);
@@ -144,6 +146,7 @@ function App() {
       } else if (["apply", "edit", "keep"].includes(op)) go(k);
       else if (home || (op === "link" && k !== key)) go(k);
     } catch (err) {
+      if (err instanceof SessionExpired) setExpired(true);
       msg((err as Error).message);
     } finally {
       lock(false);
@@ -189,7 +192,7 @@ function App() {
         <button
           className="primary wide"
           onClick={() =>
-            hasReview
+            hasReview || expired
               ? confirm(
                   "현재 세션의 작성 내용을 모두 지우고 새로 시작할까요?",
                 ) && act("reset")
@@ -372,6 +375,44 @@ function App() {
           <button role="alert" className="alert" onClick={() => msg("")}>
             {notice}　×
           </button>
+        )}
+        {expired && (
+          <div className="actions">
+            <button
+              onClick={() =>
+                copy(
+                  [
+                    ...keys.map((k) => {
+                      const item = entries[k];
+                      return [
+                        k,
+                        ...item.turns.map((t) => t.message),
+                        formatted(item),
+                        item.proposal,
+                      ]
+                        .filter(Boolean)
+                        .join("\n");
+                    }),
+                    input,
+                    editing && edit,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                )
+              }
+            >
+              작성 내용 복사
+            </button>
+            <button
+              onClick={() =>
+                confirm(
+                  "작성 내용을 복사했나요? 새로 시작하면 이전 내용은 사라집니다.",
+                ) && act("reset")
+              }
+            >
+              새 리뷰 시작
+            </button>
+          </div>
         )}
         {home ? (
           <section className="welcome">

@@ -47,7 +47,7 @@ def create_client(config):
     if config.provider == "mock":
         return MockAIClient()
     if not config.key.get_secret_value():
-        raise ProviderError("Gemini API 키가 없습니다. 서버 설정을 확인하세요.")
+        raise ProviderError("AI 서비스를 시작할 수 없습니다. 관리자에게 문의하세요.")
     from .gemini import GeminiAIClient
 
     return GeminiAIClient(config)

@@ -66,7 +66,7 @@ class GeminiAIClient:
                     except httpx.TransportError:
                         if model != cfg.model or attempt >= cfg.retries:
                             raise ProviderError(
-                                "Gemini 연결 실패 또는 시간 초과입니다. 다시 시도하세요."
+                                "AI 연결 실패 또는 시간 초과로 작성하지 못했습니다. 잠시 후 다시 시도하세요."
                             ) from None
                     else:
                         if response.is_success:
@@ -86,7 +86,9 @@ class GeminiAIClient:
                             or attempt >= cfg.retries
                         ):
                             raise ProviderError(
-                                f"Gemini 요청 실패 (HTTP {response.status_code}). 키, 모델과 할당량을 확인하세요."
+                                "현재 AI 요청이 많습니다. 잠시 후 다시 시도하세요."
+                                if status == 429
+                                else "AI 서비스에 연결할 수 없습니다. 잠시 후 다시 시도하세요."
                             )
                     finally:
                         logger.info(
@@ -108,7 +110,7 @@ class GeminiAIClient:
             httpx.HTTPError,
         ):
             raise ProviderError(
-                "Gemini 응답을 검증할 수 없습니다. 기존 내용을 유지합니다."
+                "AI 응답을 확인할 수 없어 기존 내용을 유지했습니다. 다시 시도하세요."
             ) from None
         finally:
             self.usage["elapsed_ms"] += round((monotonic() - start) * 1000)
@@ -123,7 +125,7 @@ class GeminiAIClient:
             self.usage[metric] += int(usage.get(field, 0))
         candidate = data["candidates"][0]
         if candidate.get("finishReason") != "STOP":
-            raise ProviderError("Gemini가 답변을 완료하지 못했습니다.")
+            raise ProviderError("AI 답변이 중단됐습니다. 잠시 후 다시 시도하세요.")
         raw = "".join(
             p["text"] for p in candidate["content"]["parts"] if not p.get("thought")
         )
@@ -192,7 +194,9 @@ class GeminiAIClient:
             (a.problem and not a.problem_comment.strip())
             or (a.expertise and not a.expertise_comment.strip())
         ):
-            raise ProviderError("역량 행동에 대응하는 문안이 없습니다.")
+            raise ProviderError(
+                "역량 문안을 만들지 못했습니다. 직접 수행한 행동을 보완해 주세요."
+            )
         for attr in ("situation", "task", "action", "result", "conflict"):
             setattr(x, attr, getattr(a, attr))
         x.analysis = a

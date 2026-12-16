@@ -55,14 +55,20 @@ def current(req, res, reset=False):
             del sessions[k]
     sid = req.cookies.get("bc_review", "")
     if sid in pending:
-        raise HTTPException(409, "이전 요청을 처리 중입니다.")
+        raise HTTPException(
+            409, "이전 요청을 처리 중입니다. 완료될 때까지 기다려 주세요."
+        )
     if reset:
         sessions.pop(sid, None)
     if sid not in sessions:
         if req.method == "POST" and not reset:
-            raise HTTPException(409, "세션이 만료됐습니다. 새로고침하세요.")
+            raise HTTPException(
+                409,
+                "세션이 만료됐습니다. 새로고침하면 작성 내용이 사라집니다. 먼저 내용을 복사하고 새 리뷰를 시작하세요.",
+                headers={"X-Review-Expired": "1"},
+            )
         if len(sessions) >= 100:
-            raise HTTPException(503, "세션 한도 초과")
+            raise HTTPException(503, "현재 사용자가 많습니다. 잠시 후 새로고침하세요.")
         sid = token_urlsafe()
         res.set_cookie("bc_review", sid, httponly=True, samesite="strict")
         sessions[sid] = (now, ReviewService(client=create_client(settings)))

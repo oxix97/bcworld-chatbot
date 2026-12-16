@@ -34,22 +34,44 @@ export type Data = {
   examples: Record<string, string[]>;
   recommendations: Record<string, string[]>;
 };
+export class SessionExpired extends Error {}
+
 export async function request(method = "GET", body?: object): Promise<Data> {
   if (import.meta.env.MODE === "preview") {
-    if (method === "POST") throw Error("미리보기에서는 AI 작성과 저장을 사용할 수 없습니다.");
+    if (method === "POST")
+      throw Error("미리보기에서는 AI 작성과 저장을 사용할 수 없습니다.");
     return (await import("./preview.json")).default as unknown as Data;
   }
   const res = await fetch("/api/review", {
     method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok)
+  }).catch(() => {
     throw Error(
-      typeof data.detail === "string"
-        ? data.detail
-        : "입력 형식과 길이를 확인하세요.",
+      method === "GET"
+        ? "서버에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 새로고침하세요."
+        : "서버 응답을 받지 못했습니다. 입력 내용을 복사하고 연결과 처리 여부를 확인한 뒤 다시 시도하세요.",
+    );
+  });
+  const data = await res.json().catch(() => null);
+  if (res.headers.get("X-Review-Expired") === "1")
+    throw new SessionExpired(
+      data?.detail ?? "세션이 만료됐습니다. 작성 내용을 먼저 복사하세요.",
+    );
+  if (res.status === 429)
+    throw Error("현재 요청이 많습니다. 잠시 후 다시 시도하세요.");
+  if (
+    !res.ok &&
+    typeof data?.detail === "string" &&
+    /[가-힣]/.test(data.detail)
+  )
+    throw Error(data.detail);
+  if (res.status === 422) throw Error("입력 형식과 길이를 확인하세요.");
+  if (!res.ok || !data?.review?.entries)
+    throw Error(
+      method === "GET"
+        ? "리뷰를 불러오지 못했습니다. 잠시 후 새로고침하세요."
+        : "서버 응답을 확인하지 못했습니다. 작성 내용을 복사하고 처리 여부를 확인한 뒤 다시 시도하세요.",
     );
   return data;
 }

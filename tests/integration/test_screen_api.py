@@ -119,3 +119,12 @@ def test_empty_confirmation():
     for k in [*P, *C, O]:
         send(client, k, "confirm", expected=400)
     assert client.get(URL).json()["review"] == first["review"]
+
+
+def test_expired_review_requires_copy_before_restart():
+    client = TestClient(app)
+    response = client.post(URL, json={"key": P[0], "op": "chat", "text": "결산"})
+    assert response.status_code == 409
+    assert response.headers["X-Review-Expired"] == "1"
+    assert "복사" in response.json()["detail"]
+    assert client.delete(URL).json()["count"] == 0
