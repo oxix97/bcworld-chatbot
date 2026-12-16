@@ -383,3 +383,67 @@ def test_separate_work_only_after_choice():
     with pytest.raises(ValueError, match="먼저 작성"):
         s.run(P[0], text="자산 실사와 채용 면접을 진행했습니다.")
     assert s.r.model_dump() == before
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "",
+        "중복 전표 2건을 발견했습니다.",
+        "전표를 대조했습니다. 중복 전표 2건을 발견했습니다.",
+    ],
+)
+def test_performance_separates_action_and_result_after_correction(comment):
+    a = analysis(
+        action="전표를 대조했습니다.",
+        result="중복 전표 2건을 발견했습니다.",
+        achievement="중복 전표 2건을 발견했습니다.",
+        comment=comment,
+    )
+    s = ReviewService(client=client_for(a))
+    s.run(P[1], text=a["action"] + a["result"])
+    s.run(P[1], text="중복 전표는 2건이 아니라 1건입니다.")
+    item = s.r.entries[P[1]]
+    assert item.achievement == "중복 전표 1건을 발견했습니다."
+    assert item.body == a["action"]
+    assert s.ai.usage["attempts"] == 1
+
+
+@pytest.mark.parametrize("include_result", [False, True])
+def test_overall_restores_only_missing_team_evidence(include_result):
+    result = "담당자가 제출 전에 누락 서류를 발견할 수 있게 됐습니다."
+    team = "확인표 제작은 팀이 담당했습니다."
+    action = "반려 사유를 분석했습니다."
+    summary = action + " " + action
+    if include_result:
+        summary += " 확인표 제작을 통해 담당자가 제출 전에 누락 서류를 발견할 수 있게 되었습니다."
+    a = analysis(action=action, result=result, comment=action)
+    s = ReviewService(client=client_for(a, {"body": summary}))
+    s.run(P[0], text="확인표는 팀이 만들었습니다. " + action + result)
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    body = s.r.entries[O].body
+    assert body.count(team) == 1
+    assert body.count("누락 서류") == 1
+    assert body.count(action) == 1
+
+
+def test_same_two_sentences_split_without_losing_result():
+    action = "전표를 대조했습니다."
+    result = "중복 전표 1건을 발견했습니다."
+    both = action + " " + result
+    a = analysis(action=action, result=result, achievement=both, comment=both)
+    s = ReviewService(client=client_for(a))
+    s.run(P[0], text=both)
+    item = s.r.entries[P[0]]
+    assert (item.achievement, item.body) == (result, action)
+
+
+def test_overall_keeps_distinct_counts():
+    from review_chatbot.policies.writing import contains_result, unique_sentences
+
+    assert not contains_result("11건을 발견했습니다.", "1건을 발견했습니다.")
+    text = "1건을 발견했습니다. 11건을 발견했습니다."
+    assert unique_sentences(text) == text

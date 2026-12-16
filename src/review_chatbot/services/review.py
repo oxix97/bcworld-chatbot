@@ -4,7 +4,7 @@ from ..ai.prompts import QUESTIONS
 from ..ai.schemas import Draft
 from ..domain.models import C, Experience, O, P, Review, Turn
 from ..policies import completion, questions, safety
-from ..policies.writing import formal
+from ..policies.writing import contains_result, formal, unique_sentences
 
 
 def evidence(entry):
@@ -68,6 +68,7 @@ class ReviewService:
                 else:
                     items[entry.source] = evidence(entry)
             d = Draft.model_validate(self.ai.generate_overall(list(items.values())))
+            d.body = unique_sentences(d.body)
             for key in self.confirmed(P):
                 entry = r.entries[key]
                 x = r.experiences[entry.source]
@@ -78,7 +79,10 @@ class ReviewService:
                         actor in d.body for actor in ("팀이", "팀에서", "팀은", "팀의")
                     )
                 ):
-                    d.body = entry.achievement + " " + d.body
+                    missing = x.team_action
+                    if x.result and not contains_result(d.body, x.result):
+                        missing = entry.achievement
+                    d.body = missing + " " + d.body
             safety.validate(d.body, " ".join(items.values()))
             e.sources = keys
             e.status = "EDITING"
