@@ -457,3 +457,40 @@ def test_overall_keeps_distinct_counts():
     assert not contains_result("11건을 발견했습니다.", "1건을 발견했습니다.")
     text = "1건을 발견했습니다. 11건을 발견했습니다."
     assert unique_sentences(text) == text
+
+
+def test_role_change_reopens_answered_skill_after_question_limit():
+    original = analysis(action="반려 사유를 분류했습니다.", problem="분류")
+    answer = "영수증 누락이 반복된다는 점을 파악해 팀에 전달했습니다."
+    detailed = analysis(
+        action=original["action"] + " " + answer,
+        comment=answer,
+        problem_comment=answer,
+    )
+    reconfirmed = {**detailed, "comment": original["action"]}
+    s = ReviewService(client=client_for(original, detailed, reconfirmed))
+    s.run(P[0], text=original["action"] + original["result"])
+    x = next(iter(s.r.experiences.values()))
+    x.asked = ["행동", "결과"]
+    s.run(P[0], "confirm")
+    assert s.run(C[0], "link", source=P[0]) == "ASK"
+    s.run(C[0], text=answer)
+    s.run(P[0], "confirm")
+    s.run(C[0], "confirm")
+    s.run(P[0], text="확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요.")
+    skill = s.r.entries[C[0]]
+    assert not skill.body and skill.turns[-1].action == "ASK"
+    assert "전달" in skill.turns[-1].reply
+    assert s.r.experiences[x.id].asked == ["행동", "결과", C[0]]
+    with pytest.raises(ValueError):
+        s.run(C[0], "accept")
+    partial = ReviewService(s.r.model_copy(deep=True), s.ai)
+    assert partial.run(C[0], "skip") == "PARTIAL"
+    assert "전달" not in partial.r.entries[C[0]].body
+    partial.run(C[0], "accept")
+    s.run(C[0], text=answer)
+    assert "팀이 담당" in s.r.entries[P[0]].achievement
+    assert original["result"] in s.r.entries[P[0]].achievement
+    for key in (P[0], C[0]):
+        assert "전달" in s.r.entries[key].body
+        s.run(key, "confirm")

@@ -148,3 +148,25 @@ def test_invalid(response):
     with pytest.raises(ValueError):
         s.run(P[1], text=EXAMPLES[1][0])
     assert not s.r.experiences
+
+
+def test_mock_role_correction_after_skill_answer():
+    s = ReviewService()
+    s.run(P[0], text="제가 반려 사유를 분류했습니다.")
+    s.run(P[0], text="누락 서류를 발견했습니다.")
+    s.run(P[0], "confirm")
+    assert s.run(C[0], "link", source=P[0]) == "ASK"
+    s.run(C[0], text="분류 결과를 팀에 전달했습니다.")
+    s.run(P[0], "confirm")
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    s.run(O, "accept")
+    s.run(P[0], text=EXAMPLES[0][3])
+    assert "팀이 만든" in s.r.entries[P[0]].achievement
+    assert s.r.entries[C[0]].turns[-1].action == "ASK"
+    assert s.r.entries[O].status == "NEEDS_REVIEW"
+    s.run(C[0], text="누락 원인을 파악해 팀에 전달했습니다.")
+    for key in (P[0], C[0]):
+        s.run(key, "confirm")
+    s.run(O, "overall")
+    assert "전달" in s.r.entries[O].body

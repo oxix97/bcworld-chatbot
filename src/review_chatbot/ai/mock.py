@@ -8,13 +8,6 @@ class MockAIClient:
     def extract_evidence(self, x, text):
         t = text.strip().split(". ")[0].rstrip(".")
         find = lambda pattern: re.search(pattern, t)
-        if (
-            x.asked
-            and x.asked[-1] in ("문제해결능력", "전문성")
-            and find("제안|파악|분석|대조|확인|전달|공유")
-        ):
-            x.action += " " + t + "."
-            return x
         if "팀이 만들" in t and "반려 사유" in t:
             x.action = "반려 사유를 분류했습니다."
             x.result = (
@@ -22,6 +15,13 @@ class MockAIClient:
                 if x.result and "팀이 만든" not in x.result
                 else x.result
             )
+            return x
+        if (
+            x.asked
+            and x.asked[-1] in ("문제해결능력", "전문성")
+            and find("제안|파악|분석|대조|확인|전달|공유")
+        ):
+            x.action += " " + t + "."
             return x
         n = find(r"(\d+)(건|시간|분)(?!이 아니라)")
         if n and x.facts and find("정정|고쳐|아니라|수정|바꿔|변경"):
