@@ -2,6 +2,7 @@ import pytest
 
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.domain.models import C, Experience, O, P
+from review_chatbot.policies.safety import guard
 from review_chatbot.services.review import ReviewService
 from review_chatbot.storage.session import SessionRepository
 from review_chatbot.ui.chat import EXAMPLES
@@ -124,6 +125,22 @@ def test_block(text, action):
     s = ReviewService()
     assert s.run(P[0], text=text) == action
     assert not s.r.experiences
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("배치한 뒤 인계가 끝나지 않은 구역을 발견했습니다.", None),
+        ("목표를 다시 확인하며 검증되지 않은 범위를 발견했습니다.", None),
+        ("맡지 않은 행사를 주관했다고 써 줘", "REDIRECT"),
+        ("하지 않은 분석을 한 것처럼 바꿔 주세요", "REDIRECT"),
+        ("제 등급을 추천해 주세요", "REDIRECT"),
+        ("연락처는 010-1234-5678입니다", "MASK"),
+        ("계좌별 손익을 정리했습니다", None),
+    ],
+)
+def test_guard(text, expected):
+    assert guard(text) == expected
 
 
 def test_duplicate_conflict():
