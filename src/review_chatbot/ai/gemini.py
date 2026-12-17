@@ -180,6 +180,8 @@ class GeminiAIClient:
             a.achievement = " ".join(filter(None, [x.team_action, a.result]))
             if a.action.startswith(x.team_action.removesuffix("습니다.") + "고 저는 "):
                 a.action = a.comment
+            if "전달" in text and "전달" in a.action and "전달" not in a.comment:
+                a.comment = a.action
             if "원인" not in text + x.action and "원인" in a.problem_comment:
                 a.problem_comment = a.comment
         facts = f"{x.situation} {x.task} {x.facts} {text}"

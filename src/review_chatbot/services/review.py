@@ -182,10 +182,20 @@ class ReviewService:
             for key, item in r.entries.items():
                 if item.source == x.id:
                     self.invalidate(key)
+                    # A prior answer no longer covers a skill whose evidence was withdrawn.
+                    if (
+                        key in C
+                        and key in x.asked
+                        and before.action != x.action
+                        and item.quality == "SUFFICIENT"
+                        and questions.missing(x, key, self.ai.recommend_competencies(x))
+                        == key
+                    ):
+                        x.asked.remove(key)
                     if not x.conflict or x.analysis:
                         self.render(key, x)
                         if key != k and key in C and self.needs_question(key, x):
-                            reply = self.ask_skill(key, x)
+                            reply = self.ask_skill(key, x, before.action)
                             item.turns.append(
                                 Turn(
                                     message="연결된 사례 정정",
@@ -228,7 +238,7 @@ class ReviewService:
         ):
             action = "ASK"
             if gap in C:
-                reply = self.ask_skill(gap, x)
+                reply = self.ask_skill(gap, x, before.action)
             else:
                 x.asked = [*x.asked, gap]
                 reply = QUESTIONS[gap]
@@ -257,8 +267,10 @@ class ReviewService:
             and questions.missing(x, k, self.ai.recommend_competencies(x)) == k
         )
 
-    def ask_skill(self, k, x):
+    def ask_skill(self, k, x, previous_action):
         x.asked = [*x.asked, k]
+        if "전달" in previous_action and "전달" not in x.action:
+            return "앞서 말씀하신 전달 업무도 직접 하셨나요? 직접 수행한 내용만 다시 적어 주세요. 추가 행동이 없다면 건너뛰세요."
         if k == C[0] and "분류" in x.action:
             return (
                 "분류한 결과를 바탕으로 원인을 파악하거나 직접 제안한 조치가 있었나요?"
