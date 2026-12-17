@@ -1,41 +1,22 @@
 # Gemini 연결과 검증
 
-FastAPI와 React에서 사용한다. Streamlit 기존 챗봇은 Mock 전용이다. 키가 없어도 기본 모드에서 실행한다. 실제 직원 자료, 마스킹본, 계약 정보는 입력하지 않는다. 민감정보 필터는 제한된 패턴만 검사한다.
+FastAPI 웹과 기존 Streamlit은 키 없이 로컬 Mock으로 동작합니다. 환경변수, 사용자 동의, 마스킹 또는 문자열 검사로는 외부 모델을 활성화할 수 없습니다. 실제 직원 자료와 이를 마스킹한 데이터도 입력하지 않습니다.
 
-## 키 준비 후
+## 차단 경계
 
-프로젝트 루트에서 .env.example을 .env로 복사한다. 기존 .env가 있으면 해당 파일에 필요한 항목만 추가한다. AI_PROVIDER를 gemini로 바꾸고 GEMINI_API_KEY에 발급받은 키를 입력한다. web 폴더와 VITE_ 변수에 키를 넣지 않는다. 셸 환경변수가 .env보다 우선한다.
-
-```bash
-cp -n .env.example .env
-# .env 편집 후 실행
-uv sync --locked
-npm --prefix web ci
-npm --prefix web run build
-uv run uvicorn review_chatbot.api:app --host 127.0.0.1 --port 8520 --no-access-log
-```
-
-이미 포트를 사용 중이면 작업 중인 문안을 복사하고 기존 서버를 종료한 뒤 실행한다. 서버 재시작 시 메모리 세션이 초기화된다. [앱](http://127.0.0.1:8520/)을 새로고침하고 상단의 Gemini 전송 안내와 모델명을 확인한다. 설정 변경 후에는 서버를 재시작한다. AI_PROVIDER=mock으로 전환하면 외부 요청을 보내지 않는다.
-
-## 동작
-
-- 기본 후보는 gemini-3.6-flash, medium. 추론 설정은 minimal, low, medium, high 중 선택한다. 다른 모델을 쓰면 해당 모델의 지원 범위를 먼저 확인한다.
-- [Google generateContent REST](https://ai.google.dev/api/generate-content)로 JSON 스키마를 전송하고 Pydantic으로 파싱한다. 호출당 HTTP 타임아웃 기본값은 30초이고 일시적 오류에 최대 두 번 재시도한다. 한 턴에 여러 호출이 가능해 전체 대기 시간은 더 길어질 수 있다.
-- 경험 입력 시 같은 사례의 STAR, 이전 질문 대상, 최신 입력을 보낸다. 개인 행동과 결과, 역량 근거, 영역별 문안 후보를 한 번에 받는다. Python이 부족한 근거에 맞춰 후속 질문을 고르고 질문 상한을 적용한다. 질문 문구에는 모델을 추가로 호출하지 않는다. 명시적 피드백, 수정, 종합은 필요한 때 별도로 호출한다. 사용자 선택 등급은 전달하지 않는다.
-- 호출 실패 시 이전 문안 및 질문 횟수를 유지한다. 서비스 오류를 Mock 성공으로 바꾸지 않는다. 동일 세션 동시 요청은 409로 제한한다. 만료된 세션의 POST에는 409와 `X-Review-Expired: 1`을 반환한다. 새로고침하기 전에 화면의 작성 내용 복사 버튼으로 실적, 문안, 입력을 보관한다. 단일 프로세스에서 사용한다.
-- 모델 자체의 사실 왜곡 가능성은 남는다. 생성한 초안과 수치, 역할을 확인하고 확정한다. 토큰 사용량은 응답에 포함된 집계이며 청구서와 다를 수 있다.
-
-## 호출 시간 확인
-
-`review_chatbot.ai.gemini` 로거를 INFO로 설정하면 호출 목적, 모델, 시도 순번, 응답 상태와 소요 시간(ms)을 기록한다. 입력과 응답 본문은 기록하지 않는다. 시도별 시간에는 재시도 전 대기가 포함되지 않는다. 세션 누적 시간은 대기를 포함한다. 분석은 analysis, 종합은 overall, 피드백은 feedback, 수정은 revision으로 표시한다.
+- 대화용 클라이언트는 외부 모델을 생성하지 않습니다. 응답의 `provider`는 설정값이 아닌 실제 클라이언트를 나타냅니다.
+- Gemini 어댑터로 실제 HTTP 요청을 보낼 수 없습니다. 초기화와 요청 직전 모두 테스트용 `httpx.MockTransport`만 허용합니다. 테스트는 가짜 호스트·헤더와 가짜 응답만 사용합니다.
+- `evals.runner --live`와 `evals.compare --live`는 설정, 키, 사례 파일을 읽기 전에 종료합니다. 기존 사례·마스킹 자료·자유 입력의 외부 전송은 승인되지 않았습니다.
+- 출처 검증 전 기존 평가 분할은 Mock에서도 실행하지 않습니다. 로컬 평가는 기존 [출처 검증](evaluation.md)을 유지합니다.
+- 소스나 입력, 모델 응답 본문, 키를 운영 로그에 추가하지 않습니다. 외부 전송을 복원하려면 검증된 합성 출처와 별도의 승인·검증이 필요합니다.
 
 ## 검증
 
 ```bash
-uv run pytest -q
+uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/test_gemini.py tests/integration/test_resilience.py
 ```
 
-단위·통합 테스트는 외부 모델을 호출하지 않습니다. 기존 Eval 분할은 합성 출처 확인 전까지 Mock과 Gemini 모두 실행하지 않습니다. 출처 승인 후 외부 모델 평가를 실행할 때에도 실제 평가 원문·마스킹 자료·직원 식별정보는 전송하지 않습니다. 자세한 기준은 [평가 범위](evaluation.md)를 참고하세요.
+검증은 실제 모델에 연결하지 않습니다. 실제 응답 속도나 비용, 품질을 검증하는 과정이 아닙니다.
 
 ## 역할 정정 후 재확인
 
