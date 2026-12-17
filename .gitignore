@@ -48,6 +48,7 @@ outputs/
 
 # Internal documents stay local; only public guides are tracked
 /docs/*
+!/docs/testing-strategy.md
 !/docs/evaluation.md
 !/docs/kpi-validation.md
 !/docs/gemini.md
