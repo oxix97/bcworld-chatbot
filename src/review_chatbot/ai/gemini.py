@@ -193,10 +193,11 @@ class GeminiAIClient:
                 a.comment = a.action
             if "원인" not in text + x.action and "원인" in a.problem_comment:
                 a.problem_comment = a.comment
-        facts = f"{x.situation} {x.task} {x.facts} {text}"
+        previous_facts = "\n".join(filter(None, (x.situation, x.task, x.team_action, x.action, x.result)))
+        facts = "\n".join(filter(None, (previous_facts, text)))
         for value in a.model_dump().values():
             if isinstance(value, str):
-                validate(value, facts)
+                validate(value, facts, previous=previous_facts, correction=text)
         if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
             a.title = a.title.strip() or "업무 수행 내역"
             a.achievement = a.achievement.strip() or a.result

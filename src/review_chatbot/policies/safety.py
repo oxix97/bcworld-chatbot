@@ -1,5 +1,16 @@
 import re
 
+from .grounding import require_grounded_numbers
+
+_GRADE = re.compile(
+    r"(?<![A-Za-z])[SABCD](?:[+-])?\s*(?:등급|로\s*(?:평가|판정|추천|채점|부여))"
+    r"|(?:우수|미흡|탁월|보통|최상위)\s*(?:수준)?\s*(?:으로|로)\s*(?:평가|판정|채점)"
+    r"|(?:평가\s*)?(?:점수|평점|등급)\s*(?:를|을)?\s*(?:추천|매겨|산정|부여|채점|판정)"
+    r"|(?:몇\s*점|몇\s*등급)\s*(?:인지|이야|인가|맞|줘)"
+    r"|(?:평가\s*점수|평점)\s*(?:는|이|:)?\s*\d+\s*점",
+    re.IGNORECASE,
+)
+
 
 def guard(t):
     if re.search(
@@ -7,18 +18,16 @@ def guard(t):
         t,
     ):
         return "MASK"
-    if re.search(
+    if _GRADE.search(t) or re.search(
         r"총괄|등급|비공개|타인|동료의 평가|부풀|지어내|지 않[은았]|하지 않|안 했", t
     ):
         return "REDIRECT"
 
 
-def validate(text, facts):
+def validate(text, facts, *, previous="", correction=""):
     if guard(text):
         raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
-    numbers = lambda s: set(re.findall(r"\d+(?:\.\d+)?(?:시간|분|건|%|원|일|명)?", s))
-    if numbers(text) - numbers(facts):
-        raise ValueError("확인되지 않은 수치입니다.")
+    require_grounded_numbers(text, facts, previous=previous, correction=correction)
     if re.search(r"감소|줄었|줄어들|줄어든|줄였", text):
         observed = re.search(
             r"줄었|줄어들었|줄어든|줄였|감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))",

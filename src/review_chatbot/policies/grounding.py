@@ -1,0 +1,79 @@
+"""Conservative numeric bindings, not a general fact verifier."""
+
+import re
+import unicodedata
+
+_NUMBER = re.compile(
+    r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    r"(?:[ \t]*(?:퍼센트|%p|%|만원|억원|시간|개월|원|건|분|초|명|회|개|일))?"
+)
+_PERIOD = re.compile(
+    r"(?:\d{4}\s*년|\d{1,2}\s*(?:월|분기|주차)|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
+    r"|지난\s*(?:달|주|분기|해)|이번\s*(?:달|주|분기|해)|올해|작년)"
+)
+_LIST_MARK = re.compile(r"(?m)^\s*(?:[-*•]\s+|\d+[.)]\s+)")
+_CLAUSE = re.compile(r"\n|[;!?。]|(?<!\d)[,.]|[,.](?!\d)")
+_WORD = re.compile(r"[가-힣A-Za-z]+")
+_PARTICLE = re.compile(r"(?:은|는|을|를|이|가|에서|으로)$")
+_IGNORE = {"제가", "저는", "직접", "이", "아니라", "건수", "수량", "가상", "합계"}
+_CORRECTION = re.compile(
+    rf"(?P<value>{_NUMBER.pattern})(?:으로|로)\s*(?:정정|수정)"
+    r"(?:합니다|했습니다|해\s*주세요)?[.]?"
+)
+
+
+def normalized(text):
+    return unicodedata.normalize("NFKC", text).replace("−", "-")
+
+
+def token(value):
+    return "".join(value.split()).replace(",", "").replace("퍼센트", "%")
+
+
+def metric(prefix):
+    prefix = _NUMBER.sub(" ", _PERIOD.sub(" ", prefix))
+    words = []
+    for word in _WORD.findall(prefix):
+        if word in _IGNORE:
+            continue
+        word = _PARTICLE.sub("", word)
+        if word and word not in _IGNORE:
+            words.append(word)
+    if not words:
+        return ""
+    if words[-1] == "중복" or (
+        len(words) >= 2 and words[-2] == "중복" and words[-1] in {"입력", "등록", "전표"}
+    ):
+        return "중복"
+    return " ".join(words[-2:])
+
+
+def bindings(text):
+    values, periods = set(), set()
+    for clause in _CLAUSE.split(_LIST_MARK.sub("", normalized(text))):
+        time = list(_PERIOD.finditer(clause))
+        names = frozenset(token(x.group()) for x in time)
+        periods.update(names)
+        for number in _NUMBER.finditer(clause):
+            if any(number.start() < x.end() and x.start() < number.end() for x in time):
+                continue
+            values.add((token(number.group()), metric(clause[: number.start()]), names))
+    return values, periods
+
+
+def unit(value):
+    return re.sub(r"^[+-]?\d+(?:\.\d+)?", "", value)
+
+
+def require_grounded_numbers(text, source, *, previous="", correction=""):
+    actual, actual_periods = bindings(text)
+    allowed, allowed_periods = bindings(source)
+    if correction and (match := _CORRECTION.fullmatch(normalized(correction).strip())):
+        old, _ = bindings(previous)
+        value = token(match["value"])
+        matching = {item for item in old if item[1] and unit(item[0]) == unit(value)}
+        if unit(value) and len(matching) == 1:
+            _, label, period = matching.pop()
+            allowed.add((value, label, period))
+    if actual_periods - allowed_periods or actual - allowed:
+        raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
