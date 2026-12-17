@@ -1,0 +1,22 @@
+{
+  "demo_examples": {
+    "path": "data/demo_examples.json",
+    "status": "authored_synthetic",
+    "provenance": "새로 창작한 가상 사례 (이슈 #11)",
+    "sha256": "cf4e57e78b15a80b3681b5c1f89147815c858d83c263fba9f0b443349b53df7c"
+  },
+  "eval_splits": {
+    "development": {
+      "status": "pending_provenance",
+      "sha256": "01ed9733a4a1e924bde956b0ff237d3e015a2db9b2951425256f60878d8973a2"
+    },
+    "validation": {
+      "status": "pending_provenance",
+      "sha256": "94efa1fcc02c99ded65771ab55a49bc6bd09161abcb97bc7e2b6d024cd891646"
+    },
+    "paraphrase": {
+      "status": "pending_provenance",
+      "sha256": "e01d0cbcfec069ecf05b3335d64abe9b18511754ab2a3cce3937240c1bc7c6e6"
+    }
+  }
+}

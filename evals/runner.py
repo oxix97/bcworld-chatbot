@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from evals.provenance import SPLITS, approved_dataset
 from evals.scorer import score
 from review_chatbot.ai.config import Settings, create_client
 from review_chatbot.ai.prompts import VERSION
@@ -45,6 +46,7 @@ def execute(area, context, questions, text, client=None):
 
 
 def evaluate(split, live=False, level=None):
+    data = approved_dataset(split)
     cfg = Settings.load() if live else Settings()
     if live and cfg.provider != "gemini":
         raise SystemExit("AI_PROVIDER=gemini 설정이 필요합니다.")
@@ -52,7 +54,6 @@ def evaluate(split, live=False, level=None):
         raise SystemExit("GEMINI_API_KEY 설정이 필요합니다.")
     if level:
         cfg = cfg.model_copy(update={"level": level})
-    data = (ROOT / "datasets" / (split + ".jsonl")).read_bytes()
     rows = []
     for c in map(json.loads, data.splitlines()):
         client = create_client(cfg)
@@ -96,12 +97,12 @@ def evaluate(split, live=False, level=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--split", choices=["development", "validation", "paraphrase"], required=True
+        "--split", choices=SPLITS, required=True
     )
     parser.add_argument(
         "--live",
         action="store_true",
-        help="지정한 합성 평가 세트를 Gemini로 전송합니다. 비용 발생 가능",
+        help="출처 검증을 통과한 합성 평가 세트를 Gemini로 전송합니다. 비용 발생 가능",
     )
     parser.add_argument("--level", choices=["minimal", "low", "medium", "high"])
     args = parser.parse_args()
