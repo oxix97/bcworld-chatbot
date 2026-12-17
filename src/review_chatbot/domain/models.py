@@ -16,6 +16,12 @@ C = list(criteria["active"])
 O = "종합평가"
 
 
+def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:
+    if key in C and code == "D":
+        return "개선필요"
+    return GRADES.get(code, fallback)
+
+
 class Model(BaseModel):
     model_config = ConfigDict(validate_assignment=True, extra="forbid")
 

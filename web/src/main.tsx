@@ -19,8 +19,6 @@ import {
 import { request, SessionExpired, type Data, type Entry } from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
-const gradeLabel = (code: string | null) =>
-  grades[code as keyof typeof grades] ?? "미선택";
 const overall = "종합평가";
 const status = (e: Entry) =>
   e.status === "CONFIRMED"
@@ -104,6 +102,10 @@ function App() {
     final = mode === "final",
     skill = key in criteria.active;
   const active = Object.keys(criteria.active);
+  const gradeLabel = (area: string, code: string | null) =>
+    code === "D" && active.includes(area)
+      ? "개선필요"
+      : (grades[code as keyof typeof grades] ?? "미선택");
   const performances = keys.filter((k) => k !== overall && !active.includes(k));
   const total = keys.filter((k) => entries[k].status === "CONFIRMED").length;
   const sourceOf = (k: string) =>
@@ -467,7 +469,7 @@ function App() {
                   </b>
                   　<em>{status(item)}</em>
                   <small className="right">
-                    등급 · {gradeLabel(item.grade)}
+                    등급 · {gradeLabel(k, item.grade)}
                   </small>
                   <hr />
                   <ReviewText item={item} />
@@ -811,9 +813,9 @@ function App() {
                 onChange={(ev) => act("grade", ev.target.value)}
               >
                 <option value="">미선택</option>
-                {Object.entries(grades).map(([code, label]) => (
+                {Object.keys(grades).map((code) => (
                   <option key={code} value={code}>
-                    {label}
+                    {gradeLabel(key, code)}
                   </option>
                 ))}
               </select>
@@ -911,7 +913,7 @@ function App() {
           {home
             ? "이 화면은 셀프 평가 권한만 있는 팀원 계정의 초기 상태입니다."
             : editing
-              ? "작성자 선택 등급 · " + gradeLabel(e.grade)
+              ? "작성자 선택 등급 · " + gradeLabel(key, e.grade)
               : final
                 ? "작성 완료는 챗봇 내부 상태이며 실제 제출되지 않습니다."
                 : "셀프 평가에서는 본인이 직접 수행한 행동과 기여도를 중심으로 정리합니다."}
