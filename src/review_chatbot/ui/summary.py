@@ -1,6 +1,6 @@
 import streamlit as st
 
-from ..domain.models import GRADES, P
+from ..domain.models import P, grade_label
 
 
 def summary(r):
@@ -16,7 +16,7 @@ def summary(r):
                     "NEEDS_REVIEW": "재검토 필요",
                 }[e.status],
                 " · ",
-                GRADES.get(e.grade, "등급 미선택"),
+                grade_label(k, e.grade, fallback="등급 미선택"),
             )
             if k in P:
                 st.write(e.title, e.achievement)

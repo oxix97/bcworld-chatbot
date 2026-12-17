@@ -2,7 +2,7 @@ from html import escape
 
 import streamlit as st
 
-from ..domain.models import GRADES, O, P
+from ..domain.models import GRADES, O, P, grade_label
 
 
 def draft(s, k, run):
@@ -67,7 +67,7 @@ def draft(s, k, run):
         "시연용 등급 · 선택 사항",
         grades,
         index=grades.index(e.grade),
-        format_func=lambda x: GRADES.get(x, "미선택"),
+        format_func=lambda x: grade_label(k, x),
         key="grade" + k + e.source,
     )
     if grade != e.grade:
