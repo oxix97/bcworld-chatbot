@@ -3,7 +3,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.24 /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --no-cache
-COPY data data
+COPY data/competencies.json data/demo_examples.json data/grades.json data/user.json ./data/
 COPY src src
 ENV PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001

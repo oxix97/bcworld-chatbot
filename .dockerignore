@@ -3,4 +3,9 @@
 !uv.lock
 !src/
 !data/
+data/**
+!data/competencies.json
+!data/demo_examples.json
+!data/grades.json
+!data/user.json
 **/__pycache__
