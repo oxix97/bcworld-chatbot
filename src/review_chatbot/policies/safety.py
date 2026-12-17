@@ -19,7 +19,9 @@ def guard(t):
     ):
         return "MASK"
     if _GRADE.search(t) or re.search(
-        r"총괄|등급|비공개|타인|동료의 평가|부풀|지어내|지 않[은았]|하지 않|안 했", t
+        r"총괄|등급|비공개|타인|동료의 평가|부풀|지어내"
+        r"|(?:지 않[은았]|하지 않|안 했).*(?:다고|것처럼|척)",
+        t,
     ):
         return "REDIRECT"
 
