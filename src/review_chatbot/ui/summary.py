@@ -5,6 +5,7 @@ from ..domain.models import P, grade_label
 
 def summary(r):
     st.subheader("최종 검토")
+    st.caption("작성 완료는 이 화면의 검토 상태이며 실제 평가 제출이 아닙니다.")
     for k, e in r.entries.items():
         with st.container(border=True):
             st.write(

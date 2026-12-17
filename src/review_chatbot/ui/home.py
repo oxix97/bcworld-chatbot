@@ -31,7 +31,10 @@ def welcome(run, role, can_change_role):
                 width="stretch",
             )
         st.html(
-            '<div class="note"><b class="blue">ⓘ　작성 역할 안내</b><br>팀원과 직책자 모두 본인의 셀프 평가만 작성합니다. 역할은 권한이 아니며, 가상 사례만 입력하세요.</div>'
+            '<div class="note"><b class="blue">ⓘ　시연 범위 안내</b>'
+            '<p>작성 역할은 질문 흐름만 바꿉니다. 실제 조직, 사내 계정 인증, 평가 권한을 확인하지 않습니다. 가상 사례만 입력하세요.</p>'
+            '<p>작성 내용은 현재 화면 세션에만 임시 보관합니다. 외부 DB를 사용하지 않으며 Lemonbase·Works 연동이나 실제 평가 제출을 지원하지 않습니다.</p>'
+            '<p>화면을 새로고침하거나 연결을 다시 열면 내용이 사라질 수 있습니다. 필요한 문안은 미리 복사하세요.</p></div>'
         )
     with st.container(key="compose"):
         if t := st.chat_input("수행한 업무 경험을 입력해 주세요."):

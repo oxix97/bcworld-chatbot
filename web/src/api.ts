@@ -61,7 +61,7 @@ export async function request(method = "GET", body?: object): Promise<Data> {
   const data = await res.json().catch(() => null);
   if (res.headers.get("X-Review-Expired") === "1")
     throw new SessionExpired(
-      data?.detail ?? "세션이 만료됐습니다. 작성 내용을 먼저 복사하세요.",
+      "웹 세션이 만료됐습니다. 새로고침하거나 새 리뷰를 시작하기 전에 화면에 남은 작성 내용을 복사하세요.",
     );
   if (res.status === 429)
     throw Error("현재 요청이 많습니다. 잠시 후 다시 시도하세요.");
