@@ -30,6 +30,7 @@ test-results/
 
 # Local evaluation reports
 evals/*.json
+!/evals/provenance.json
 outputs/
 
 # Private local material and deployment configuration
