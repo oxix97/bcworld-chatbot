@@ -1,3 +1,5 @@
+from html import escape
+
 import streamlit as st
 
 from ..domain.models import C, O, P, criteria
@@ -32,7 +34,7 @@ def nav(r, repo):
             label_visibility="collapsed",
         )
         st.html(
-            f'<div class="line">본인 셀프 평가<br><span>{r.count}/7</span><small class="blue">팀원 · 현재 세션</small></div>'
+            f'<div class="line">본인 셀프 평가<br><span>{r.count}/7</span><small class="blue">{escape(r.user.role)} · 현재 세션</small></div>'
         )
         with st.expander("역량 기준"):
             st.caption(criteria["version"])
@@ -45,10 +47,10 @@ def nav(r, repo):
         for level in (1, 2):
             st.caption(f"하향 {level}차 평가 작성 이력")
             st.html(
-                '<div class="line" style="border-style:dashed">배정된 하향 평가 대상이 없습니다.</div>'
+                '<div class="line" style="border-style:dashed">하향 평가는 시연 범위에 포함되지 않습니다.</div>'
             )
     with st.container(key="foot"):
         st.html(
-            '<div style="font-size:12px;color:#475569"><span style="color:#15803d">●</span> 가상 부서 · 팀원 <span class="blue" style="float:right">셀프 전용</span></div>'
+            f'<div style="font-size:12px;color:#475569"><span style="color:#15803d">●</span> 작성 역할 · {escape(r.user.role)} <span class="blue" style="float:right">셀프 전용</span></div>'
         )
     return key
