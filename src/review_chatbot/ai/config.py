@@ -43,11 +43,9 @@ class ProviderError(RuntimeError):
     pass
 
 
-def create_client(config):
-    if config.provider == "mock":
-        return MockAIClient()
-    if not config.key.get_secret_value():
-        raise ProviderError("AI 서비스를 시작할 수 없습니다. 관리자에게 문의하세요.")
-    from .gemini import GeminiAIClient
+EXTERNAL_MODEL_BLOCKED = "합성 출처가 확인되지 않아 외부 모델 전송이 차단되었습니다."
 
-    return GeminiAIClient(config)
+
+def create_client(config):
+    """Runtime callers cannot authorize external egress by configuration alone."""
+    return MockAIClient()

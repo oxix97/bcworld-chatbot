@@ -15,7 +15,7 @@ from .examples import EXAMPLES
 from .services.review import ReviewService
 
 app = FastAPI()
-settings = Settings.load()
+settings = Settings()
 pending = set()
 
 
@@ -81,11 +81,9 @@ def current(req, res, reset=False):
 def view(s):
     return {
         "review": s.r,
-        "provider": settings.provider,
-        "model": getattr(s.ai, "last_model", settings.model)
-        if settings.provider == "gemini"
-        else "Mock AI",
-        "level": settings.level if settings.provider == "gemini" else None,
+        "provider": getattr(s.ai, "provider", "mock"),
+        "model": getattr(s.ai, "last_model", "Mock AI"),
+        "level": getattr(getattr(s.ai, "config", None), "level", None),
         "usage": getattr(s.ai, "usage", {}),
         "reasons": {
             p: dict(zip(C, [a.problem, a.expertise]))
