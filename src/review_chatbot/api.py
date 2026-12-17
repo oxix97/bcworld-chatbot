@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .ai.config import ProviderError, Settings, create_client
-from .domain.models import C, O, P, criteria
+from .domain.models import WRITING_ROLES, C, O, P, criteria
 from .examples import EXAMPLES
-from .services.review import ReviewService
+from .services.review import ReviewService, RoleChangeLocked
 
 app = FastAPI()
 settings = Settings()
@@ -31,6 +31,7 @@ class Command(BaseModel):
     key: str
     op: Literal[
         "chat",
+        "role",
         "link",
         "new",
         "feedback",
@@ -81,6 +82,7 @@ def current(req, res, reset=False):
 def view(s):
     return {
         "review": s.r,
+        "role_change_allowed": s.r.role_change_allowed,
         "provider": getattr(s.ai, "provider", "mock"),
         "model": getattr(s.ai, "last_model", "Mock AI"),
         "level": getattr(getattr(s.ai, "config", None), "level", None),
@@ -119,9 +121,11 @@ async def reset(req: Request, res: Response):
 async def update(c: Command, req: Request, res: Response):
     s = current(req, res)
     k, op = c.key, c.op
+    if op == "role" and (c.text not in WRITING_ROLES or c.source):
+        raise HTTPException(422, "팀원 또는 직책자 작성 역할을 선택하세요.")
     if (
         k not in s.r.entries
-        or (c.text and op not in ("chat", "edit", "grade"))
+        or (c.text and op not in ("chat", "edit", "grade", "role"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)
         or (op == "link" and c.source not in P)
@@ -132,6 +136,8 @@ async def update(c: Command, req: Request, res: Response):
     pending.add(sid)
     try:
         code = await run_in_threadpool(s.run, k, op, c.text, c.source)
+    except RoleChangeLocked as e:
+        raise HTTPException(409, str(e)) from None
     except ValidationError:
         raise HTTPException(422, "응답 형식 오류") from None
     except ValueError as e:

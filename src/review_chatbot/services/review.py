@@ -4,8 +4,9 @@ from ..ai.client import AIClient
 from ..ai.mock import MockAIClient
 from ..ai.prompts import QUESTIONS
 from ..ai.schemas import Draft
-from ..domain.models import C, Experience, O, P, Review, Turn
+from ..domain.models import WRITING_ROLES, C, Experience, O, P, Review, Turn
 from ..policies import completion, questions, safety
+from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import contains_result, formal, unique_sentences
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
@@ -41,6 +42,10 @@ def evidence(entry):
     return entry.body
 
 
+class RoleChangeLocked(RuntimeError):
+    pass
+
+
 class ReviewService:
     def __init__(self, r=None, client: AIClient | None = None):
         self.r = r or Review()
@@ -50,6 +55,15 @@ class ReviewService:
         return [k for k in keys if self.r.entries[k].status == "CONFIRMED"]
 
     def run(self, k, op="chat", text="", source=""):
+        if op == "role":
+            if text not in WRITING_ROLES:
+                raise ValueError("팀원 또는 직책자 작성 역할을 선택하세요.")
+            if text == self.r.user.role:
+                return
+            if not self.r.role_change_allowed:
+                raise RoleChangeLocked("작성 내용이 있어 역할을 바꿀 수 없습니다. 기존 사례를 유지합니다.")
+            self.r.user.role = text
+            return
         if op in ("chat", "edit", "revise"):
             if op != "revise" and not text.strip():
                 return
@@ -183,7 +197,9 @@ class ReviewService:
             e.turns.append(Turn(
                 message=t,
                 action="ASK",
-                reply="목록에서 본인이 직접 한 활동 하나를 골라, 무엇을 어떻게 했는지 말씀해 주세요.",
+                reply=role_question(r.user.role, "행동", t, e.turns)
+                if r.user.role == "직책자"
+                else "목록에서 본인이 직접 한 활동 하나를 골라, 무엇을 어떻게 했는지 말씀해 주세요.",
             ))
             return "ASK"
         before = x.model_copy(deep=True)
@@ -198,6 +214,8 @@ class ReviewService:
             if e.turns and e.turns[-1].message == t:
                 return e.turns[-1].action
             x = Experience.model_validate(self.ai.extract_evidence(x, t))
+            if r.user.role == "직책자" and not x.action:
+                x.action = explicit_lead_action(t)
             previous = experience_facts(before)
             evidence_input = "\n".join(filter(None, (previous, t)))
             for fact in (x.situation, x.task, x.team_action, x.action, x.result):
@@ -279,7 +297,7 @@ class ReviewService:
                 reply = self.ask_skill(gap, x, before.action)
             else:
                 x.asked = [*x.asked, gap]
-                reply = QUESTIONS[gap]
+                reply = role_question(r.user.role, gap, t, e.turns)
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
         safety.validate(reply, experience_facts(x))
