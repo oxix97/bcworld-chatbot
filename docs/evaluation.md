@@ -1,14 +1,7 @@
 # 평가 범위
 
-가상 사례로 구성된 development, validation, paraphrase 데이터셋을 사용합니다. 실행기는 행동 코드, 정답이 있는 사례의 역량 후보와 질문 상한 등 일부 구조적 조건을 검사합니다. 모델 응답의 사실성, STAR 의미 일치와 문안 품질은 자동 점수만으로 판단할 수 없으며 별도의 사람 검토가 필요합니다.
+시연 화면과 리뷰 API는 이슈 #11에서 새로 작성한 [합성 예시](../data/demo_examples.json)만 사용합니다. 실제 평가 원문, 이를 마스킹한 사례, 직원·거래처·조직 식별정보는 시연 또는 모델 입력에 넣지 않습니다.
 
-기존 검토 사례를 재사용했으므로 이 데이터의 결과는 새로운 사례에 대한 독립적인 성능 추정치가 아닙니다. 실행 오류는 실패로 기록합니다. 실제 인사평가 자료와 개인정보는 데이터셋이나 모델 입력에 사용하지 마세요.
+기존 development, validation, paraphrase 데이터는 삭제하거나 수정하지 않았습니다. 다만 [출처 기록](../evals/provenance.json)에서 검증 대기로 표시하고, 실행기는 검증 상태와 파일 해시가 모두 유효할 때만 파일을 사용합니다. 현재는 모든 기존 분할의 Mock·Gemini 실행이 차단됩니다. 이전 결과는 독립적인 신규 성능 검증이 아닙니다.
 
-```bash
-uv run python -m evals.runner --split development
-uv run python -m evals.runner --split validation
-uv run python -m evals.runner --split paraphrase
-uv run streamlit run evals/dashboard.py --server.port 8519
-```
-
-위 명령은 Mock을 사용합니다. 각 분할의 최신 결과 JSON을 덮어씁니다. Gemini를 이용한 평가는 [설정 안내](gemini.md)를 참고하세요.
+합성 출처를 확인한 뒤에만 상태와 파일 해시를 함께 갱신합니다. 검증이 끝난 평가도 동작 코드, 사례에 근거가 있는 역량 후보, 질문 상한 등을 자동 확인하는 수준이며 사실성·문안 품질에는 사람 검토가 필요합니다.

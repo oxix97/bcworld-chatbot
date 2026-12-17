@@ -33,20 +33,9 @@ uv run uvicorn review_chatbot.api:app --host 127.0.0.1 --port 8520 --no-access-l
 
 ```bash
 uv run pytest -q
-uv run python -m evals.runner --split paraphrase
-uv run streamlit run evals/dashboard.py --server.port 8519
 ```
 
-위 명령은 외부 모델을 호출하지 않는다. 아래 명령은 설정된 Gemini 키로 가상 사례를 실제 전송한다. 비용이 발생할 수 있다. 소규모 비교를 먼저 하고 필요한 경우 development 30건과 validation 10건을 실행한다.
-
-```bash
-uv run python -m evals.runner --split paraphrase --live --level low
-uv run python -m evals.runner --split paraphrase --live --level medium
-uv run python -m evals.runner --split development --live --level medium
-uv run python -m evals.runner --split validation --live --level medium
-```
-
-동일한 분할·모델·추론 수준의 결과는 최신 실행으로 교체한다. Mock과 실제 모델 결과는 분리한다. 원문을 결과 파일에 남기지 않는다. 채점은 행동 코드, 질문 상한, 역량 후보 중심이다. 별도 신규 사례에 대한 한국어 문안 품질, 사실성, 실제 응답 속도와 비용은 외부 호출 후 직접 검토한다.
+단위·통합 테스트는 외부 모델을 호출하지 않습니다. 기존 Eval 분할은 합성 출처 확인 전까지 Mock과 Gemini 모두 실행하지 않습니다. 출처 승인 후 외부 모델 평가를 실행할 때에도 실제 평가 원문·마스킹 자료·직원 식별정보는 전송하지 않습니다. 자세한 기준은 [평가 범위](evaluation.md)를 참고하세요.
 
 ## 역할 정정 후 재확인
 
