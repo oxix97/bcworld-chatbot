@@ -20,6 +20,10 @@ import { request, SessionExpired, type Data, type Entry } from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
+const writingRoles = ["팀원", "직책자"] as const;
+const hasWork = (data: Data) =>
+  data.role_change_allowed === false ||
+  Object.keys(data.review.experiences).length > 0;
 const status = (e: Entry) =>
   e.status === "CONFIRMED"
     ? "작성 완료"
@@ -73,7 +77,7 @@ function App() {
     request()
       .then((d) => {
         set(d);
-        if (Object.keys(d.review.experiences).length) modeTo("chat");
+        if (hasWork(d)) modeTo("chat");
       })
       .catch((err) =>
         msg(err.message || "서버에 연결할 수 없습니다. 새로고침하세요."),
@@ -101,6 +105,10 @@ function App() {
     editing = mode === "edit",
     final = mode === "final",
     skill = key in criteria.active;
+  const role = data.review.user?.role ?? "팀원";
+  const lead = role === "직책자";
+  const preview = import.meta.env.MODE === "preview";
+  const writingPaused = busy || expired || preview;
   const active = Object.keys(criteria.active);
   const gradeLabel = (area: string, code: string | null) =>
     code === "D" && active.includes(area)
@@ -137,6 +145,7 @@ function App() {
       });
       set(d);
       finish(false);
+      if (op === "role") return;
       if (op === "chat") type("");
       if (op === "reset") {
         setExpired(false);
@@ -162,7 +171,7 @@ function App() {
       msg("본문을 직접 선택해 복사하세요.");
     }
   }
-  const hasReview = Object.keys(experiences).length > 0;
+  const hasReview = hasWork(data);
   const layout = home ? "home" : editing ? "edit" : final ? "final" : "chat";
   const index = keys.indexOf(key);
   const next = [...keys.slice(index + 1), ...keys.slice(0, index)].find(
@@ -193,6 +202,7 @@ function App() {
         </div>
         <button
           className="primary wide"
+          disabled={busy}
           onClick={() =>
             hasReview || expired
               ? confirm(
@@ -222,7 +232,7 @@ function App() {
             {[1, 2].map((n) => (
               <Fragment key={n}>
                 <h5>하향 {n}차 평가 작성 이력</h5>
-                <div className="blank">배정된 하향 평가 대상이 없습니다.</div>
+                <div className="blank">하향 평가는 시연 범위에 포함되지 않습니다.</div>
               </Fragment>
             ))}
           </>
@@ -301,7 +311,7 @@ function App() {
           </>
         )}
         <footer>
-          <span className="right blue">셀프 전용</span>● 팀원 계정 ·{" "}
+          <span className="right blue">셀프 전용</span>● 작성 역할 · {role} ·{" "}
           {data.model} {data.level}
           {data.provider === "gemini" && (
             <details>
@@ -352,7 +362,7 @@ function App() {
                 ? "시연용 평가"
                 : editing
                   ? "등급 미변경"
-                  : "가상 부서 · 팀원"}
+                  : "가상 부서 · " + role}
             </small>
           )}
         </header>
@@ -426,15 +436,37 @@ function App() {
               본인의 업무 수행 경험과 행동 사례를 이야기해 주시면, AI가 역량별
               행동평가기준에 맞춰 객관적인 셀프 평가 코멘트로 정리해 드립니다.
             </p>
-            <button className="start" onClick={() => go("성과 1")}>
+            {data.role_change_allowed !== undefined && (
+              <label>
+                작성 역할{" "}
+                <select
+                  aria-label="작성 역할"
+                  value={role}
+                  disabled={writingPaused || !data.role_change_allowed}
+                  onChange={(event) => void act("role", event.target.value)}
+                >
+                  {writingRoles.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="start"
+              disabled={busy || expired}
+              onClick={() => go("성과 1")}
+            >
               <i>
                 <UserPen />
               </i>
               <div>
                 <strong>셀프 평가 시작하기</strong>　<em>본인 작성</em>
                 <p>
-                  팀원 7개 역량 중 문제해결능력과 전문성을 중심으로 본인의
-                  경험에 기반한 코멘트를 작성합니다.
+                  {lead
+                    ? "팀이 한 일과 본인이 직접 내린 판단·조치를 구분해 코멘트를 작성합니다."
+                    : "직접 수행한 업무를 바탕으로 성과와 역량 코멘트를 작성합니다."}
                 </p>
               </div>
               <ArrowRight />
@@ -442,10 +474,10 @@ function App() {
             <article className="note">
               <Info />
               <div>
-                현재 계정 권한 안내
+                작성 역할 안내
                 <p>
-                  현재 계정은 하향 평가 대상자가 배정되지 않아 셀프 평가만
-                  진행할 수 있습니다. 시연에는 가상 사례만 사용해 주세요.
+                  역할은 질문 흐름에만 적용됩니다. 모두 본인의 셀프 평가만
+                  작성하며, 가상 사례만 입력해 주세요.
                 </p>
               </div>
             </article>
@@ -558,7 +590,9 @@ function App() {
                   ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
                   : skill
                     ? key + "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
-                    : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                    : lead
+                      ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
+                      : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
               </div>
             </div>
             {examples[key] && (
@@ -659,16 +693,18 @@ function App() {
             <form
               onSubmit={(ev) => {
                 ev.preventDefault();
-                if (input.trim()) act("chat", input);
+                if (!writingPaused && input.trim()) act("chat", input);
               }}
             >
               <textarea
-                disabled={busy}
+                disabled={writingPaused}
                 maxLength={3000}
                 rows={home ? 2 : 1}
                 placeholder={
                   home
-                    ? "작성할 역량이나 수행한 업무 경험을 입력해 주세요."
+                    ? lead
+                      ? "본인이 직접 내린 판단이나 취한 조치를 입력해 주세요."
+                      : "작성할 역량이나 수행한 업무 경험을 입력해 주세요."
                     : "추가 행동 사례나 정정 내용을 입력해 주세요…"
                 }
                 value={input}
@@ -684,7 +720,7 @@ function App() {
                   }
                 }}
               />
-              <button className="primary" disabled={busy}>
+              <button className="primary" disabled={writingPaused}>
                 전송 <SendHorizontal />
               </button>
             </form>
@@ -709,11 +745,11 @@ function App() {
               </i>
               아직 선택된 평가가 없습니다
               <p>
-                셀프 평가를 시작하면 팀원용 역량 항목과 행동평가기준, 코멘트
+                셀프 평가를 시작하면 공통 역량 항목과 행동평가기준, 코멘트
                 초안이 이곳에 표시됩니다.
               </p>
             </article>
-            <h5>예정된 팀원 역량 항목 (7개)</h5>
+            <h5>예정된 공통 역량 항목 (7개)</h5>
             {skills.map((k, i) => (
               <div key={k} className="row">
                 <small className="right">
@@ -911,7 +947,7 @@ function App() {
         )}
         <article className="bottom">
           {home
-            ? "이 화면은 셀프 평가 권한만 있는 팀원 계정의 초기 상태입니다."
+            ? "역할은 질문 흐름에만 반영됩니다. 시연의 평가 기준은 동일합니다."
             : editing
               ? "작성자 선택 등급 · " + gradeLabel(key, e.grade)
               : final

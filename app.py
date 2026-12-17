@@ -2,7 +2,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from review_chatbot.services.review import ReviewService
+from review_chatbot.services.review import ReviewService, RoleChangeLocked
 from review_chatbot.storage.session import SessionRepository
 from review_chatbot.ui.chat import chat
 from review_chatbot.ui.draft import draft
@@ -31,6 +31,8 @@ def run(*args, **kwargs):
                 else "본인이 실제 수행한 업무만 작성하세요. 등급은 직접 선택합니다."
             )
         repo.save(s.r)
+    except RoleChangeLocked as exc:
+        st.session_state.notice = str(exc)
     except (ValueError, TypeError, OSError, RuntimeError, AssertionError) as exc:
         st.session_state.notice = (
             str(exc)
@@ -44,7 +46,7 @@ with left, st.container(key="center"):
     if msg := st.session_state.pop("notice", None):
         st.warning(msg)
     if not page:
-        welcome(run)
+        welcome(run, s.r.user.role, s.r.role_change_allowed)
     elif k == "최종 검토":
         st.html('<div class="bar"><span class="tag">STEP 07</span>최종 검토</div>')
         st.write("오른쪽에서 확정한 문안과 등급을 확인하세요.")

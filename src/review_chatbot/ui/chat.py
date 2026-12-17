@@ -9,7 +9,7 @@ from ..examples import EXAMPLES
 def chat(s, k, run):
     e = s.r.entries[k]
     st.html(
-        f'<div class="bar"><span class="tag">STEP 04-A · 셀프 평가</span>{k} 작성 대화<span class="badge">가상 부서 · Mock AI</span></div>'
+        f'<div class="bar"><span class="tag">STEP 04-A · 셀프 평가</span>{k} 작성 대화<span class="badge">{escape(s.r.user.role)} · Mock AI</span></div>'
     )
     if k == O:
         st.write("확인한 항목을 업무별로 한 번씩 요약합니다.")
@@ -41,7 +41,11 @@ def chat(s, k, run):
             f'<div class="bot"><i>✧</i><div><small>역량리뷰 AI · 셀프 평가 질문</small>{escape(message)}</div></div>'
         )
 
-    bot("직접 맡은 업무와 경험을 들려주세요.")
+    bot(
+        "팀 운영에서 직접 내린 판단이나 취한 조치가 있었나요? 팀이 한 일과 나누어 적어 주세요."
+        if s.r.user.role == "직책자"
+        else "직접 맡은 업무와 경험을 들려주세요."
+    )
     for turn in e.turns:
         st.html(f'<div class="response">{escape(turn.message)}</div>')
         bot(turn.reply)

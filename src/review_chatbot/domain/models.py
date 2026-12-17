@@ -14,6 +14,7 @@ GRADES = json.loads((DATA / "grades.json").read_text())
 P = ["성과 1", "성과 2"]
 C = list(criteria["active"])
 O = "종합평가"
+WRITING_ROLES = ("팀원", "직책자")
 
 
 def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:
@@ -100,6 +101,18 @@ class Review(Model):
             O: Overall(),
         }
     )
+
+    @property
+    def role_change_allowed(self):
+        return not self.experiences and not any(
+            e.source
+            or e.turns
+            or e.body
+            or e.proposal
+            or e.grade is not None
+            or e.status != "EDITING"
+            for e in self.entries.values()
+        )
 
     @property
     def count(self):

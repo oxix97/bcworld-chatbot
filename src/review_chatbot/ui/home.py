@@ -1,10 +1,10 @@
 import streamlit as st
 
-from ..domain.models import C, criteria
+from ..domain.models import WRITING_ROLES, C, criteria
 from .sidebar import begin
 
 
-def welcome(run):
+def welcome(run, role, can_change_role):
     st.html(
         '<div class="bar"><span class="tag">STEP 02-A · 셀프 평가 전용</span>역량리뷰 작성 시작<span class="badge">Mock AI</span></div>'
     )
@@ -12,6 +12,17 @@ def welcome(run):
         st.html(
             '<div class="hero"><i>✧</i>어떤 역량리뷰를 작성하시겠습니까?<p>본인의 업무 수행 경험과 행동 사례를 이야기해 주시면, AI가 역량별 행동평가기준에 맞춰 셀프 평가 코멘트로 정리해 드립니다.</p></div>'
         )
+        selected = st.radio(
+            "작성 역할",
+            WRITING_ROLES,
+            index=WRITING_ROLES.index(role),
+            horizontal=True,
+            key="writing_role",
+            disabled=not can_change_role,
+            help="질문 흐름만 바뀌며 실제 권한이나 평가 기준은 바뀌지 않습니다.",
+        )
+        if can_change_role and selected != role:
+            run("role", selected)
         with st.container(key="start"):
             st.button(
                 "셀프 평가 시작하기",
@@ -20,7 +31,7 @@ def welcome(run):
                 width="stretch",
             )
         st.html(
-            '<div class="note"><b class="blue">ⓘ　현재 계정 권한 안내</b><br>가상 부서 팀원의 셀프 평가만 진행할 수 있습니다. 가상 사례로 성과와 역량을 작성한 뒤 종합평가를 검토하세요.</div>'
+            '<div class="note"><b class="blue">ⓘ　작성 역할 안내</b><br>팀원과 직책자 모두 본인의 셀프 평가만 작성합니다. 역할은 권한이 아니며, 가상 사례만 입력하세요.</div>'
         )
     with st.container(key="compose"):
         if t := st.chat_input("수행한 업무 경험을 입력해 주세요."):
@@ -33,7 +44,7 @@ def status():
     st.html(
         '<div class="rowline">역량리뷰 작성 현황<span class="badge">대기 중</span></div><div class="sheet" style="text-align:center;margin:24px 0 10px;padding:28px 14px"><div class="hero"><i>▤</i></div><b>아직 선택된 평가가 없습니다</b><br>셀프 평가를 시작하면 행동평가기준과 코멘트 초안이 표시됩니다.</div>'
     )
-    st.caption("예정된 팀원 역량 항목 (7개)")
+    st.caption("예정된 공통 역량 항목 (7개)")
     st.html(
         "".join(
             f'<div class="line"><span>{"작성 가능" if k in C else "준비 중"}</span>{i}. {k}</div>'
@@ -42,5 +53,5 @@ def status():
     )
     with st.container(key="infofoot"):
         st.html(
-            '<div class="sheet">이 화면은 셀프 평가 권한만 있는 팀원 계정의 초기 상태입니다.</div>'
+            '<div class="sheet">역할은 질문 흐름에만 반영됩니다. 시연의 평가 기준은 동일합니다.</div>'
         )

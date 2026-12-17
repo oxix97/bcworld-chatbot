@@ -13,7 +13,9 @@ export type Entry = {
   achievement?: string;
 };
 export type Data = {
+  role_change_allowed?: boolean;
   review: {
+    user?: { role: string };
     entries: Record<string, Entry>;
     experiences: Record<
       string,
