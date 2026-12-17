@@ -82,11 +82,10 @@ def test_config(monkeypatch):
     assert create_client(Settings()).__class__.__name__ == "MockAIClient"
     monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
     result = TestClient(api.app).get("/api/review")
-    assert (
-        result.status_code == 503
-        and "관리자" in result.text
-        and "키" not in result.text
-    )
+    assert result.status_code == 200
+    assert result.json()["provider"] == "mock"
+    assert result.json()["model"] == "Mock AI"
+    assert result.json()["level"] is None
 
 
 def test_gemini_flow(monkeypatch):
