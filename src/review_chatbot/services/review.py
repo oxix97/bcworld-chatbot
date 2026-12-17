@@ -1,3 +1,5 @@
+import re
+
 from ..ai.client import AIClient
 from ..ai.mock import MockAIClient
 from ..ai.prompts import QUESTIONS
@@ -5,6 +7,31 @@ from ..ai.schemas import Draft
 from ..domain.models import C, Experience, O, P, Review, Turn
 from ..policies import completion, questions, safety
 from ..policies.writing import contains_result, formal, unique_sentences
+
+_ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
+_ACTIVITY_SHORT = re.compile(
+    r"(?:[가-힣A-Za-z]+\s+){0,3}"
+    r"(?:교육|도입|준비|정리|검토|점검|협의|지원|배포|작성|확인|시험|테스트|분석|분류|대조|코칭)[.]?"
+)
+
+
+def activity_only(text):
+    if _ACTIVITY_SHORT.fullmatch(text.strip()):
+        return True
+    rows = [row for row in text.splitlines() if row.strip()]
+    return len(rows) >= 2 and all(_ACTIVITY_LIST.match(row) for row in rows) and not re.search(
+        r"제가|저는|직접|했|하였|했습니다|됐|되었습니다|달성|증가|감소|발견", text
+    )
+
+
+def checked_feedback(feedback, facts):
+    safety.validate(feedback.evidence, facts)
+    safety.validate(feedback.suggestion, facts)
+    return feedback
+
+
+def experience_facts(x):
+    return "\n".join(filter(None, (x.situation, x.task, x.team_action, x.action, x.result)))
 
 
 def evidence(entry):
@@ -23,8 +50,8 @@ class ReviewService:
         return [k for k in keys if self.r.entries[k].status == "CONFIRMED"]
 
     def run(self, k, op="chat", text="", source=""):
-        if op in ("chat", "edit"):
-            if not text.strip():
+        if op in ("chat", "edit", "revise"):
+            if op != "revise" and not text.strip():
                 return
             if code := safety.guard(text):
                 return code
@@ -83,7 +110,7 @@ class ReviewService:
                     if x.result and not contains_result(d.body, x.result):
                         missing = entry.achievement
                     d.body = missing + " " + d.body
-            safety.validate(d.body, " ".join(items.values()))
+            safety.validate(d.body, "\n".join(items.values()))
             e.sources = keys
             e.status = "EDITING"
             e.quality = "SUFFICIENT" if len(keys) == 4 else "PARTIAL"
@@ -108,9 +135,10 @@ class ReviewService:
             if op == "revise":
                 revision = Draft.model_validate(self.ai.revise_draft(e.body, facts, t))
                 t = formal(revision.body)
-                if revision.reason:
-                    e.feedback.suggestion = revision.reason
                 safety.validate(t, facts)
+                if revision.reason:
+                    safety.validate(revision.reason, facts)
+                    e.feedback.suggestion = revision.reason
                 if t != e.body:
                     e.proposal = t
                 return "REVISE"
@@ -149,6 +177,15 @@ class ReviewService:
                 e.quality = "EMPTY"
                 e.feedback = type(e.feedback)()
                 return
+        if op == "chat" and not x.action and not e.turns and activity_only(t):
+            if "행동" not in x.asked and len(x.asked) < 3:
+                x.asked = [*x.asked, "행동"]
+            e.turns.append(Turn(
+                message=t,
+                action="ASK",
+                reply="목록에서 본인이 직접 한 활동 하나를 골라, 무엇을 어떻게 했는지 말씀해 주세요.",
+            ))
+            return "ASK"
         before = x.model_copy(deep=True)
         if op == "chat":
             if any(word in t for word in ("피드백해", "피드백 해", "피드백 요청")):
@@ -161,9 +198,10 @@ class ReviewService:
             if e.turns and e.turns[-1].message == t:
                 return e.turns[-1].action
             x = Experience.model_validate(self.ai.extract_evidence(x, t))
-            safety.validate(
-                x.facts, f"{before.situation} {before.task} {before.facts} {t}"
-            )
+            previous = experience_facts(before)
+            evidence_input = "\n".join(filter(None, (previous, t)))
+            for fact in (x.situation, x.task, x.team_action, x.action, x.result):
+                safety.validate(fact, evidence_input, previous=previous, correction=t)
             if (
                 before.analysis
                 and x.model_dump(exclude={"analysis"})
@@ -218,7 +256,7 @@ class ReviewService:
                 "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요.",
             )
         elif op == "feedback":
-            e.feedback = self.ai.review_feedback(x, e.body, k)
+            e.feedback = checked_feedback(self.ai.review_feedback(x, e.body, k), experience_facts(x))
             action, reply = "FEEDBACK", e.feedback.suggestion
         elif (
             changed
@@ -244,7 +282,7 @@ class ReviewService:
                 reply = QUESTIONS[gap]
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
-        safety.validate(reply, f"{x.facts} {x.situation} {x.task} {e.body}")
+        safety.validate(reply, experience_facts(x))
         e.turns.append(
             Turn(
                 message=t
@@ -281,7 +319,7 @@ class ReviewService:
         e = self.r.entries[k]
         rec = self.ai.recommend_competencies(x)
         gap = questions.missing(x, k if k in C else None, rec)
-        e.feedback = self.ai.generate_feedback(x, gap)
+        e.feedback = checked_feedback(self.ai.generate_feedback(x, gap), experience_facts(x))
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
         if not x.action or (k in C and k not in rec) or self.needs_question(k, x):
             if e.edited:
@@ -296,7 +334,8 @@ class ReviewService:
             if k in P
             else self.ai.generate_competency(x, k)
         )
-        safety.validate(f"{d.title} {d.body} {d.achievement}", x.facts)
+        for generated in (d.title, d.body, d.achievement):
+            safety.validate(generated, experience_facts(x))
         if k in P:
             e.title, e.achievement = d.title, formal(d.achievement)
         self.offer(e, formal(d.body))
