@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from ..domain.models import C, Feedback
 from ..policies.safety import guard, validate
 from ..policies.writing import unique_sentences
-from .config import ProviderError
+from .config import EXTERNAL_MODEL_BLOCKED, ProviderError
 from .corrections import correct
 from .prompts import EXTRACT, OVERALL, REVISE, SYSTEM
 from .schemas import Analysis, Draft, Message, Revision
@@ -18,7 +18,13 @@ logger = logging.getLogger(__name__)
 
 
 class GeminiAIClient:
+    """Response contract adapter for hermetic tests, not a live provider."""
+
+    provider = "gemini"
+
     def __init__(self, config, transport=None):
+        if type(transport) is not httpx.MockTransport:
+            raise ProviderError(EXTERNAL_MODEL_BLOCKED)
         self.config = config
         self.transport = transport
         self.last_model = config.model
@@ -31,6 +37,9 @@ class GeminiAIClient:
         }
 
     def ask(self, task, payload, schema, *, purpose="analysis"):
+        transport = self.transport
+        if type(transport) is not httpx.MockTransport:
+            raise ProviderError(EXTERNAL_MODEL_BLOCKED)
         cfg = self.config
         text = json.dumps(payload, ensure_ascii=False)
         if guard(text) == "MASK":
@@ -47,7 +56,7 @@ class GeminiAIClient:
         start = monotonic()
         try:
             with httpx.Client(
-                transport=self.transport, timeout=cfg.timeout, trust_env=False
+                transport=transport, timeout=cfg.timeout, trust_env=False
             ) as client:
                 model = cfg.model
                 for attempt in range(cfg.retries + 1 + int(bool(cfg.fallback))):
@@ -58,8 +67,8 @@ class GeminiAIClient:
                     status = "transport_error"
                     try:
                         response = client.post(
-                            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                            headers={"x-goog-api-key": cfg.key.get_secret_value()},
+                            f"https://gemini-test.invalid/v1beta/models/{model}:generateContent",
+                            headers={"x-goog-api-key": "test-only"},
                             json=body,
                         )
                         status = response.status_code

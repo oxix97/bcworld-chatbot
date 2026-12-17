@@ -1,4 +1,4 @@
-"""Paired, interleaved Low/Medium evaluation. Run explicitly with --live."""
+"""Historical paired evaluation; live execution is blocked."""
 
 import argparse
 import hashlib
@@ -7,8 +7,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from time import monotonic
 
-from review_chatbot.ai.config import ProviderError
+from review_chatbot.ai.config import EXTERNAL_MODEL_BLOCKED, ProviderError
 
+from .provenance import SPLITS, approved_dataset
 from .runner import ROOT, VERSION, Settings, create_client, execute, score
 
 
@@ -31,7 +32,7 @@ def run_case(cfg, case, level):
         "actual": action,
         "errors": errors,
         "wall_ms": round((monotonic() - start) * 1000),
-        **client.usage,
+        **getattr(client, "usage", {}),
     }
 
 
@@ -39,14 +40,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", required=True)
     parser.add_argument(
-        "--split", choices=["development", "validation", "paraphrase"], required=True
+        "--split", choices=SPLITS, required=True
     )
     parser.add_argument("--workers", type=int, choices=range(1, 7), default=1)
     args = parser.parse_args()
-    cfg = Settings.load()
-    if cfg.provider != "gemini" or not cfg.key.get_secret_value():
-        raise SystemExit("Gemini 설정 필요")
-    data = (ROOT / "datasets" / (args.split + ".jsonl")).read_bytes()
+    if args.live:
+        raise SystemExit(EXTERNAL_MODEL_BLOCKED)
+    data = approved_dataset(args.split)
+    cfg = Settings()
     version = hashlib.sha256(
         b"".join(p.read_bytes() for p in sorted((ROOT.parent / "src").rglob("*.py")))
     ).hexdigest()[:10]
