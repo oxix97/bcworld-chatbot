@@ -161,6 +161,15 @@ def test_user_guide_examples_are_virtual_cases():
     assert lines and set(lines) <= allowed
 
 
+def test_user_guide_notes_downward_paste_example():
+    """#107 가이드는 셀프 흐름이지만 하향 단계의 예시가 피평가자 관찰 문체로 바뀐다는 점을 알린다."""
+    assert "export const PASTE_DOWNWARD_DEMO_EXAMPLE = [" in MAIN_TSX
+    section = GUIDE[GUIDE.index("## 2. 실적 붙여넣기") : GUIDE.index("## 3. 업무별 분류 확인")]
+    assert "피평가자 관찰 문체" in section
+    # 하향 예시 원문은 가이드 예시 블록에 싣지 않는다(예시 블록은 셀프 흐름만 대조한다).
+    assert "가상 종이공방 하반기 관찰 메모" not in example_lines()
+
+
 def test_user_guide_states_scope_and_grade_principle():
     for phrase in (
         GRADE_NOTE,
