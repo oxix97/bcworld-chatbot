@@ -7,13 +7,14 @@ import httpx
 from pydantic import ValidationError
 
 from ..domain.models import C, Feedback
+from ..policies.questions import is_shortfall
 from ..policies.safety import guard, validate
 from ..policies.writing import unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError
 from .corrections import correct
 from .prompts import EXTRACT, OVERALL, REVISE, SPLIT, SYSTEM
 from .schemas import Analysis, Draft, Message, Revision, SplitResult
-from .splitter import validate_split_result
+from .splitter import validate_quantity_grounding, validate_split_result
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,13 @@ class GeminiAIClient:
                 "team_action",
                 "action",
                 "result",
+                "goal",
+                "actual",
+                "unit",
+                "cause",
+                "response",
+                "empty_response",
+                "plan",
                 "conflict",
                 "asked",
             }
@@ -170,6 +178,8 @@ class GeminiAIClient:
             )
         if (
             not x.action
+            and not is_shortfall(x)
+            and not (a.goal and a.actual)
             and re.search(r"(개선|해결)(했|하였|함)", text)
             and not re.search(
                 r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인했|도입|변경|자동화|수정|추가|적용|점검|검증|정비|설계|교육|협의|구축|개발",
@@ -182,6 +192,8 @@ class GeminiAIClient:
         if a.conflict:
             x.conflict = True
             return x
+        if a.empty_response and a.response.strip():
+            raise ValueError("별도 대응이 없는 경우 대응 내용을 비워 주세요.")
         team = re.search(r"(체크리스트|확인표)(?:는|를) 팀이 (?:만들|제작|작성)", text)
         if team:
             x.team_action = f"{team[1]} 제작은 팀이 담당했습니다."
@@ -200,9 +212,36 @@ class GeminiAIClient:
                 a.comment = a.action
             if "원인" not in text + x.action and "원인" in a.problem_comment:
                 a.problem_comment = a.comment
-        previous_facts = "\n".join(filter(None, (x.situation, x.task, x.team_action, x.action, x.result)))
+        previous_facts = "\n".join(
+            filter(
+                None,
+                (
+                    x.situation,
+                    x.task,
+                    x.team_action,
+                    x.action,
+                    x.result,
+                    x.cause,
+                    x.response,
+                    x.plan,
+                ),
+            )
+        )
         facts = "\n".join(filter(None, (previous_facts, text)))
-        for value in a.model_dump().values():
+        quantity_source = "\n".join(
+            filter(
+                None,
+                (
+                    facts,
+                    f"{x.goal}{x.unit}" if x.goal else "",
+                    f"{x.actual}{x.unit}" if x.actual else "",
+                ),
+            )
+        )
+        validate_quantity_grounding(a.goal, a.actual, a.unit, quantity_source)
+        for field, value in a.model_dump().items():
+            if field in ("goal", "actual", "unit"):
+                continue
             if isinstance(value, str):
                 validate(value, facts, previous=previous_facts, correction=text)
         if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
@@ -216,7 +255,20 @@ class GeminiAIClient:
             raise ProviderError(
                 "역량 문안을 만들지 못했습니다. 직접 수행한 행동을 보완해 주세요."
             )
-        for attr in ("situation", "task", "action", "result", "conflict"):
+        for attr in (
+            "situation",
+            "task",
+            "action",
+            "result",
+            "goal",
+            "actual",
+            "unit",
+            "cause",
+            "response",
+            "empty_response",
+            "plan",
+            "conflict",
+        ):
             setattr(x, attr, getattr(a, attr))
         x.analysis = a
         return x
@@ -248,11 +300,12 @@ class GeminiAIClient:
         achievement = unique_sentences(a.achievement)
         comment = unique_sentences(a.comment, exclude=achievement)
         if not comment:
-            comment = unique_sentences(x.action or a.comment)
+            comment = unique_sentences(x.action or a.comment or x.facts)
             achievement = unique_sentences(achievement, exclude=comment)
             if not achievement:
                 achievement = unique_sentences(x.result, exclude=comment)
-        return Draft(body=comment, title=a.title, achievement=achievement)
+        title = a.title.strip() or "업무 수행 내역"
+        return Draft(body=comment, title=title, achievement=achievement)
 
     def generate_competency(self, x, key):
         a = x.analysis

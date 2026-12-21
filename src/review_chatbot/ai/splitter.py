@@ -31,13 +31,18 @@ _UNIT = r"(?:명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억�
 _NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
 _QTY = rf"{_NUM}\s*({_UNIT})?"
 _GOAL_ACTUAL_PATTERNS = (
-    re.compile(rf"목표\s*{_QTY}\s*(?:중|대비|→|->|~|에서)\s*(?:실제\s*)?{_QTY}"),
     re.compile(
-        rf"{_QTY}\s*목표[ ,/]+(?:실제\s*)?{_QTY}\s*"
-        r"(?:달성|완료|참석|처리|진행|이수|보수|검토)"
+        rf"목표\s*{_QTY}\s*(?:중|대비|→|->|~|에서)\s*(?:(?:실제|실적)\s*)?{_QTY}"
     ),
     re.compile(
-        rf"목표(?:가|는|은)?\s*{_QTY}.*?실제\s*(?:[가-힣]+\s*)?(?:은|는|이|가)?\s*{_QTY}"
+        rf"{_QTY}\s*목표(?:에|에서|[ ,/]+)(?:(?:실제|실적)\s*)?{_QTY}(?:만)?\s*"
+        r"(?:달성|완료|참석|처리|진행|이수|보수|검토|미달)"
+    ),
+    re.compile(
+        rf"{_QTY}\s*목표(?:에|에서|[ ,/]+)(?:실제|실적)\s*(?:[가-힣]+\s*)?(?:은|는|이|가)?\s*{_QTY}"
+    ),
+    re.compile(
+        rf"목표(?:가|는|은)?\s*{_QTY}.*?(?:실제|실적)\s*(?:[가-힣]+\s*)?(?:은|는|이|가)?\s*{_QTY}"
     ),
 )
 _RESULT_SIGNAL_RE = re.compile(
@@ -362,6 +367,28 @@ def _check_quantity_grounding(
                 matched = any(_numeric_part(a_num) == num for a_num in allowed_numbers)
             if not matched:
                 raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+
+
+def validate_quantity_grounding(
+    goal: str,
+    actual: str,
+    unit_val: str,
+    source_text: str,
+) -> None:
+    """분리된 목표·실적·단위가 원문 수치 근거와 안전 정책을 지키는지 검증합니다."""
+    for val in (goal, actual, unit_val):
+        if val and guard(val):
+            raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
+    allowed_bindings, allowed_periods = bindings(source_text)
+    allowed_numbers = {num for num, _, _ in allowed_bindings}
+    _check_quantity_grounding(
+        goal,
+        actual,
+        unit_val,
+        source_text,
+        allowed_numbers,
+        allowed_periods,
+    )
 
 
 def _check_field_grounding(
