@@ -2,6 +2,29 @@
 
 import re
 
+# '함'으로 끝나는 명사(#128). formal은 낱말 끝 '함'을 메모체 종결('정리함')로 보고 '했습니다'로 바꾸는데,
+# '함' 앞이 하다 동사 어근이 아닌 명사는 바꾸면 없는 말('결했습니다')이 됩니다. 낱말 전체가 같을 때만 남기므로
+# '해결함'·'설명함'·'포함함' 같은 메모체는 그대로 바꿉니다.
+_HAM_NOUNS = frozenset(
+    {"결함", "포함", "미포함", "불포함", "명함", "우편함", "사물함", "서류함", "공구함"}
+)
+# 상자 이름이면서 하다 동사 메모체로도 쓰는 낱말('서류를 보관함'): 같은 문장 앞에 목적어('~을'·'~를')가
+# 있을 때만 메모체로 보고 바꿉니다. 없으면 명사로 보고 남깁니다('2층 보관함').
+_HAM_BOXES = frozenset({"보관함", "수납함", "투표함", "건의함", "모금함"})
+_LAST_WORD = re.compile(r"[가-힣]*$")
+_OBJECT = re.compile(r"[가-힣][을를]\s")
+
+
+def _keeps_ham(text, end):
+    """text[:end]의 마지막 낱말이 메모체 종결이 아니라 '함'으로 끝나는 명사면 참입니다(#128)."""
+    word = _LAST_WORD.search(text, 0, end)[0]
+    if word in _HAM_NOUNS:
+        return True
+    if word not in _HAM_BOXES:
+        return False
+    start = max(text.rfind("\n", 0, end), text.rfind(". ", 0, end)) + 1
+    return not _OBJECT.search(text, start, end - len(word))
+
 
 def formal(text):
     endings = {
@@ -21,11 +44,14 @@ def formal(text):
         "졌어요": "졌습니다",
         "있음": "있습니다",
     }
-    return re.sub(
-        r"(" + "|".join(endings) + r")(?:\.(?=\s|$)|(?=$|\n))",
-        lambda m: endings[m[1]] + ".",
-        text.strip(),
-    )
+    text = text.strip()
+
+    def replace(m):
+        if m[1] == "함" and _keeps_ham(text, m.end(1)):
+            return m[0]
+        return endings[m[1]] + "."
+
+    return re.sub(r"(" + "|".join(endings) + r")(?:\.(?=\s|$)|(?=$|\n))", replace, text)
 
 
 def sentence_key(text):
