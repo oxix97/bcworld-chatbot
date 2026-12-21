@@ -234,6 +234,65 @@ def test_polite_sentence_closes_memo_fragments(text, expected):
     assert polite_sentence(text) == expected
 
 
+# 마침표로 끝난 메모 조각(가상, #122): 끝의 마침표를 떼고 판단해 마침표 유무와 관계없이 같은 문장이 됩니다.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "차이 3건을 찾음",
+        "피평가자는 입고 전표와 실물 수량을 대조",
+        "피평가자는 반출 기록을 정리함",
+        "차이 3건을 찾았다",
+        "차이 3건 발견",
+        "누락 2건을 받음",
+        "대기 기록이 있음",
+        "오배송을 줄임",
+    ],
+)
+def test_polite_sentence_ignores_trailing_period(text):
+    assert polite_sentence(f"{text}.") == polite_sentence(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("차이 3건을 찾음.", "차이 3건을 찾았습니다."),
+        ("피평가자는 입고 전표와 실물 수량을 대조.", "피평가자는 입고 전표와 실물 수량을 대조했습니다."),
+        ("차이 3건을 찾음. 누락 2건도 찾음.", "차이 3건을 찾았습니다. 누락 2건도 찾았습니다."),
+        ("차이 3건을 찾음. 누락 2건도 찾음", "차이 3건을 찾았습니다. 누락 2건도 찾았습니다."),
+        # 이미 정중한 서술형이거나 물음표·느낌표로 끝난 문장은 그대로 둡니다.
+        (
+            "피평가자는 입고 전표를 대조했습니다. 차이 3건을 찾았습니다.",
+            "피평가자는 입고 전표를 대조했습니다. 차이 3건을 찾았습니다.",
+        ),
+        ("차이가 있었나요?", "차이가 있었나요?"),
+        ("차이 3건을 찾음!", "차이 3건을 찾음!"),
+        ("오배송을 줄임.", "오배송을 줄임."),
+    ],
+)
+def test_polite_sentence_closes_period_ended_fragments(text, expected):
+    assert polite_sentence(text) == expected
+
+
+# 이슈 #122 재현 메모(가상): 첫 줄의 결과 절이 마침표로 끝납니다.
+PERIOD_MEMO = (
+    "- 입고 검수 대조: 피평가자가 입고 전표와 실물 수량을 대조해 차이 3건을 찾음.\n"
+    "- 반출 기록 정리: 피평가자가 반출 기록을 정리함"
+)
+PERIOD_BODY = "피평가자는 입고 전표와 실물 수량을 대조했습니다. 차이 3건을 찾았습니다."
+
+
+@pytest.mark.parametrize("memo", [PERIOD_MEMO, PERIOD_MEMO.replace("찾음.", "찾음")], ids=["period", "no-period"])
+@pytest.mark.parametrize("stage", ["하향 1차", "하향 2차"])
+def test_downward_import_period_memo_drafts_polite_sentences(stage, memo):
+    s = lead(stage)
+    assert s.run(P[0], "import", memo) == "IMPORT"
+    first, second = s.r.entries[P[0]], s.r.entries[P[1]]
+    assert first.body == PERIOD_BODY
+    assert first.achievement == "차이 3건을 찾았습니다."
+    assert second.body == "피평가자는 반출 기록을 정리했습니다."
+    assert not any(w in t for t in texts(s) for w in SELF_VOICE)
+
+
 def test_downward_facts_closes_memo_parts_and_keeps_conversation_text():
     ai = MockAIClient()
     memo = Experience(
