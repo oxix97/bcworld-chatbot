@@ -334,6 +334,27 @@ def _continues_result(clause: str) -> bool:
     )
 
 
+# 수치 없이 미달 사실만 맺는 문장('미달했습니다.'·'목표에 미치지 못했습니다.')입니다(#152).
+_SHORTFALL_STATEMENT_RE = re.compile(r"(?:미달|미치지\s*못|그쳤|그쳐)[가-힣]*[.]?$")
+
+
+def _not_own_action(clause: str, follows_result: bool) -> bool:
+    """목표 미달 사례에서 본인 행동·결과로 두지 않는 절이면 참입니다(#151·#152).
+
+    목표·실적 수치가 든 절('…목표 40명 중 실제 28명만 참석해 미달함')은 goal·actual로만 두고, 행위자도
+    행동 동사도 없이 미달 사실만 맺는 문장('미달했습니다.')도 두지 않습니다. 결과 뒤가 아닌 자리에서
+    행위자도 행동 동사도 없는 원인·계획 문장('원인은 서류 누락이었습니다')은 원인·계획 칸에만 둡니다.
+    결과 바로 뒤 설명 문장은 지금처럼 결과에 잇고(#136), 행위자나 행동 동사가 있는 대응 절
+    ('제가 … 다시 전달함')은 지금처럼 본인 행동이자 대응입니다."""
+    if extract_goal_actual(clause) != ("", "", ""):
+        return True
+    if not _continues_result(clause):
+        return False
+    return bool(_SHORTFALL_STATEMENT_RE.search(clause)) or (
+        not follows_result and bool(CAUSE_RE.search(clause) or PLAN_RE.search(clause))
+    )
+
+
 def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     source_quote = raw_block.strip()
     body = _BULLET_RE.sub("", source_quote).strip()
@@ -365,6 +386,9 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     goal, actual, unit = extract_goal_actual(
         content if len(evaluee_clauses) == len(clauses) else " ".join(evaluee_clauses)
     )
+    # 목표 미달 사례의 목표·실적 절은 goal·actual로만 두고 본인 행동·결과에 넣지 않습니다(#151·#152).
+    # 초안은 목표·실적을 정형 문장(goal_actual_sentence)으로 쓰고, 역량 추천은 본인 행동만 봅니다.
+    shortfall = is_shortfall(SplitCase(goal=goal, actual=actual, unit=unit))
     task_parts: list[str] = []
     team_parts: list[str] = []
     action_parts: list[str] = []
@@ -408,11 +432,16 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             if prefix_has_shortfall and (
                 _CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
             ):
-                result_parts.append(prefix)
+                if not shortfall:
+                    result_parts.append(prefix)
                 working = rest
 
         if extract_goal_actual(working) == ("", "", "") and "미달" not in working:
             shortfall_texts.append(working)
+        if shortfall and _not_own_action(working, follows_result):
+            # 목표·실적 절과 행위자·행동 동사 없는 원인·계획 문장은 본인 행동·결과가 아닙니다(#151·#152).
+            # 원인·계획 문장은 위 shortfall_texts로 원인·대응·계획 칸에만 들어갑니다.
+            continue
         act, res = _split_action_and_result(working)
         if not res and (
             (follows_result and _continues_result(act))

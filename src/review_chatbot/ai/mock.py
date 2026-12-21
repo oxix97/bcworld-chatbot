@@ -278,7 +278,8 @@ class MockAIClient:
                 or find(COMPETENCY_EVIDENCE.get(x.asked[-1], _SKILL_ANSWER))
             )
         ):
-            x.action += " " + t + "."
+            # 메모체로 끝난 행동 절('…다시 전달함')을 먼저 끝맺어 답변과 한 문장으로 붙지 않게 합니다(#151).
+            x.action = f"{polite_sentence(x.action)} {t}."
             return x
         goal, actual, unit = extract_goal_actual(raw)
         if goal and actual:
@@ -442,7 +443,8 @@ class MockAIClient:
     def generate_competency(self, x, key, *, stage=SELF_STAGE):
         if stage in DOWNWARD_STAGES:
             return Draft(body=f"{key} 관련 관찰 내용입니다. " + _downward_facts(x))
-        return Draft(body=f"{key} 관련 행동입니다. " + x.facts)
+        # 붙여넣기 미달 사례는 대응 절이 본인 행동과 대응에 함께 있어 같은 문장을 한 번만 씁니다(#151).
+        return Draft(body=unique_sentences(f"{key} 관련 행동입니다. " + x.facts))
 
     def generate_overall(self, items, *, stage=SELF_STAGE):
         return Draft(
