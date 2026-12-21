@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .ai.config import ProviderError, Settings, create_client
-from .domain.models import IMPORT_SLOTS, WRITING_ROLES, C, O, P, criteria
+from .domain.models import IMPORT_SLOTS, STAGES, WRITING_ROLES, C, O, P, criteria
 from .examples import EXAMPLES
 from .services.review import ReviewService, RoleChangeLocked
 
@@ -32,6 +32,8 @@ class Command(BaseModel):
     op: Literal[
         "chat",
         "role",
+        "stage",
+        "reference",
         "link",
         "new",
         "feedback",
@@ -86,6 +88,7 @@ def view(s):
     return {
         "review": s.r,
         "role_change_allowed": s.r.role_change_allowed,
+        "stage": s.r.user.evaluation_type,
         "provider": getattr(s.ai, "provider", "mock"),
         "model": getattr(s.ai, "last_model", "Mock AI"),
         "level": getattr(getattr(s.ai, "config", None), "level", None),
@@ -132,10 +135,16 @@ async def update(c: Command, req: Request, res: Response):
     k, op = c.key, c.op
     if op == "role" and (c.text not in WRITING_ROLES or c.source):
         raise HTTPException(422, "팀원 또는 직책자 작성 역할을 선택하세요.")
+    if op == "stage" and (c.text not in STAGES or c.source):
+        raise HTTPException(422, "셀프 평가, 하향 1차, 하향 2차 중 평가 단계를 선택하세요.")
     valid_key = k in IMPORT_SLOTS if op == "assign" else k in s.r.entries
     if (
         not valid_key
-        or (c.text and op not in ("chat", "edit", "grade", "role", "import", "merge"))
+        or (
+            c.text
+            and op
+            not in ("chat", "edit", "grade", "role", "stage", "reference", "import", "merge")
+        )
         or (c.source and op not in ("link", "assign", "merge"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)

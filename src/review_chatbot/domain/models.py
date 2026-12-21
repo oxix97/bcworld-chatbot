@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,7 +14,12 @@ GRADES = json.loads((DATA / "grades.json").read_text())
 P = ["성과 1", "성과 2"]
 C = list(criteria["active"])
 O = "종합평가"
-WRITING_ROLES = ("팀원", "직책자")
+LEAD_ROLE = "직책자"
+WRITING_ROLES = ("팀원", LEAD_ROLE)
+Stage = Literal["셀프 평가", "하향 1차", "하향 2차"]
+STAGES: tuple[str, ...] = get_args(Stage)
+SELF_STAGE = STAGES[0]
+SECOND_STAGE = STAGES[2]
 UNUSED_SLOT = "사용 안 함"
 IMPORT_SLOTS = (*P, UNUSED_SLOT)
 
@@ -32,7 +37,9 @@ class Model(BaseModel):
 class UserContext(Model):
     department: str
     role: str
-    evaluation_type: str
+    # 평가 단계입니다. 하향 단계의 사례는 평가자가 관찰한 피평가자의 업무로 다루며,
+    # 피평가자는 "피평가자"로만 부르고 이름·사번 같은 식별정보 필드는 두지 않습니다.
+    evaluation_type: Stage
 
 
 class Experience(Model):
@@ -128,10 +135,13 @@ class Review(Model):
             O: Overall(),
         }
     )
+    # 하향 2차에서 참고 자료로만 받는 1차 의견입니다(시연에서는 가상 입력).
+    # 근거 사례(experiences)가 아니므로 생성 문안의 근거로 쓰지 않습니다.
+    reference: str = ""
 
     @property
     def role_change_allowed(self):
-        return not self.experiences and not any(
+        return not self.experiences and not self.reference and not any(
             e.source
             or e.turns
             or e.body

@@ -1,5 +1,6 @@
 {
   "role_change_allowed": true,
+  "stage": "셀프 평가",
   "review": {
     "id": "preview",
     "user": {
@@ -161,7 +162,8 @@
         },
         "sources": []
       }
-    }
+    },
+    "reference": ""
   },
   "provider": "mock",
   "model": "화면 미리보기",
