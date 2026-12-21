@@ -93,11 +93,16 @@ _HADA_STEM = re.compile(
 )
 
 
-def polite_sentence(text):
-    """생성 문안 한 부분을 정중한 서술형 문장으로 끝맺습니다. 이미 문장부호로 끝나면 그대로 둡니다."""
-    s = text.strip()
+def _close_sentence(sentence):
+    """한 문장의 명사형·평서형 과거·하다 어간 종결을 정중한 서술형으로 끝맺습니다.
+
+    끝의 마침표 하나는 떼고 판단해 마침표 유무와 관계없이 같은 문장이 됩니다(#122).
+    물음표·느낌표로 끝나거나 이미 정중한 서술형인 문장은 그대로 둡니다."""
+    if sentence[-1] in "!?":
+        return sentence
+    s = sentence.removesuffix(".")
     if not s or s[-1] in ".!?":
-        return s
+        return sentence
     s = formal(s)
     if s.endswith("."):
         return s
@@ -109,3 +114,14 @@ def polite_sentence(text):
     if _HADA_STEM.search(s):
         return f"{s}했습니다."
     return f"{s}."
+
+
+def polite_sentence(text):
+    """생성 문안 한 부분을 문장마다 정중한 서술형으로 끝맺습니다.
+
+    끝에 마침표가 있어도 명사형('찾음.')·하다 어간('대조.')은 바꿉니다(#122). 이미 정중한 서술형이거나
+    물음표·느낌표로 끝난 문장은 그대로 둡니다."""
+    s = text.strip()
+    if not s:
+        return s
+    return " ".join(_close_sentence(part) for part in _SENTENCES.split(s) if part)

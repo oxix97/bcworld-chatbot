@@ -360,6 +360,30 @@ def test_downward_import_numeric_memo_returns_200_like_self():
         assert entry(data)["body"].startswith("피평가자는 회수 기록과 보관 표식을 통일했습니다.")
 
 
+# 결과 절이 마침표로 끝난 메모와 한 줄에 마침표가 두 번 있는 메모(가상, #122, v3 PST-11과 같은 꼴)
+PERIOD_MEMO = (
+    "가상 솔방울 창고 관찰 메모\n"
+    "- 입고 검수 대조: 피평가자가 입고 전표와 실물 수량을 대조해 차이 3건을 찾음.\n"
+    "- 반출 기록 정리: 피평가자가 반출 기록을 정리함"
+)
+PERIOD_BODY = "피평가자는 입고 전표와 실물 수량을 대조했습니다. 차이 3건을 찾았습니다."
+MULTI_PERIOD_MEMO = PERIOD_MEMO.replace("찾음.", "찾음. 제가 대조 기준표를 공유함.")
+
+
+def test_downward_import_period_ended_result_drafts_polite_sentences():
+    """하향 붙여넣기에서 결과 절이 마침표로 끝나도 명사형('찾음.')이 초안에 남지 않습니다(#122)."""
+    for stage in ("하향 1차", "하향 2차"):
+        for memo in (PERIOD_MEMO, PERIOD_MEMO.replace("찾음.", "찾음")):
+            data = send(start(stage), P[0], "import", memo)
+            assert entry(data)["body"] == PERIOD_BODY
+            assert entry(data)["achievement"] == "차이 3건을 찾았습니다."
+            assert entry(data, P[1])["body"] == "피평가자는 반출 기록을 정리했습니다."
+            assert not any(SELF_VOICE.search(t) for t in texts(data))
+        data = send(start(stage), P[0], "import", MULTI_PERIOD_MEMO)
+        assert entry(data)["body"] == f"{PERIOD_BODY} 평가자는 대조 기준표를 공유했습니다."
+        assert entry(data)["achievement"] == "차이 3건을 찾았습니다."
+
+
 # 평가자 지원 문장이 든 붙여넣기 메모(가상, #106): 이슈 재현 메모와, 한 줄에 평가자 지원과 피평가자 관찰이 함께 있는 메모
 SUPPORT_MEMO = "가상 대여소 관찰 메모\n- 기준표 공유: 제가 대조 기준표를 만들어 공유함"
 SUPPORT_TEAM = "평가자는 대조 기준표를 만들어 공유했습니다."
