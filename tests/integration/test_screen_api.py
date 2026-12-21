@@ -348,6 +348,14 @@ def test_preview_json_matches_api_contract():
     assert preview["examples"] == {}
 
 
+def test_preview_json_overall_scope_matches_initial_api():
+    preview_path = Path(__file__).resolve().parents[2] / "web/src/preview.json"
+    preview = json.loads(preview_path.read_text())
+    initial = TestClient(app).get(URL).json()
+    assert preview["overall_scope"] is None
+    assert initial["overall_scope"] is None
+
+
 def test_memo_filled_experience_returns_memo_sources_and_zero_remaining_questions():
     client = TestClient(app)
     client.get(URL)

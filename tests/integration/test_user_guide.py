@@ -243,8 +243,15 @@ def test_user_guide_demo_script_reaches_final_review():
     assert entries["성과 2"]["status"] == "NEEDS_REVIEW"
     send(client, "성과 1", "confirm")
     send(client, "성과 2", "confirm")
-    send(client, "종합평가", "overall")
-    final = send(client, "종합평가", "confirm")
+    overall = send(client, "종합평가", "overall")
+    # 가이드 7단계 2번: 성과 2개·역량 2개만 확정했으므로 종합은 임시 요약이고 '확정'은 거절된다.
+    assert overall["review"]["entries"]["종합평가"]["quality"] == "PARTIAL"
+    assert overall["overall_scope"]["partial"] is True
+    assert overall["overall_scope"]["items"] == ["성과 1", "성과 2", "문제해결능력", "전문성"]
+    assert len(overall["overall_scope"]["pending"]) == 5
+    res = client.post(URL, json={"key": "종합평가", "op": "confirm", "text": "", "source": ""})
+    assert res.status_code == 400
+    final = send(client, "종합평가", "accept")
     entries = final["review"]["entries"]
     demo = ("성과 1", "성과 2", "문제해결능력", "전문성", "종합평가")
     assert all(

@@ -106,6 +106,7 @@ def view(s):
         "remaining_questions": {k: s.remaining_questions(k) for k in P + C},
         "achievement_rates": {k: s.achievement_rate(k) for k in P + C},
         "draft_segments": {k: s.draft_segments(k) for k in P + C},
+        "overall_scope": s.overall_scope(),
         "imports": s.imports_view(),
     }
 
