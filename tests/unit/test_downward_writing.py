@@ -15,8 +15,8 @@ from review_chatbot.policies import safety
 from review_chatbot.policies import shortfall as shortfall_policy
 from review_chatbot.policies.role_questions import role_question
 from review_chatbot.policies.safety import validate
-from review_chatbot.policies.writing import observed, strip_actor
-from review_chatbot.services.review import ReviewService
+from review_chatbot.policies.writing import observed, polite_sentence, strip_actor
+from review_chatbot.services.review import ReviewService, experience_facts
 
 SELF_VOICE = ("제가", "저는", "저의")
 
@@ -204,3 +204,70 @@ def test_writing_helpers():
 
 def test_system_prompt_unchanged_for_self():
     assert "셀프 평가 작성을 돕는다" in SYSTEM
+
+
+# 붙여넣기 메모(가상, #101): 행동과 수치 결과가 한 줄에 있고 마침표가 없습니다.
+MEMO = (
+    "가상 대여소 관찰 메모\n"
+    "- 반납 장부 대조: 피평가자가 반납 기록과 대여 장부를 대조해 누락 2건을 찾음\n"
+    "- 서가 정리: 피평가자가 서가 목록을 정리함"
+)
+MEMO_BODY = "피평가자는 반납 기록과 대여 장부를 대조했습니다. 누락 2건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("누락 2건을 찾음", "누락 2건을 찾았습니다."),
+        ("피평가자는 반납 기록과 대여 장부를 대조", "피평가자는 반납 기록과 대여 장부를 대조했습니다."),
+        ("피평가자는 서가 목록을 정리함", "피평가자는 서가 목록을 정리했습니다."),
+        ("누락 2건을 찾았다", "누락 2건을 찾았습니다."),
+        ("누락 2건 발견", "누락 2건 발견했습니다."),
+        # '줄였'은 감소 근거 검사 대상이라 근거('줄임')와 어긋나지 않게 어미는 두고 마침표만 붙입니다.
+        ("오배송을 줄임", "오배송을 줄임."),
+        ("평가자는 대조 기준표를 공유해 주었습니다.", "평가자는 대조 기준표를 공유해 주었습니다."),
+        ("", ""),
+        ("   ", ""),
+    ],
+)
+def test_polite_sentence_closes_memo_fragments(text, expected):
+    assert polite_sentence(text) == expected
+
+
+def test_downward_facts_closes_memo_parts_and_keeps_conversation_text():
+    ai = MockAIClient()
+    memo = Experience(
+        action="피평가자가 반납 기록과 대여 장부를 대조",
+        result="누락 2건을 찾음",
+        team_action="팀이 기준표를 갱신함",
+    )
+    d = ai.generate_performance(memo, stage="하향 1차")
+    assert d.body == f"{MEMO_BODY} 팀이 기준표를 갱신했습니다."
+    assert d.achievement == "누락 2건을 찾았습니다."
+    validate(d.body, experience_facts(memo), downward=True)
+    validate(d.achievement, experience_facts(memo), downward=True)
+    assert ai.generate_competency(memo, "전문성", stage="하향 2차").body == (
+        f"전문성 관련 관찰 내용입니다. {d.body}"
+    )
+    # 대화 입력은 부분마다 마침표가 있어 기존 하향 초안 문구가 그대로입니다.
+    chat = Experience(
+        action="피평가자가 반납 기록과 대여 장부를 직접 대조했습니다.",
+        result="누락 항목 12건을 찾았습니다.",
+        team_action="평가자는 대조 기준표를 공유해 주었습니다.",
+    )
+    assert ai.generate_performance(chat, stage="하향 1차").body == (
+        "피평가자는 반납 기록과 대여 장부를 직접 대조했습니다. 누락 항목 12건을 찾았습니다. "
+        "평가자는 대조 기준표를 공유해 주었습니다."
+    )
+
+
+@pytest.mark.parametrize("stage", ["하향 1차", "하향 2차"])
+def test_downward_import_numeric_memo_drafts_polite_sentences(stage):
+    s = lead(stage)
+    assert s.run(P[0], "import", MEMO) == "IMPORT"
+    assert len(s.imports_view()) == 2
+    first, second = s.r.entries[P[0]], s.r.entries[P[1]]
+    assert first.body == MEMO_BODY and first.quality == "SUFFICIENT"
+    assert first.achievement == "누락 2건을 찾았습니다."
+    assert second.body == "피평가자는 서가 목록을 정리했습니다."
+    assert not any(w in t for t in texts(s) for w in SELF_VOICE)

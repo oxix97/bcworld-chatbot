@@ -73,3 +73,39 @@ def unique_sentences(text, *, exclude=""):
             kept.append(sentence)
             seen.add(key)
     return " ".join(kept)
+
+
+# 붙여넣기 메모의 명사형 종결을 정중한 서술형으로 바꿉니다(#101).
+# '줄임'은 넣지 않습니다: '줄였'은 safety.validate의 감소 근거 검사 대상이라 근거('줄임')와 어긋납니다.
+_NOMINAL_ENDINGS = {
+    "찾음": "찾았습니다",
+    "받음": "받았습니다",
+    "맡음": "맡았습니다",
+    "막음": "막았습니다",
+    "없앰": "없앴습니다",
+}
+_PLAIN_PAST = re.compile(r"(았|었|였|했|됐|졌)다$")
+# 메모 분할(ai/splitter.py `_CONNECTIVE_SPLIT_RE`)이 '대조해 ~'에서 '해'를 떼고 남긴 하다 동사 어간입니다.
+_HADA_STEM = re.compile(
+    r"(?:대조|분류|분석|정리|점검|검토|확인|적용|작성|개선|수정|정정|조정|관리|수립|구축"
+    r"|전달|공유|운영|코칭|배치|통일|검수|기록|정비|도입|변경|추가|검증|설계|협의|조율"
+    r"|발견|삭제|차단|해소|제거|교체|보완|배포|제작)$"
+)
+
+
+def polite_sentence(text):
+    """생성 문안 한 부분을 정중한 서술형 문장으로 끝맺습니다. 이미 문장부호로 끝나면 그대로 둡니다."""
+    s = text.strip()
+    if not s or s[-1] in ".!?":
+        return s
+    s = formal(s)
+    if s.endswith("."):
+        return s
+    for plain, polite in _NOMINAL_ENDINGS.items():
+        if s.endswith(plain):
+            return f"{s[: -len(plain)]}{polite}."
+    if _PLAIN_PAST.search(s):
+        return _PLAIN_PAST.sub(r"\1습니다.", s)
+    if _HADA_STEM.search(s):
+        return f"{s}했습니다."
+    return f"{s}."
