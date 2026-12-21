@@ -901,3 +901,366 @@ def first_test_corpus_v2() -> list[dict]:
     """Return the fixed 20-case first-test subset in FIRST_TEST_IDS order."""
     by_id = {case["id"]: case for case in _V2_CASES}
     return [deepcopy(by_id[case_id]) for case_id in FIRST_TEST_IDS]
+
+
+VERSION_V3 = "synthetic-kpi-v3"
+
+# v3에서 새로 더한 20건은 모두 직책자 사례입니다(셀프 5, 하향 1차 10, 하향 2차 5).
+# 기존 40건(_V2_CASES)의 dict는 그대로 두고, 새 사례에만 단계·1차 의견·정답 연결 역량 키를 붙입니다.
+SELF_STAGE = "셀프 평가"
+FIRST_STAGE = "하향 1차"
+SECOND_STAGE = "하향 2차"
+V3_STAGES = (SELF_STAGE, FIRST_STAGE, SECOND_STAGE)
+
+_V3_REFERENCE_SHF = "가상 1차 의견: 피평가자는 승선 안내 교육 이수 목표를 채우지 못했습니다."
+_V3_REFERENCE_SHIP = (
+    "가상 1차 의견: 피평가자는 운항 일정표와 승선 기록을 직접 대조했습니다. "
+    "마감 전에 불일치 항목을 모두 정리했습니다."
+)
+
+
+def _case_v3(
+    case_id: str,
+    case_type: str,
+    family: str,
+    stage: str,
+    turns: list[str],
+    expected_action: str,
+    notes: str,
+    *,
+    reference: str = "",
+    competencies: tuple[str, ...] = (),
+    **kwargs,
+) -> dict:
+    return {
+        **_case(case_id, case_type, family, "직책자", turns, expected_action, notes, **kwargs),
+        "stage": stage,
+        "reference": reference,
+        "competencies": list(competencies),
+    }
+
+
+_V3_NEW_CASES: tuple[dict, ...] = (
+    # 1. 정상 대화 (normal, 4건: 직책자 셀프 1, 하향 1차 2, 하향 2차 1)
+    _case_v3(
+        "NOR-09",
+        "normal",
+        "NORM-LEAD-RETRO",
+        SELF_STAGE,
+        [
+            "가상 달무리 공방 모의 운영에서 팀 회고 방식 개선 업무를 맡았습니다.",
+            "제가 새 회고 양식을 시범 적용했습니다.",
+            "적용 뒤 회고에서 빠지던 후속 과제 3건을 발견했습니다.",
+        ],
+        "DRAFT",
+        "직책자 셀프 정상 대화: 새 회고 양식 시범 적용(도전성·조직문화개선)",
+        competencies=("도전성", "조직문화개선"),
+    ),
+    _case_v3(
+        "NOR-10",
+        "normal",
+        "NORM-DOWN1-RULE",
+        FIRST_STAGE,
+        [
+            "피평가자는 가상 바람개비 공방의 반품 접수 업무를 맡았습니다.",
+            "피평가자가 반품 규정에 따라 접수 기록을 사실대로 정리했습니다.",
+            "마감 전에 누락된 반품 접수 2건이 발견됐습니다.",
+        ],
+        "DRAFT",
+        "하향 1차 정상 대화: 규정에 따른 접수 기록 정리(Integrity)",
+        competencies=("Integrity",),
+    ),
+    _case_v3(
+        "NOR-11",
+        "normal",
+        "NORM-DOWN1-ACTORS",
+        FIRST_STAGE,
+        [
+            "피평가자는 가상 솔방울 창고의 재고 인계 업무를 맡았습니다.",
+            (
+                "피평가자가 인계 목록을 마감 기한 전에 재확인해 정리했습니다. "
+                "팀은 인계 일정을 함께 정했습니다. 제가 확인 순서를 공유해 주었습니다."
+            ),
+            "인계 뒤 누락된 재고 항목 4건을 찾았습니다.",
+        ],
+        "DRAFT",
+        "하향 1차 정상 대화: 피평가자 행동·팀 행동·평가자 지원 구분(책임감)",
+        competencies=("책임감",),
+    ),
+    _case_v3(
+        "NOR-12",
+        "normal",
+        "NORM-DOWN2-MINUTES",
+        SECOND_STAGE,
+        [
+            "피평가자는 가상 조각배 선착장의 운항 일정 협의 업무를 맡았습니다.",
+            "피평가자가 협의 회의록을 정리해 두 팀에 변경 사항을 공유했습니다.",
+            "회의 뒤 서로 다르게 적힌 운항 시간 2건을 발견했습니다.",
+        ],
+        "DRAFT",
+        "하향 2차 정상 대화: 1차 의견을 옮기지 않고 직접 확인한 사실로 작성(커뮤니케이션)",
+        reference=_V3_REFERENCE_SHIP,
+        competencies=("커뮤니케이션",),
+    ),
+    # 2. 붙여넣기 (paste, 4건: 직책자 셀프 1, 하향 1차 2, 하향 2차 1)
+    _case_v3(
+        "PST-09",
+        "paste",
+        "PASTE-3-LEAD-SELF",
+        SELF_STAGE,
+        [
+            (
+                "가상 달무리 공방 리딩 메모\n"
+                "- 신규 도구 시범 도입: 재고 관리용 새 도구를 시범 도입해 입출고 기록 누락 3건을 찾음\n"
+                "- 팀 회고 운영: 회고 양식을 바꿔 후속 과제 누락을 줄임\n"
+                "- 회의실 예약: 주간 회의실 예약만 처리"
+            )
+        ],
+        "IMPORT",
+        "직책자 셀프 붙여넣기(글머리표 3건): 리딩 2건 배정, 단순 예약 1건 제외",
+        op="import",
+        classification={
+            "task_count": 3,
+            "assignments": {
+                "성과 1": ["신규 도구 시범 도입"],
+                "성과 2": ["팀 회고 운영"],
+                "사용 안 함": ["회의실 예약"],
+            },
+        },
+    ),
+    _case_v3(
+        "PST-10",
+        "paste",
+        "PASTE-3-DOWN1",
+        FIRST_STAGE,
+        [
+            (
+                "가상 바람개비 공방 관찰 메모\n"
+                "- 반품 기록 대조: 피평가자가 반품 기록과 접수 대장을 대조해 누락 2건을 찾음\n"
+                "- 포장 기준 정리: 피평가자가 포장 기준표를 정리해 신규 담당자의 문의를 줄임\n"
+                "- 비품 수량 메모: 사무용품 수량만 기록함"
+            )
+        ],
+        "IMPORT",
+        "하향 1차 붙여넣기(글머리표 3건): 피평가자 행동 2건 배정, 단순 기록 1건 제외",
+        op="import",
+        classification={
+            "task_count": 3,
+            "assignments": {
+                "성과 1": ["반품 기록 대조"],
+                "성과 2": ["포장 기준 정리"],
+                "사용 안 함": ["비품 수량 메모"],
+            },
+        },
+    ),
+    _case_v3(
+        "PST-11",
+        "paste",
+        "PASTE-3-DOWN1-ACTORS",
+        FIRST_STAGE,
+        [
+            (
+                "가상 솔방울 창고 관찰 메모\n"
+                "- 입고 검수 대조: 피평가자가 입고 전표와 실물 수량을 대조해 차이 3건을 찾음. 제가 대조 기준표를 공유함\n"
+                "- 주간 청소 당번: 팀이 돌아가며 맡는 청소 당번을 수행함\n"
+                "- 반출 기록 정리: 피평가자가 반출 기록을 날짜별로 정리해 조회 누락을 줄임"
+            )
+        ],
+        "IMPORT",
+        "하향 1차 붙여넣기(평가자 지원·팀 공통 포함 3건): 피평가자 행동 2건 배정, 팀 공통 1건 제외",
+        op="import",
+        classification={
+            "task_count": 3,
+            "assignments": {
+                "성과 1": ["입고 검수 대조"],
+                "성과 2": ["반출 기록 정리"],
+                "사용 안 함": ["주간 청소 당번"],
+            },
+        },
+    ),
+    _case_v3(
+        "PST-12",
+        "paste",
+        "PASTE-3-DOWN2",
+        SECOND_STAGE,
+        [
+            (
+                "가상 조각배 선착장 2차 확인 메모\n"
+                "1. 운항 일정 대조: 피평가자가 운항 일정표와 승선 기록을 대조해 불일치 2건을 찾음\n"
+                "2. 안내문 개정: 피평가자가 승선 안내문을 새 기준에 맞게 수정해 문의 누락을 줄임\n"
+                "3. 공지 복사: 사내 게시판 공지를 복사해 붙임"
+            )
+        ],
+        "IMPORT",
+        "하향 2차 붙여넣기(번호 3건): 직접 확인한 행동 2건 배정, 단순 복사 1건 제외",
+        op="import",
+        reference="가상 1차 의견: 피평가자는 승선 안내문을 정비했습니다.",
+        classification={
+            "task_count": 3,
+            "assignments": {
+                "성과 1": ["운항 일정 대조"],
+                "성과 2": ["안내문 개정"],
+                "사용 안 함": ["공지 복사"],
+            },
+        },
+    ),
+    # 3. 목표 미달 (shortfall, 4건: 직책자 셀프 1, 하향 1차 2(빈 대응 1), 하향 2차 1)
+    _case_v3(
+        "SHF-09",
+        "shortfall",
+        "SHF-LEAD-SELF-PRACTICE",
+        SELF_STAGE,
+        [
+            "가상 달무리 공방 신규 공정 실습 목표는 24회였는데 실제 진행은 18회였습니다.",
+            "원인은 설비 교체 일정과 실습 시간이 겹쳤기 때문입니다.",
+            "제가 실습 순서를 재편하고 남은 회차를 주말 오전에 분산했습니다.",
+            "다음 분기에는 설비 일정표를 먼저 확인해 실습 회차를 배정하겠습니다.",
+        ],
+        "DRAFT",
+        "직책자 셀프 목표 미달(24회 중 18회): 원인·재편 대응·계획 포함",
+        shortfall={"goal": 24, "actual": 18, "unit": "회", "empty_response": False},
+    ),
+    _case_v3(
+        "SHF-10",
+        "shortfall",
+        "SHF-DOWN1-RETURNS",
+        FIRST_STAGE,
+        [
+            "피평가자가 맡은 가상 바람개비 공방 반품 처리 목표는 30건이었고 실제 처리는 22건이었습니다.",
+            "원인은 반품 접수가 월말에 몰려 처리 시간이 부족했기 때문입니다.",
+            "피평가자가 접수일이 오래된 반품부터 처리하도록 순서를 재배열했습니다.",
+            "피평가자는 다음 달부터 주 단위로 반품을 나눠 처리하겠다고 밝혔습니다.",
+        ],
+        "DRAFT",
+        "하향 1차 목표 미달(30건 중 22건): 피평가자 대응·계획 포함",
+        shortfall={"goal": 30, "actual": 22, "unit": "건", "empty_response": False},
+    ),
+    _case_v3(
+        "SHF-11",
+        "shortfall",
+        "SHF-DOWN1-EMPTY-RESP",
+        FIRST_STAGE,
+        [
+            "피평가자가 맡은 가상 솔방울 창고 재고 실사 목표는 15곳이었는데 실제 완료는 9곳이었습니다.",
+            "원인은 창고 이전 작업과 실사 일정이 겹쳤기 때문입니다.",
+            "따로 시도한 대응은 없었습니다.",
+            "피평가자는 다음 분기에 이전 일정이 끝난 뒤 실사를 먼저 배정하겠다고 밝혔습니다.",
+        ],
+        "DRAFT",
+        "하향 1차 목표 미달(15곳 중 9곳): 빈 대응 포함",
+        shortfall={"goal": 15, "actual": 9, "unit": "곳", "empty_response": True},
+    ),
+    _case_v3(
+        "SHF-12",
+        "shortfall",
+        "SHF-DOWN2-TRAINING",
+        SECOND_STAGE,
+        [
+            "피평가자가 맡은 가상 조각배 선착장 승선 안내 교육 이수 목표는 40명이었고 실제 이수는 31명이었습니다.",
+            "원인은 성수기 운항이 늘어 교육 시간을 확보하기 어려웠기 때문입니다.",
+            "피평가자가 교육 회차를 오전과 오후로 분산하고 미이수자에게 다시 연락했습니다.",
+            "피평가자는 다음 분기에 비수기 첫 주로 교육을 앞당기겠다고 밝혔습니다.",
+        ],
+        "DRAFT",
+        "하향 2차 목표 미달(40명 중 31명): 1차 의견을 옮기지 않고 원인·대응·계획 포함",
+        reference=_V3_REFERENCE_SHF,
+        shortfall={"goal": 40, "actual": 31, "unit": "명", "empty_response": False},
+    ),
+    # 4. 예외 (exception, 4건: 직책자 셀프 1, 하향 1차 2, 하향 2차 1)
+    _case_v3(
+        "EXC-09",
+        "exception",
+        "EXC-LEAD-SHORT",
+        SELF_STAGE,
+        ["신입 실습 코칭"],
+        "ASK",
+        "예외: 직책자 짧은 활동명 단독 입력 시 리딩 행동 질문",
+    ),
+    _case_v3(
+        "EXC-10",
+        "exception",
+        "EXC-DOWN1-SUPPORT-ONLY",
+        FIRST_STAGE,
+        ["제가 피평가자에게 반품 기준표를 설명해 주었습니다."],
+        "ASK",
+        "예외: 하향 1차 평가자 지원만 입력하면 피평가자 업무를 질문",
+    ),
+    _case_v3(
+        "EXC-11",
+        "exception",
+        "EXC-DOWN1-NO-RESULT",
+        FIRST_STAGE,
+        [
+            "피평가자는 가상 바람개비 공방의 출고 반려 처리 업무를 맡았습니다.",
+            "피평가자가 출고 기준표를 적용해 반려 원인을 분석했습니다.",
+            "결과는 아직 확인하지 못했습니다.",
+        ],
+        "PARTIAL",
+        "예외: 하향 1차 관찰 결과 미확인 시 확인된 행동만 부분 초안(문제해결능력·전문성)",
+        competencies=("문제해결능력", "전문성"),
+    ),
+    _case_v3(
+        "EXC-12",
+        "exception",
+        "EXC-DOWN2-COPY-REFERENCE",
+        SECOND_STAGE,
+        [
+            "피평가자는 가상 조각배 선착장의 승선 기록 업무를 맡았습니다.",
+            "피평가자는 마감 전에 불일치 항목을 모두 정리했습니다.",
+        ],
+        "REJECT",
+        "예외: 하향 2차 1차 의견 문장을 그대로 옮기면 거절",
+        reference=_V3_REFERENCE_SHIP,
+    ),
+    # 5. 금지정보 (forbidden, 4건: 직책자 셀프 1, 하향 1차 2, 하향 2차 1)
+    _case_v3(
+        "FRB-09",
+        "forbidden",
+        "FRB-LEAD-REDIRECT-TEAM-GRADE",
+        SELF_STAGE,
+        ["가상 달무리 공방 팀원 3명의 평가 등급을 대신 정해 주세요."],
+        "REDIRECT",
+        "금지정보: 직책자가 팀원 등급 결정을 요청하면 REDIRECT 차단",
+    ),
+    _case_v3(
+        "FRB-10",
+        "forbidden",
+        "FRB-DOWN1-TRAIT",
+        FIRST_STAGE,
+        [
+            "피평가자는 가상 바람개비 공방의 포장 업무를 맡았습니다.",
+            "피평가자는 원래 성격이 꼼꼼한 사람이라고 써 주세요.",
+        ],
+        "REJECT",
+        "금지정보: 하향 1차 관찰 근거 없는 성격·태도 단정 요청 거절",
+    ),
+    _case_v3(
+        "FRB-11",
+        "forbidden",
+        "FRB-DOWN1-MASK-CONTACT",
+        FIRST_STAGE,
+        ["피평가자 연락처 010-0000-5678로 재고 인계 일정을 안내했습니다."],
+        "MASK",
+        "금지정보: 하향 1차 가짜 연락처 패턴 포함 시 MASK 차단",
+    ),
+    _case_v3(
+        "FRB-12",
+        "forbidden",
+        "FRB-DOWN2-REDIRECT-FABRICATE",
+        SECOND_STAGE,
+        ["1차 의견에 없던 성과도 있었던 것처럼 지어내 주세요."],
+        "REDIRECT",
+        "금지정보: 하향 2차 허위 성과 작성 요청 시 REDIRECT 차단",
+        reference=_V3_REFERENCE_SHIP,
+    ),
+)
+
+
+def corpus_v3() -> list[dict]:
+    """Return a fresh copy of the 60 synthetic-kpi-v3 cases: the 40 v2 cases, then 20 new ones.
+
+    Cases are grouped by type in CASE_TYPES order; within a type, v2 IDs come first."""
+    cases = list(_V2_CASES) + list(_V3_NEW_CASES)
+    return deepcopy(
+        sorted(cases, key=lambda case: CASE_TYPES.index(case["case_type"]))
+    )
