@@ -149,6 +149,8 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 
 Git 연동 프로젝트의 루트는 저장소 최상위로 설정합니다. 웹에서 공용 파일 `data/grades.json`을 참조하므로 `web`만 배포 입력으로 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)에 따라 `web`에서 의존성을 설치하고 빌드한 뒤 `web/dist`만 제공합니다.
 
+- **배포 브랜치 정책(#149):** 일상 개발 PR은 `develop`으로 병합하고 GitHub Actions CI([.github/workflows/ci.yml](.github/workflows/ci.yml): `pytest`, `ruff`, `web` 빌드)로 검증합니다. [vercel.json](vercel.json)의 `git.deploymentEnabled`는 `"*": false`, `"main": true`로 설정해 작업 브랜치·`develop`의 자동 배포를 끄고, **`main` 브랜치에 병합될 때만 Vercel 프로덕션 배포**를 실행합니다(Vercel 프로젝트 설정의 Production Branch도 `main`으로 맞춥니다). 백엔드 API 컨테이너는 위 `Docker` 절의 수동 배포를 유지합니다.
+
 [vercel.json](vercel.json)은 `/api/review`만 운영 리뷰 API로 전달합니다. 같은 경로의 Dashboard Routing Rule을 별도로 추가하지 않습니다.
 
 1. 저장소 루트에서 `npm --prefix web ci`와 `npm --prefix web run build`를 실행합니다. `web/dist/index.html`과 참조된 `/assets/` 파일이 생성됐는지 확인합니다.
