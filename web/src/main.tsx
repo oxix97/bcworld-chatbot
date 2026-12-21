@@ -82,6 +82,7 @@ export type ClassifyHandoffProps = {
   role: string;
   busy: boolean;
   disabled: boolean;
+  achievementRates?: Record<string, AchievementRate | null>;
   onAssignImport: (importId: string, slot: ImportSlot) => void;
   onMergeImports: (keepId: string, absorbId: string) => void;
   onProceedToChat: (targetKey?: string) => void;
@@ -388,53 +389,326 @@ function ClassifyHandoff({
   role,
   busy,
   disabled,
+  achievementRates,
+  onAssignImport,
+  onMergeImports,
   onProceedToChat,
   onBackToPaste,
 }: ClassifyHandoffProps) {
-  const assigned = imports.filter(
-    (item) => item.slot === "성과 1" || item.slot === "성과 2",
+  const [mergeFrom, setMergeFrom] = useState(""),
+    [mergeTarget, setMergeTarget] = useState("");
+  const locked = busy || disabled;
+  // 성과 1 → 성과 2 순서로 배정된 업무 (서버가 슬롯당 1건만 유지합니다)
+  const assigned = PERFORMANCE_SLOTS.flatMap((slot) =>
+    imports.filter((item) => item.slot === slot).slice(0, 1),
+  );
+  const unusedCount = imports.filter(
+    (item) => item.slot === UNUSED_IMPORT_SLOT,
+  ).length;
+  const remainingTotal = assigned.reduce(
+    (sum, item) => sum + item.expected_questions,
+    0,
+  );
+  const confirmedTotal = assigned.reduce(
+    (sum, item) =>
+      sum +
+      classifyFacts(item, achievementRates).filter(
+        (fact) => fact.status === "확인됨",
+      ).length,
+    0,
   );
   const nextTarget =
     assigned.find((item) => item.expected_questions > 0)?.slot ??
     assigned[0]?.slot ??
     "성과 1";
-  return (
-    <section
-      className="welcome classifyHandoff"
-      data-import-count={imports.length}
-    >
-      <i>
-        <Sparkles />
-      </i>
-      <strong>업무별 분류를 마쳤습니다 ({imports.length}건)</strong>
-      <p>
-        작성 역할 · {role}. 업무별 카드 확인·슬롯 변경·합치기 화면은 다음
-        단계(#46)에서 연결됩니다. 지금은 정리된 항목으로 바로 대화 작성을
-        이어가거나 메모를 다시 입력할 수 있습니다.
-      </p>
-      <ul className="classifyPreviewList">
-        {imports.map((item) => (
-          <li key={item.id} className="classifyPreviewItem">
-            <span className="slotBadge">{item.slot}</span>
-            <strong>{item.title}</strong>
-            <small>질문 {item.expected_questions}개</small>
-          </li>
-        ))}
-      </ul>
-      <div className="handoffActions">
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || disabled}
-          onClick={() => onProceedToChat(nextTarget)}
-        >
-          부족한 내용만 답하기 <ArrowRight />
+  if (!imports.length)
+    return (
+      <section className="welcome classifyScreen">
+        <strong>분류된 업무가 없습니다</strong>
+        <p>메모를 다시 입력해 업무별로 정리해 주세요.</p>
+        <button type="button" disabled={busy} onClick={onBackToPaste}>
+          <ArrowLeft /> 메모 다시 입력하기
         </button>
+      </section>
+    );
+  return (
+    <section className="classifyScreen" data-import-count={imports.length}>
+      <div className="classifyHeader">
+        <div>
+          <h2>AI가 메모를 업무 {imports.length}건으로 나눴습니다</h2>
+          <p>
+            작성 역할 · {role}. 카드마다 성과 배정과 확인된 사실을 살펴보고,
+            필요하면 배정을 바꾸거나 업무를 합치세요.
+          </p>
+        </div>
         <button type="button" disabled={busy} onClick={onBackToPaste}>
           <ArrowLeft /> 메모 다시 입력하기
         </button>
       </div>
+      <div className="classifyWorkspace">
+        <ol className="classifyCards" aria-label="업무별 분류 결과">
+          {imports.map((item) => {
+            const facts = classifyFacts(item, achievementRates);
+            const inSlot = item.slot !== UNUSED_IMPORT_SLOT;
+            const others = imports.filter((other) => other.id !== item.id);
+            const mergeChoice = others.some((o) => o.id === mergeTarget)
+              ? mergeTarget
+              : (others[0]?.id ?? "");
+            return (
+              <li
+                key={item.id}
+                className="classifyCard"
+                data-slot={item.slot}
+                data-shortfall={item.is_shortfall ? "true" : undefined}
+              >
+                <div className="classifyCardHead">
+                  <strong>{item.title}</strong>
+                  {item.is_shortfall && (
+                    <span className="shortfallBadge">목표 미달</span>
+                  )}
+                  <span
+                    className={
+                      item.expected_questions > 0
+                        ? "questionBadge"
+                        : "remainingBadge done"
+                    }
+                  >
+                    질문 {item.expected_questions}개
+                  </span>
+                </div>
+                <div
+                  className="slotPicker"
+                  role="group"
+                  aria-label={`${item.title} 성과 배정`}
+                >
+                  <span className="slotPickerLabel">성과 배정</span>
+                  {IMPORT_SLOT_OPTIONS.map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      aria-pressed={item.slot === slot}
+                      disabled={locked}
+                      onClick={() => onAssignImport(item.id, slot)}
+                    >
+                      {slot}
+                    </button>
+                  ))}
+                </div>
+                <table className="factTable">
+                  <thead>
+                    <tr>
+                      <th scope="col">항목</th>
+                      <th scope="col">내용</th>
+                      <th scope="col">상태</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {facts.map((fact) => (
+                      <tr key={fact.label}>
+                        <th scope="row">{fact.label}</th>
+                        <td>{fact.value || "—"}</td>
+                        <td>
+                          <span
+                            className="factStatus"
+                            data-status={fact.status}
+                          >
+                            {fact.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <blockquote className="sourceQuote">
+                  <b>원문</b>
+                  {item.source_quote}
+                </blockquote>
+                <div className="classifyCardActions">
+                  <button
+                    type="button"
+                    disabled={locked || !inSlot}
+                    title={
+                      inSlot
+                        ? "대화 화면에서 사실을 보완하거나 고칩니다."
+                        : "성과 슬롯에 배정한 뒤 수정할 수 있습니다."
+                    }
+                    onClick={() => onProceedToChat(item.slot)}
+                  >
+                    <FilePenLine /> 내용 수정
+                  </button>
+                  <button
+                    type="button"
+                    disabled={locked || !others.length}
+                    aria-expanded={mergeFrom === item.id}
+                    onClick={() => {
+                      setMergeFrom(mergeFrom === item.id ? "" : item.id);
+                      setMergeTarget(others[0]?.id ?? "");
+                    }}
+                  >
+                    다른 업무와 합치기
+                  </button>
+                  <button
+                    type="button"
+                    disabled={locked || !inSlot}
+                    onClick={() => onAssignImport(item.id, UNUSED_IMPORT_SLOT)}
+                  >
+                    사용 안 함
+                  </button>
+                </div>
+                {mergeFrom === item.id && others.length > 0 && (
+                  <div className="mergePanel">
+                    <label htmlFor={`merge-${item.id}`}>합칠 업무</label>
+                    <select
+                      id={`merge-${item.id}`}
+                      value={mergeChoice}
+                      disabled={locked}
+                      onChange={(event) => setMergeTarget(event.target.value)}
+                    >
+                      {others.map((other) => (
+                        <option key={other.id} value={other.id}>
+                          {other.slot} · {other.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={locked || !mergeChoice}
+                      onClick={() => {
+                        setMergeFrom("");
+                        onMergeImports(item.id, mergeChoice);
+                      }}
+                    >
+                      이 카드로 합치기
+                    </button>
+                    <button type="button" onClick={() => setMergeFrom("")}>
+                      취소
+                    </button>
+                    <p>
+                      선택한 업무의 사실과 원문이 이 카드로 합쳐지고, 선택한
+                      카드는 목록에서 빠집니다. 이 카드가 사용 안 함이면 합친
+                      업무가 선택한 업무의 성과 슬롯을 이어받습니다.
+                    </p>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        <div className="classifySummary" aria-label="분류 요약">
+          <strong>배정 결과</strong>
+          <dl className="slotSummary">
+            {PERFORMANCE_SLOTS.map((slot) => (
+              <div key={slot}>
+                <dt>{slot}</dt>
+                <dd>
+                  {imports.find((item) => item.slot === slot)?.title ??
+                    "비어 있음"}
+                </dd>
+              </div>
+            ))}
+            <div>
+              <dt>사용 안 함</dt>
+              <dd>{unusedCount}건</dd>
+            </div>
+          </dl>
+          <p className="slotRule">
+            성과 슬롯은 최대 2개입니다. 이미 배정된 슬롯을 고르면 기존 업무는
+            '사용 안 함'으로 바뀝니다.
+          </p>
+          <dl className="summaryCounts">
+            <div>
+              <dt>이미 확인한 항목</dt>
+              <dd>{confirmedTotal}개</dd>
+            </div>
+            <div>
+              <dt>남은 질문</dt>
+              <dd>{remainingTotal}개</dd>
+            </div>
+          </dl>
+          <button
+            type="button"
+            className="primary classifyNext"
+            disabled={locked || !assigned.length}
+            onClick={() => onProceedToChat(nextTarget)}
+          >
+            {`부족한 내용만 답하기 · ${remainingTotal}개`} <ArrowRight />
+          </button>
+          {!assigned.length && (
+            <small>성과 1 또는 성과 2에 업무를 하나 이상 배정하세요.</small>
+          )}
+          <small>
+            AI는 평가 등급을 확정하지 않습니다. 배정과 내용은 작성자가
+            확인합니다.
+          </small>
+        </div>
+      </div>
     </section>
+  );
+}
+const UNUSED_IMPORT_SLOT: ImportSlot = "사용 안 함";
+const PERFORMANCE_SLOTS: readonly ImportSlot[] = ["성과 1", "성과 2"];
+const IMPORT_SLOT_OPTIONS: readonly ImportSlot[] = [
+  ...PERFORMANCE_SLOTS,
+  UNUSED_IMPORT_SLOT,
+];
+type ClassifyFactStatus = "확인됨" | "추가 확인 필요" | "선택 사항";
+type ClassifyFact = {
+  label: string;
+  value: string;
+  status: ClassifyFactStatus;
+};
+// 카드의 4칸 사실 표. 미달 업무는 목표·실적과 미달 원인·대응·계획을, 그 외는 상황·행동·결과를 보여 줍니다.
+// gap은 서버 missing_fields 라벨이며, 비어 있고 missing_fields에 있으면 '추가 확인 필요'로 표시합니다.
+const classifyFactRows: Record<
+  "normal" | "shortfall",
+  readonly { label: string; fields: readonly string[]; gap: string }[]
+> = {
+  normal: [
+    { label: "업무 상황", fields: ["situation", "task"], gap: "업무" },
+    { label: "본인 행동", fields: ["action"], gap: "행동" },
+    { label: "팀 행동", fields: ["team_action"], gap: "" },
+    { label: "결과", fields: ["result"], gap: "결과" },
+  ],
+  shortfall: [
+    { label: "목표·실적", fields: ["goal", "actual"], gap: "" },
+    { label: "미달 원인", fields: ["cause"], gap: "원인" },
+    { label: "대응", fields: ["response"], gap: "대응" },
+    { label: "개선 계획", fields: ["plan"], gap: "계획" },
+  ],
+};
+// 목표·실적 표시: 성과 슬롯에 배정돼 있고 서버 achievement_rates가 있으면 단위를 붙이고,
+// 아니면 숫자만 보여 줍니다. 비율 계산은 이 화면에서 하지 않습니다.
+function classifyGoalActual(
+  item: ImportItem,
+  rates: ClassifyHandoffProps["achievementRates"],
+): string {
+  const { goal, actual } = item.confirmed_fields;
+  if (!goal || !actual) return "";
+  const rateInfo =
+    item.slot !== UNUSED_IMPORT_SLOT ? (rates?.[item.slot] ?? null) : null;
+  return rateInfo
+    ? `목표 ${goal}${rateInfo.unit} · 실적 ${actual}${rateInfo.unit}`
+    : `목표 ${goal} · 실적 ${actual}`;
+}
+function classifyFacts(
+  item: ImportItem,
+  rates: ClassifyHandoffProps["achievementRates"],
+): ClassifyFact[] {
+  const confirmed = item.confirmed_fields;
+  return classifyFactRows[item.is_shortfall ? "shortfall" : "normal"].map(
+    ({ label, fields, gap }) => {
+      const value =
+        fields[0] === "goal"
+          ? classifyGoalActual(item, rates)
+          : (fields.map((field) => confirmed[field]).find(Boolean) ?? "");
+      const status: ClassifyFactStatus = value
+        ? "확인됨"
+        : gap && item.missing_fields.includes(gap)
+          ? "추가 확인 필요"
+          : "선택 사항";
+      return { label, value, status };
+    },
   );
 }
 type EvidenceFieldKey =
@@ -923,7 +1197,8 @@ function App() {
     final = mode === "final",
     skill = key in criteria.active;
   const role = data.review.user?.role ?? "팀원";
-  const knownImportIds = new Set((data.imports ?? []).map((item) => item.id));
+  const importItems = data.imports ?? [];
+  const knownImportIds = new Set(importItems.map((item) => item.id));
   const lead = role === "직책자";
   const preview = import.meta.env.MODE === "preview";
   const writingPaused = busy || expired || preview;
@@ -989,11 +1264,50 @@ function App() {
   function proceedToChat(targetKey = "성과 1") {
     go(targetKey in entries ? targetKey : "성과 1", "chat");
   }
-  function assignImport(importId: string, slot: ImportSlot) {
-    void act("assign", "", importId, slot);
+  async function assignImport(importId: string, slot: ImportSlot) {
+    const item = importItems.find((i) => i.id === importId);
+    if (!item || item.slot === slot) return;
+    const occupant =
+      slot === UNUSED_IMPORT_SLOT
+        ? undefined
+        : importItems.find((i) => i.slot === slot && i.id !== importId);
+    // 같은 성과 슬롯 중복 경고: 서버는 기존 업무를 '사용 안 함'으로 밀어냅니다.
+    if (
+      occupant &&
+      !confirm(
+        `${slot}에는 이미 '${occupant.title}' 업무가 배정돼 있습니다. 성과 슬롯은 최대 2개라 계속하면 '${occupant.title}' 업무는 '사용 안 함'으로 바뀝니다. 계속할까요?`,
+      )
+    )
+      return;
+    const d = await act("assign", "", importId, slot);
+    if (!d) return;
+    msg(
+      [
+        slot === UNUSED_IMPORT_SLOT
+          ? `'${item.title}' 업무를 사용 안 함으로 바꿨습니다.`
+          : `'${item.title}' 업무를 ${slot}에 배정하고 이 업무만 다시 정리했습니다.`,
+        occupant && `'${occupant.title}' 업무는 사용 안 함으로 옮겼습니다.`,
+        item.slot !== UNUSED_IMPORT_SLOT && `${item.slot} 슬롯은 비었습니다.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
   }
-  function mergeImports(keepId: string, absorbId: string) {
-    void act("merge", absorbId, keepId, "성과 1");
+  async function mergeImports(keepId: string, absorbId: string) {
+    const keep = importItems.find((i) => i.id === keepId);
+    const absorb = importItems.find((i) => i.id === absorbId);
+    if (!keep || !absorb || keepId === absorbId) return;
+    if (
+      !confirm(
+        `'${absorb.title}' 업무를 '${keep.title}' 업무에 합칠까요? 합친 뒤에는 되돌릴 수 없고 '${absorb.title}' 카드는 목록에서 빠집니다.`,
+      )
+    )
+      return;
+    const d = await act("merge", absorbId, keepId, "성과 1");
+    if (d)
+      msg(
+        `'${keep.title}' 업무에 '${absorb.title}' 내용을 합치고 합친 업무만 다시 정리했습니다.`,
+      );
   }
   async function importMemo() {
     if (busy || submittingRef.current || writingPaused) return;
@@ -1030,7 +1344,12 @@ function App() {
       lock(false);
     }
   }
-  async function act(op: string, text = "", source = "", k = key) {
+  async function act(
+    op: string,
+    text = "",
+    source = "",
+    k = key,
+  ): Promise<Data | undefined> {
     if (busy || submittingRef.current) return;
     lock(true);
     msg("");
@@ -1072,6 +1391,7 @@ function App() {
         }
         msg(k + " 확정을 완료했습니다.");
       } else if (home || (op === "link" && k !== key)) go(k);
+      return d;
     } catch (err) {
       if (err instanceof SessionExpired) setExpired(true);
       msg((err as Error).message);
@@ -1508,10 +1828,11 @@ function App() {
           />
         ) : classifying ? (
           <ClassifyHandoff
-            imports={data.imports ?? []}
+            imports={importItems}
             role={role}
             busy={busy}
             disabled={writingPaused}
+            achievementRates={data.achievement_rates}
             onAssignImport={assignImport}
             onMergeImports={mergeImports}
             onProceedToChat={proceedToChat}
