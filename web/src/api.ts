@@ -1,12 +1,26 @@
 import demoExamples from "../../data/demo_examples.json";
 
 export type EvidenceSource = "memo" | "answer";
+export type AchievementRate = {
+  goal: number;
+  actual: number;
+  unit: string;
+  rate: number;
+  shortfall: boolean;
+};
 export type Experience = {
   situation: string;
   task?: string;
   team_action: string;
   action: string;
   result: string;
+  goal?: string;
+  actual?: string;
+  unit?: string;
+  cause?: string;
+  response?: string;
+  empty_response?: boolean;
+  plan?: string;
   asked: string[];
   conflict: boolean;
   evidence_sources: Record<string, EvidenceSource>;
@@ -47,6 +61,7 @@ export type Data = {
   recommendations: Record<string, string[]>;
   evidence_sources: Record<string, Record<string, EvidenceSource>>;
   remaining_questions: Record<string, number>;
+  achievement_rates: Record<string, AchievementRate | null>;
 };
 export class SessionExpired extends Error {}
 
