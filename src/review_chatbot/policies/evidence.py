@@ -2,7 +2,18 @@ from ..domain.enums import EvidenceSource
 from ..domain.models import Experience
 from . import questions
 
-EVIDENCE_FIELDS: tuple[str, ...] = ("situation", "task", "team_action", "action", "result")
+EVIDENCE_FIELDS: tuple[str, ...] = (
+    "situation",
+    "task",
+    "team_action",
+    "action",
+    "result",
+    "goal",
+    "actual",
+    "cause",
+    "response",
+    "plan",
+)
 MAX_QUESTIONS = 3
 
 
@@ -37,14 +48,24 @@ def sync_sources(
 
 def missing_gaps(x: Experience, skill: str | None, recs: list[str]) -> list[str]:
     first = questions.missing(x, skill, recs)
+    shortfall = questions.is_shortfall(x)
     gaps: list[str] = []
+    if shortfall:
+        if not x.cause:
+            gaps.append("원인")
+        if not x.response and not x.empty_response:
+            gaps.append("대응")
+        if not x.plan:
+            gaps.append("계획")
+        if not skill:
+            return gaps
     if not (x.situation or x.action):
         gaps.append("업무")
     if not x.action:
         gaps.append("행동")
     if skill and (skill not in recs or first == skill):
         gaps.append(skill)
-    if not x.result:
+    if not shortfall and not x.result:
         gaps.append("결과")
     if first and first not in gaps:
         gaps.insert(0, first)
