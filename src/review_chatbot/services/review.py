@@ -294,6 +294,9 @@ class ReviewService:
                 goal=case.goal,
                 actual=case.actual,
                 unit=case.unit,
+                cause=case.cause,
+                response=case.response,
+                plan=case.plan,
                 source_quote=case.source_quote,
             )
             evidence_policy.mark_memo(x)
