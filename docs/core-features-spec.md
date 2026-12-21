@@ -1,0 +1,128 @@
+# 핵심 기능 F1~F3 정의와 기능 명세 15개 대조표
+
+- **관련 이슈:** `#55` (DOC-01)
+- **기준 커밋:** `origin/develop` (`b3975e3`)
+- **목적:** 3주차 KPI("핵심 기능 3개 정의 확정", "기능 명세 대조 15개 완료")를 충족하고, 4주차 KPI("핵심 기능 3개 중 2개 이상 통합테스트 통과", `#59`)의 검증 범위를 고정합니다.
+
+> [!IMPORTANT]
+> **기능 명세 15개 출처 및 확인 필요 안내**
+> 저장소(`README.md`, `docs/*.md`, `src/`, `tests/`, 이슈 `#1~#70`)에는 공식 "기능 명세 15개" 원문 목록이 존재하지 않습니다.
+> 따라서 본 문서는 현재 구현(`b3975e3`)과 열린 이슈(`#31~#70`)를 근거로 15개 항목(`SP-01`~`SP-15`)을 구성해 대조했습니다. PM이 보유한 기능 명세 원문이 있다면 해당 원문의 항목 명칭·구성에 맞춰 대조표를 확정해야 합니다.
+
+---
+
+## 1. 핵심 기능 F1~F3 정의
+
+### F1. 경험 입력·자동 분류 (Experience Input & Auto-Classification)
+
+- **정의:** 사용자가 기존 실적 메모(업무일지·주간보고 등, 최대 3,000자)를 붙여넣거나 대화로 입력하면, AI가 업무 단위로 사례를 나누어 STAR 사실을 추출하고 `성과 1` / `성과 2` / `사용 안 함` 슬롯에 배정·수정·합치기까지 마치는 기능입니다.
+- **입력 → 처리 → 출력:**
+  - **입력:** 기존 실적 메모 일괄 붙여넣기, 대화형 단일 경험 발화, 슬롯 배정/병합 명령(`import` / `assign` / `merge`)
+  - **처리:** 업무 단위 사례 분리, 개인/팀 역할 구분, STAR 사실 추출, 활동 목록 입력 시 본인 수행 행동 1건 재질문
+  - **출력:** 업무별 `Experience` 목록, 배정 슬롯, 확인된/빠진 필드, 원문 인용, 예상 질문 수, 목표 미달 여부(`imports`)
+- **경계 원칙:** 원문에 없는 사실·수치를 생성하지 않으며, 민감정보(`MASK`)와 허위·등급 요청(`REDIRECT`)을 차단합니다. 시연과 테스트는 가상(합성) 사례만 사용합니다.
+- **연결 이슈:** `#31`(AI-01 분할 추출), `#34`(AI-04 시연 데이터 정합성), `#36`(BE-01 `import`/`assign`/`merge`), `#44`(FE-02 시작 방식 선택), `#45`(FE-03 붙여넣기 화면), `#46`(FE-04 분류 확인 화면)
+- **4주차 통합테스트(`#59`) 기준:** 업무 3개 가상 메모 `import` → 3건 분할, 성과 1·2 배정 + 1건 제외 → `assign` 재배정 시 해당 업무만 재정리, 동시 요청 `409` 및 실패 시 기존 상태 보존을 검증합니다.
+
+### F2. 질문·초안 생성 (Targeted Questioning & Draft Generation)
+
+- **정의:** 이미 확인된 항목은 다시 묻지 않고 빠진 정보만 사례당 최대 3회까지 질문(직책자 맥락 질문·목표 미달성 원인→대응→계획 가이드 포함)하여, 정중한 서술형 성과·역량 초안(부분 초안 및 미달성 4구간 초안 포함)을 생성·수정·정정하는 기능입니다.
+- **입력 → 처리 → 출력:**
+  - **입력:** 누락 항목 답변, 역할/수치 정정, 건너뛰기(`skip`), 직접 편집(`edit`), 표현 수정 요청(`revise`/`apply`/`keep`), 피드백 요청(`feedback`)
+  - **처리:** 확인된 근거 기반 누락 항목 판별, 직책자 5개 주제 맥락 질문, 목표·실적 대비 미달성 분기 질문, 정중한 서술형 종결 변환, 수정 시 연결 항목 `NEEDS_REVIEW` 전파
+  - **출력:** 근거 출처(`memo`/`answer`), 남은 질문 수, 달성률(API·화면 표시 전용), 성과·역량 초안(부분 초안 포함) 및 피드백
+- **경계 원칙:** 생성 문안에 계산된 `%`·근거 없는 수치·과장·완료형 미래 계획·등급 추천/판정을 넣지 않습니다(`safety.validate`, `grounding.require_grounded_numbers`). 같은 사례를 성과에서 역량으로 재사용할 때 중복 질문 0건과 사례당 질문 3회 상한을 지킵니다.
+- **연결 이슈:** `#32`(AI-02 목표·실적 추출과 미달 질문), `#33`(AI-03 미달 초안 템플릿), `#37`(BE-02 미달 필드·질문 분기), `#38`(BE-03 중복 질문 방지·출처 표시), `#41`(BE-06 달성률 응답 분리), `#47`(FE-05 확인 근거·남은 질문 UI), `#48`(FE-06 미달 가이드 UI), `#49`(FE-07 초안 우측 패널 정리). *(5주차 확장: `#61` 역량 7개 초안, `#63` 하향 문체)*
+- **4주차 통합테스트(`#59`) 기준:** 목표 미달 사례에서 원인→대응→계획 순서로 질문한 뒤 미달 초안(실적 문장·원인·대응·계획 포함, 계산된 `%`·등급 표현 없음)이 생성되는지, 메모로 이미 채운 항목 재질문이 0건인지 검증합니다.
+
+### F3. 확정·검토 (Confirmation, Overall Summary & Final Review)
+
+- **정의:** 작성자가 초안을 검토·확정(`confirm`/`accept`)하고 직접 등급을 선택한 뒤, 확정된 성과를 활성 역량 전체에 일괄 추천·연결(`link_all`)하고, 종합평가(임시/완성 구분) 생성 및 최종 검토(미완료 바로가기·복사·비제출 확인)로 리뷰를 마무리하는 기능입니다.
+- **입력 → 처리 → 출력:**
+  - **입력:** 항목별 확정/부분 수락(`confirm`/`accept`), 작성자 직접 등급 선택(`grade`), 역량 연결(`link`/`link_all`/`new`), 종합 생성(`overall`)
+  - **처리:** 확정 조건 및 안전성 검사, 역량 일괄 추천·연결, 중복 제거 종합 문안 생성, 미확정 항목 포함 여부(`partial`) 판별, 근거 변경 시 연결 항목 및 종합 `NEEDS_REVIEW` 전환
+  - **출력:** `CONFIRMED`/`NEEDS_REVIEW` 상태 전이, 역량 일괄 추천 결과, `partial`·반영 항목 목록을 포함한 종합 문안, 전체/항목별 복사 가능한 최종 검토 뷰
+- **경계 원칙:** 등급은 반드시 작성자(하향 평가 시 평가자)가 직접 선택하며, 역량 `D`는 `개선필요`·성과/종합 `D`는 `미흡`으로 표기합니다. 최종 검토의 완료 표시는 화면 검토 상태이며 실제 인사평가 제출이 아닙니다.
+- **연결 이슈:** `#39`(BE-04 역량 일괄 추천·`link_all`), `#40`(BE-05 종합 `partial` 상태), `#50`(FE-08 역량 일괄 추천 화면), `#51`(FE-09 종합 임시·완성 표시), `#52`(FE-10 최종 검토 미완료 바로가기). *(5주차 확장: `#61` 역량 7개, `#62`·`#64` 하향 평가)*
+- **4주차 통합테스트(`#59`) 기준:** 성과·역량 확정 → 종합평가 생성 → 최종 검토 조회 흐름과, 사례 변경 시 연결 항목 및 종합평가가 `NEEDS_REVIEW`로 전환되는지 검증합니다.
+
+### 공통 기반 (Common Flow, Safety & Extensions)
+
+- **역할:** 웹 5단계 공통 진행 표시(`#42`, `#43`), 안전·근거·프라이버시·세션 복원 경계, 4주차 통합테스트(`#59`), 5주차 역량 7개 활성화(`#61`) 및 하향 평가 확장(`#62~#65`), 사용 가이드 문서화(`#70`)를 담당합니다.
+
+---
+
+## 2. 기능별 이슈 연결표
+
+| 구분 | 핵심 범위 | 명시 연결 이슈 (`#55`) | 연계 확장·검증 이슈 |
+|---|---|---|---|
+| **F1** | 경험 입력·자동 분류 | `#31`, `#34`, `#36`, `#44`, `#45`, `#46` | `#59` |
+| **F2** | 질문·초안 생성 | `#32`, `#33`, `#37`, `#38`, `#41`, `#47`, `#48`, `#49` | `#59`, `#61`, `#63` |
+| **F3** | 확정·검토 | `#39`, `#40`, `#50`, `#51`, `#52` | `#59`, `#61`, `#62`, `#64` |
+| **공통** | 흐름 단순화·진행 표시·안전·확장 | `#42`, `#43` | `#59`, `#61`, `#62`, `#63`, `#64`, `#65`, `#70` |
+
+---
+
+## 3. 기능 명세 15개 대조표 (`b3975e3` 기준)
+
+### 판정 기준
+- **구현됨:** 핵심 백엔드·정책·UI 흐름이 현재 `develop`(`b3975e3`)에 구현되어 있고 자동 테스트로 검증됨(세부 정합성·UI 정리 이슈가 남아 있더라도 핵심 기능 자체는 동작).
+- **일부:** 일부 하위 기능은 구현·테스트되었으나 목표 명세의 핵심 확장(예: 일괄 추천, 임시/완성 구분, 역량 7개, 새 UI)이 미구현 상태.
+- **없음:** 해당 기능의 데이터 모델·API·AI 처리·UI가 현재 코드에 구현되어 있지 않음(모든 `없음` 항목에 담당 이슈 연결).
+
+| ID | 기능 영역 | 기능 명세 항목 | 판정 | 현재 구현 근거 (`파일:줄` · 테스트 이름) | 담당 이슈 |
+|---|---|---|---|---|---|
+| SP-01 | F1 · 공통 | 시작 화면 작성 방식 선택(붙여넣기/대화), 팀원·직책자 역할 선택(시작 후 잠금) 및 5단계 진행 표시 | **일부** | **구현:** `src/review_chatbot/domain/models.py:17,106-115` (`WRITING_ROLES`, `role_change_allowed`), `src/review_chatbot/services/review.py:57-66` (`op=="role"`, `RoleChangeLocked`), `src/review_chatbot/api.py:120-140` (`422`/`409`), `web/src/main.tsx:443-481`, `src/review_chatbot/ui/home.py:16-31`<br>**미구현:** 작성 방식 2카드 선택, 5단계 상단 진행 바·동적 항목 수 문구<br>**테스트:** `tests/integration/test_review_roles.py::test_leadership_question_uses_context_without_claiming_team_work`, `test_grade_is_work_and_cannot_be_erased_by_role_change`, `test_streamlit_changes_prompt_on_selected_role`, `tests/integration/test_demo_scope.py::test_streamlit_home_discloses_demo_boundaries` | `#42`, `#43`, `#44` |
+| SP-02 | F1 | 대화형 단일 업무 경험 입력, STAR 사실 추출 및 활동 목록 입력 시 본인 수행 행동 1건 재질문 | **구현됨** | **구현:** `src/review_chatbot/domain/models.py:36-51` (`Experience`), `src/review_chatbot/services/review.py:19-26,194-236` (`activity_only`, `extract_evidence`), `src/review_chatbot/ai/mock.py:8-77`, `src/review_chatbot/ai/gemini.py:143-215`, `web/src/main.tsx:594-696`<br>**참고:** Mock 제목 고정(`mock.py:88-96`)·예시 정합성 보완 필요<br>**테스트:** `tests/unit/test_service.py::test_progressive`, `tests/integration/test_review_output_boundary.py::test_initial_activity_list_asks_for_ownership_before_provider`, `tests/integration/test_gemini.py::test_vague_improvement_requires_action`, `tests/integration/test_review_roles.py::test_leadership_draft_uses_only_explicit_personal_action` | `#34` |
+| SP-03 | F1 | 기존 실적 메모 일괄 붙여넣기(최대 3,000자) 및 줄바꿈·글머리표 기반 업무 단위 자동 분할(`import`) | **없음** | **부재 근거:** `src/review_chatbot/ai/mock.py:9` (`split(". ")[0]` 첫 문장만 사용), `src/review_chatbot/ai/gemini.py:160-163` (`a.multiple` 거절), `src/review_chatbot/api.py:30-49` (`Command.op`에 `import` 없음), `src/review_chatbot/services/review.py:57-85` (`import` 경로 없음), `web/src/main.tsx:432-496` (붙여넣기 화면 없음)<br>**관련 기존 테스트:** `tests/integration/test_gemini.py::test_separate_work_only_after_choice` (현재 다중 업무 거절 동작 검증) | `#31`, `#36`, `#45`, `#59` |
+| SP-04 | F1 | AI 업무별 분류 결과 카드 확인, 성과 슬롯 배정(`성과 1`/`성과 2`/`사용 안 함`) 변경(`assign`) 및 업무 합치기(`merge`) | **없음** | **부재 근거:** `src/review_chatbot/api.py:30-49` (`assign`/`merge` 미정의), `src/review_chatbot/api.py:82-104` (`view()`에 `imports` 응답 필드 없음), `src/review_chatbot/services/review.py:85-193` (슬롯 재배정·병합 미구현), `web/src/main.tsx:432-542` (분류 결과 확인 화면 없음) | `#36`, `#46`, `#59` |
+| SP-05 | F2 | 누락 정보 기반 후속 질문, 직책자 맥락별 질문, 사례당 질문 상한(3회)·건너뛰기(`skip`) 및 확인 근거 출처(`memo`/`answer`)·중복 질문 방지 | **일부** | **구현:** `src/review_chatbot/domain/models.py:43` (`asked`, `max_length=3`), `src/review_chatbot/policies/questions.py:4-26` (`missing`), `src/review_chatbot/policies/role_questions.py:7-60` (`_TOPICS`, `role_question`), `src/review_chatbot/services/review.py:291-334` (`ASK`, `skip`, `ask_skill`), `web/src/main.tsx:910-916`<br>**미구현:** 근거 출처(`memo`/`answer`)·남은 질문 수 응답 및 확인 근거 점선 박스·답변 칩 UI, 성과→역량 중복 질문 0건 전용 테스트<br>**테스트:** `tests/unit/test_service.py::test_partial`, `tests/integration/test_screen_api.py::test_chat_partial`, `tests/integration/test_review_roles.py::test_leadership_question_uses_context_without_claiming_team_work`, `tests/integration/test_gemini.py::test_questions_and_retry` | `#38`, `#47`, `#59` |
+| SP-06 | F2 | 목표·실적·단위 추출, 달성률 서버 계산(응답·화면 표시 전용) 및 목표 미달성 3단계 가이드 질문(원인→대응→계획) | **없음** | **부재 근거:** `src/review_chatbot/domain/models.py:36-46` (`goal`/`actual`/`cause`/`response`/`plan` 필드 없음), `src/review_chatbot/policies/questions.py:4-26` (미달 질문 분기 없음), `src/review_chatbot/ai/mock.py:44-45` ("목표" 문장이 `task`로 들어감), `src/review_chatbot/policies/grounding.py:68-79` (계산된 `%` 문안 차단은 존재하나 달성률 응답 필드 미분리), `web/src/main.tsx:831-916` (목표 대비 실적 카드·3단계 진행 UI 없음) | `#32`, `#37`, `#41`, `#48`, `#59` |
+| SP-07 | F2 | 정중한 서술형 성과·역량 초안(부분 초안 포함) 생성, 목표 미달성 4구간(실적·원인·대응·계획) 템플릿 및 3단 우측 초안 패널 정리 | **일부** | **구현:** `src/review_chatbot/services/review.py:336-365` (`render`, `offer`), `src/review_chatbot/ai/mock.py:88-107`, `src/review_chatbot/ai/gemini.py:226-239`, `src/review_chatbot/policies/writing.py:6-52` (`formal`, `unique_sentences`), `web/src/main.tsx:664-696,917-958`<br>**미구현:** 목표 미달성 4구간 라벨 템플릿·미달 실적 누락 검증(`safety.validate`), 3단 우측 패널·주 버튼 1개 + 더보기 정리<br>**테스트:** `tests/unit/test_service.py::test_progressive`, `test_partial`, `tests/integration/test_gemini.py::test_same_two_sentences_split_without_losing_result`, `test_linked_skill_asks_before_drafting` | `#33`, `#49`, `#59` |
+| SP-08 | F2 · F3 | 팀/개인 역할 정정·수치 충돌 감지 및 정정, 직접 편집(`edit`)·AI 표현 수정 제안(`revise`/`apply`/`keep`)·피드백(`feedback`) 및 `NEEDS_REVIEW` 재검토 전파 | **구현됨** | **구현:** `src/review_chatbot/services/review.py:77-94,147-168,237-290` (`invalidate`, `keep`, `edit`, `apply`, `revise`, `feedback`, `x.asked.remove`), `src/review_chatbot/ai/corrections.py:8-58` (`correct`), `src/review_chatbot/ai/mock.py:11-36,116-140`, `web/src/main.tsx:543-593,925-933`<br>**테스트:** `tests/unit/test_service.py::test_role`, `test_revision`, `test_duplicate_conflict`, `test_mock_role_correction_after_skill_answer`, `tests/integration/test_screen_api.py::test_edit`, `tests/integration/test_gemini.py::test_correct_count_keeps_link`, `test_correct_role`, `test_role_change_reopens_answered_skill_after_question_limit` | `#49`, `#59` |
+| SP-09 | F2 · F3 | 공통 역량 7개 전체 활성화(가상 행동 기준) 및 역량별 근거 추천·초안 생성(성과 2 + 역량 7 + 종합 1 = 10개 항목) | **일부** | **구현:** `src/review_chatbot/domain/models.py:15,96-103` (`C = list(criteria["active"])` 동적 로드 구조), `data/competencies.json:1` (2개 활성·5개 비활성 정의)<br>**미구현:** 나머지 5개 역량(커뮤니케이션·도전성·책임감·조직문화개선·Integrity) 활성화 및 기준, `src/review_chatbot/ai/mock.py:79-86` 2개 패턴 `zip` 해제, `src/review_chatbot/ai/gemini.py:217-239` 2개 고정 필드 해소, `src/review_chatbot/services/review.py:130` `len(keys)==4` 하드코딩 제거<br>**테스트:** `tests/integration/test_screen_api.py::test_start_and_reset` (현재 2활성·5비활성 확인), `test_competency` | `#61`, `#43`, `#50`, `#52`, `#70` |
+| SP-10 | F3 | 확정 성과 기반 역량 추천·연결(`link`), 새 사례 분리(`new`) 및 성과 2건 확정 후 활성 역량 전체 일괄 추천·일괄 연결(`link_all`) | **일부** | **구현:** `src/review_chatbot/services/review.py:171-193` (`link`, `new`), `src/review_chatbot/api.py:98-101` (`recommendations`), `web/src/main.tsx:625-647,873-909` (개별 성과별 역량 연결 카드)<br>**미구현:** 활성 역량 전체 상태(바로 가능/질문 필요/근거 없음) 일괄 추천 API, `link_all` 동작, 역량×경험 일괄 추천 화면(모바일 375px 카드 전환 포함)<br>**테스트:** `tests/unit/test_service.py::test_isolation`, `tests/integration/test_screen_api.py::test_competency`, `tests/integration/test_api.py::test_web` | `#39`, `#50`, `#59` |
+| SP-11 | F3 | 문안 확정(`confirm`)·부분 초안 수락(`accept`) 및 작성자 직접 등급 선택(역량 D `개선필요` / 성과·종합 D `미흡` 라벨 분리) | **구현됨** | **구현:** `src/review_chatbot/policies/completion.py:1-5` (`check`), `src/review_chatbot/services/review.py:95-96,140-147` (`grade`, `confirm`, `accept`), `src/review_chatbot/domain/models.py:20-23` (`grade_label`), `data/grades.json:1`, `web/src/main.tsx:113-116,857-872,934-957`, `src/review_chatbot/ui/draft.py:67-81`<br>**테스트:** `tests/unit/test_service.py::test_partial`, `tests/integration/test_screen_api.py::test_empty_confirmation`, `tests/integration/test_grade_labels.py::test_grade_label_selection_and_summary`, `tests/integration/test_review_output_boundary.py::test_allowed_source_count_and_manually_selected_grade` | `#49`, `#52`, `#59` |
+| SP-12 | F3 | 종합평가 중복 제거 생성(`overall`), 항목 변경 시 `NEEDS_REVIEW` 전환 및 미확정 항목 포함 여부(`partial`)·반영 항목 표 구분 표시 | **일부** | **구현:** `src/review_chatbot/services/review.py:77-83,97-131` (`invalidate`, `overall`, `e.sources`, `e.quality`), `src/review_chatbot/ai/mock.py:109-114`, `src/review_chatbot/ai/gemini.py:259-260`, `web/src/main.tsx:648-652,917-933`<br>**미구현:** 응답의 명시적 `partial` 플래그·반영/미반영 항목 상세, `len(keys)==4` 하드코딩 제거, 반영 항목 표·"임시 요약입니다" 배너·"○○ 마무리하기" UI<br>**테스트:** `tests/unit/test_service.py::test_role`, `test_revision`, `tests/integration/test_api.py::test_web`, `tests/integration/test_gemini.py::test_overall_restores_only_missing_team_evidence`, `test_overall_keeps_distinct_counts` | `#40`, `#51`, `#59` |
+| SP-13 | F3 | 최종 검토 화면(전체·항목별 복사, 완료 체크리스트, 비제출 안내) 및 진행 링(M/N)·미완료 항목 최상단 바로가기 | **일부** | **구현:** `web/src/main.tsx:497-542,774-805,965-967` (최종 검토 목록·전체 복사·체크리스트 4개·비제출 안내), `src/review_chatbot/ui/summary.py:6-27`<br>**미구현:** 동적 진행 링(M/N), 미완료 항목 상단 고정 및 "○○ 바로 마무리하기" 바로가기, 역량 7개 접기 묶음, 체크리스트 3개 간소화<br>**테스트:** `tests/integration/test_ui.py::test_demo`, `tests/integration/test_demo_scope.py::test_streamlit_final_does_not_claim_submission`, `tests/integration/test_grade_labels.py::test_grade_label_selection_and_summary` | `#52`, `#59` |
+| SP-14 | 공통 | 안전·근거·프라이버시 경계(민감정보 `MASK`, 등급·허위 `REDIRECT`, 부정 사실 서술 허용, 근거 없는 수치 차단, 외부 모델 차단, 가상 데이터 경계) 및 세션 장애 복원력(깊은 복사, `409`, 만료 시 복사 안내) | **구현됨** | **구현:** `src/review_chatbot/policies/safety.py:5-44` (`_GRADE`, `guard`, `validate`), `src/review_chatbot/policies/grounding.py:68-79`, `src/review_chatbot/ai/config.py:46-51` (`EXTERNAL_MODEL_BLOCKED`, `create_client`), `src/review_chatbot/ai/gemini.py:25-44`, `src/review_chatbot/services/review.py:72-75`, `src/review_chatbot/api.py:52-79,135-153` (`X-Review-Expired`, `pending` `409`, 세션 100개 제한 `503`), `web/src/api.ts:41-72`, `web/src/main.tsx:393-430`<br>**테스트:** `tests/unit/test_service.py::test_protection`, `test_block`, `test_guard`, `test_invalid`, `tests/integration/test_review_output_boundary.py` 전체, `tests/integration/test_privacy_boundary.py` 전체, `tests/integration/test_resilience.py` 전체, `tests/integration/test_screen_api.py::test_expired_review_requires_copy_before_restart`, `tests/test_demo_data_boundary.py::DemoDataBoundaryTests` | `#33`, `#41`, `#63` |
+| SP-15 | 공통 · 확장 | 직책자 하향 평가(`하향 1차`/`하향 2차`) 작성 단계 선택, 관찰 사실 기반 질문·피평가자 주체 문체 분리 및 성격 단정 표현 거절 | **없음** | **부재 근거:** `data/user.json:1` (`evaluation_type` `"셀프 평가"` 고정), `src/review_chatbot/domain/models.py:17,30-33` (평가 단계 모델·변경 잠금 없음), `src/review_chatbot/api.py:30-49` (`stage` 동작 없음), `web/src/main.tsx:236` 및 `src/review_chatbot/ui/sidebar.py:50` (`"하향 평가는 시연 범위에 포함되지 않습니다."` 안내만 존재) | `#62`, `#63`, `#64`, `#65`, `#70` |
+
+---
+
+## 4. 대조 결과 요약 및 갭 분석
+
+### 판정 분포 요약
+
+| 판정 | 건수 | 비율 | 해당 항목 |
+|---|---|---|---|
+| **구현됨** | 4건 | 26.7% | `SP-02`, `SP-08`, `SP-11`, `SP-14` |
+| **일부** | 7건 | 46.7% | `SP-01`, `SP-05`, `SP-07`, `SP-09`, `SP-10`, `SP-12`, `SP-13` |
+| **없음** | 4건 | 26.7% | `SP-03`, `SP-04`, `SP-06`, `SP-15` |
+| **합계** | **15건** | **100%** | `SP-01` ~ `SP-15` |
+
+### `없음` 항목 담당 이슈 연결 확인 (4/4 완료)
+
+- `SP-03` (실적 메모 붙여넣기·업무 단위 분할 `import`): `#31`, `#36`, `#45`, `#59`
+- `SP-04` (분류 결과 카드·슬롯 재배정 `assign`·병합 `merge`): `#36`, `#46`, `#59`
+- `SP-06` (목표·실적·달성률 계산 분리·미달 3단계 질문): `#32`, `#37`, `#41`, `#48`, `#59`
+- `SP-15` (직책자 하향 평가 단계·문체·경계): `#62`, `#63`, `#64`, `#65`, `#70`
+
+### 4주차 통합테스트(`#59`) 연결 범위
+
+- **F3 기반 우선 확보:** 현재 구현 기준으로 문안 확정(`SP-11`), 정정·편집·재검토 전파(`SP-08`), 안전·복원 경계(`SP-14`)가 가장 완비되어 있어 일괄 추천(`#39`)과 종합 `partial`(`#40`) 연결 시 F3 종단 테스트 구성이 가장 빠릅니다.
+- **F1·F2 선행 의존성:** F1은 분할 추출(`#31`)과 `import`/`assign`/`merge`(`#36`), F2는 목표·미달 질문(`#32`, `#37`), 미달 초안(`#33`), 중복 질문 방지(`#38`), 달성률 응답 분리(`#41`) 구현이 선행되어야 `#59` 통합테스트를 통과할 수 있습니다.
+
+---
+
+## 5. 공통 정책 및 PM 확인 사항
+
+### 공통 정책 (불변 원칙)
+1. **가상(합성) 데이터 전용:** 문서·예시·테스트에는 가상 사례만 사용하며 실제 직원, 조직, 거래처, 인터뷰 응답 원문을 넣지 않습니다.
+2. **외부 모델 전송 금지:** 런타임 기본 클라이언트와 테스트 경로는 외부 모델 실전송을 차단합니다(`src/review_chatbot/ai/config.py:46-51`, `src/review_chatbot/ai/gemini.py:25-44`).
+3. **등급 비판정 및 비제출 원칙:** 챗봇은 평가 등급이나 점수를 추천·판정하지 않으며 작성자(하향 시 평가자)가 직접 선택합니다. 최종 검토의 완료 상태는 화면 검토 상태이며 실제 인사평가 제출이 아닙니다.
+
+### PM 확인 필요 사항 (사람 할 일)
+- [ ] **기능 명세 15개 원문 대조 확인:** PM이 보유한 기능 명세 원문이 있다면 본 문서의 `SP-01`~`SP-15` 항목 명칭과 구성을 원문에 맞게 확정합니다.
+- [ ] **5주차 확장 항목 포함 여부 결정:** `SP-09`(역량 7개 활성화, `#61`)와 `SP-15`(하향 평가, `#62~#65`)를 15개 목록에 유지할지, 3~4주차 셀프 평가 범위만으로 15개를 세분화할지 확정합니다.
+- [ ] **4주차 통합테스트(`#59`) 우선 대상 2개 기능 합의:** 4주차 KPI("핵심 기능 3개 중 2개 이상 통합테스트 통과") 기준으로 F1~F3 중 최우선 통과 목표 2개 기능을 확정합니다.
