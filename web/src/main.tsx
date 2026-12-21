@@ -1118,24 +1118,30 @@ const shortfallSteps: readonly {
   gap: ShortfallGap;
   label: string;
   question: string;
+  downwardQuestion: string;
 }[] = [
   {
     key: "cause",
     gap: "원인",
     label: "미달 원인",
     question: "목표에 미치지 못한 원인은 무엇이었나요?",
+    downwardQuestion: "목표에 미치지 못한 원인으로 확인하신 사실은 무엇인가요?",
   },
   {
     key: "response",
     gap: "대응",
     label: "대응 노력",
     question: "목표 미달 상황에서 직접 시도한 대응이나 보완 조치는 무엇이었나요?",
+    downwardQuestion:
+      "목표 미달 상황에서 피평가자가 직접 시도한 대응이나 보완 조치는 무엇이었나요?",
   },
   {
     key: "plan",
     gap: "계획",
     label: "개선 계획",
     question: "다음에 같은 목표를 보완하기 위해 계획한 개선 방안은 무엇인가요?",
+    downwardQuestion:
+      "피평가자가 다음에 같은 목표를 보완하려고 밝힌 개선 계획은 무엇인가요?",
   },
 ];
 const shortfallWritingTips: readonly string[] = [
@@ -2789,7 +2795,9 @@ function App() {
                 )}
                 <p className="questionText">
                   {startShortfallStep
-                    ? startShortfallStep.question
+                    ? downward
+                      ? startShortfallStep.downwardQuestion
+                      : startShortfallStep.question
                     : key === overall
                       ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
                       : skill
