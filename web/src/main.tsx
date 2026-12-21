@@ -96,6 +96,7 @@ export type StartScreenProps = {
 export type PasteScreenProps = {
   startMethod: StartMethod | null;
   role: string;
+  downward: boolean;
   text: string;
   maxLength: number;
   busy: boolean;
@@ -361,6 +362,7 @@ function StartScreen({
 function PasteScreen({
   startMethod,
   role,
+  downward,
   text,
   maxLength,
   busy,
@@ -432,7 +434,9 @@ function PasteScreen({
             value={text}
             disabled={busy}
             placeholder={
-              "업무마다 줄을 나누거나 글머리표(-)로 구분해 붙여넣으세요.\n예) - 업무명: 내가 직접 한 일과 결과"
+              downward
+                ? "업무마다 줄을 나누거나 글머리표(-)로 구분해 붙여넣으세요.\n예) - 업무명: 피평가자가 직접 한 일과 결과"
+                : "업무마다 줄을 나누거나 글머리표(-)로 구분해 붙여넣으세요.\n예) - 업무명: 내가 직접 한 일과 결과"
             }
             onChange={(ev) => onChangeText(ev.target.value)}
           />
@@ -465,7 +469,11 @@ function PasteScreen({
             </div>
             <ul>
               <li>업무마다 줄바꿈이나 글머리표(-)로 나누어 적기</li>
-              <li>팀이 한 일과 본인이 직접 수행한 행동을 구분해 적기</li>
+              <li>
+                {downward
+                  ? "팀이 한 일과 피평가자가 직접 수행한 행동을 구분해 적기"
+                  : "팀이 한 일과 본인이 직접 수행한 행동을 구분해 적기"}
+              </li>
               <li>목표와 실제 수치(예: 목표 40명 중 28명)가 있으면 함께 적기</li>
             </ul>
           </section>
@@ -496,7 +504,9 @@ function PasteScreen({
               </li>
               <li>분류 결과를 확인한 뒤 부족한 내용만 짧게 답합니다.</li>
               <li>
-                생성된 초안을 직접 검토·수정하고 본인이 등급을 선택해 확정합니다.
+                {downward
+                  ? "생성된 초안을 직접 검토·수정하고 평가자가 등급을 선택해 확정합니다."
+                  : "생성된 초안을 직접 검토·수정하고 본인이 등급을 선택해 확정합니다."}
               </li>
             </ol>
           </section>
@@ -1564,7 +1574,9 @@ function App() {
         const reply = d.review.entries["성과 1"].turns.at(-1)?.reply;
         msg(
           reply ||
-            "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요.",
+            (downward
+              ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."
+              : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."),
         );
       }
     } catch (err) {
@@ -2106,6 +2118,7 @@ function App() {
           <PasteScreen
             startMethod={startMethod}
             role={role}
+            downward={downward}
             text={pasteText}
             maxLength={PASTE_MAX_LENGTH}
             busy={busy}
