@@ -1719,7 +1719,6 @@ function App() {
     criteria,
     examples,
     recommendations,
-    count,
   } = data;
   const keys = Object.keys(entries),
     e = entries[key],
@@ -2135,7 +2134,7 @@ function App() {
   const hint = final
     ? complete
       ? "모든 항목을 확정했습니다. 문안을 복사해 사용하세요."
-      : "확정하지 않은 항목이 있습니다. 해당 항목의 '대화로 돌아가기'에서 마무리하세요."
+      : "확정하지 않은 항목이 있습니다. 맨 위 남은 항목의 '마무리하기'를 눌러 작성 화면으로 이동하세요."
     : editing
       ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
       : matching
@@ -2175,6 +2174,76 @@ function App() {
                     : downward
                       ? "관찰한 피평가자의 업무 사례를 입력하세요. 부족한 내용은 AI가 질문합니다."
                       : "업무 경험을 자유롭게 입력하세요. 부족한 내용은 AI가 질문합니다.";
+  // 최종 검토(#52). 미완료는 진행 링 M을 세는 기준(isSettled)을 넘지 못한 항목이고, 리뷰 항목 키 순서
+  // (성과 → 역량 → 종합평가)로 늘어놓아 첫 항목이 #51 종합평가의 finishTarget과 같은 항목을 먼저 가리킵니다.
+  const pending = keys.filter((k) => !settled(k));
+  const finalTarget = pending[0];
+  const finalGroups = [
+    { label: "성과 정리", list: performances },
+    { label: "역량 정리", list: active },
+    { label: overall, list: [overall] },
+  ];
+  // 체크리스트 3개(#52). 서버는 근거 대조(safety.validate)를 통과해야 확정하므로, 작성했지만
+  // 확정하지 않았거나 수정 제안이 남은 문안만 근거 확인이 필요합니다. 등급은 개수만 세고 판단하지 않습니다.
+  const written = keys.filter((k) => entries[k].body);
+  const unchecked = written.filter((k) => !settled(k));
+  const graded = keys.filter((k) => entries[k].grade).length;
+  const checklist = [
+    {
+      label: "모든 항목 확정",
+      value: complete
+        ? "확인됨"
+        : `${progress.total - progress.done}개 남음`,
+    },
+    {
+      label: "근거 없는 내용 없음",
+      value: !written.length
+        ? "작성 전"
+        : unchecked.length
+          ? `${unchecked.length}개 확인 필요`
+          : "확인됨",
+    },
+    {
+      label: "등급 직접 선택",
+      value: `${downward ? "평가자" : "본인"} 선택 ${graded}/${progress.total}`,
+    },
+  ];
+  const reviewCard = (k: string, left: boolean) => {
+    const item = entries[k];
+    return (
+      <article key={k} className={left ? "pendingCard" : undefined}>
+        <b>
+          {keys.indexOf(k) + 1}. {k}
+        </b>
+        　<em>{item.proposal ? "수정 제안 검토 전" : status(item)}</em>
+        <small className="right">등급 · {gradeLabel(k, item.grade)}</small>
+        <hr />
+        <ReviewText item={item} label={commentLabel} />
+        <div className="actions">
+          {left && (
+            <button className="primary" onClick={() => go(k)}>
+              마무리하기 <ArrowRight />
+            </button>
+          )}
+          {item.body && (
+            <>
+              {item.achievement && (
+                <button onClick={() => copy(formatted(item, commentLabel))}>
+                  성과 전체 복사
+                </button>
+              )}
+              <button onClick={() => copy(item.body)}>코멘트 복사</button>
+              <button onClick={() => go(k, "edit")}>직접 수정</button>
+              <button onClick={() => act("revise", "", "", k)}>
+                AI 개선 요청
+              </button>
+            </>
+          )}
+          {!left && <button onClick={() => go(k)}>대화로 돌아가기</button>}
+        </div>
+      </article>
+    );
+  };
   const gradePicker = (
     <article className="gradePicker">
       <h5>작성자 선택 등급</h5>
@@ -2557,7 +2626,42 @@ function App() {
             onOpen={(k) => go(k)}
           />
         ) : final ? (
-          <section>
+          <section className="finalReview">
+            <div className="finalTop">
+              <div
+                className="ring"
+                role="img"
+                aria-label={progressLabel(progress)}
+              >
+                <svg viewBox="0 0 36 36" aria-hidden="true">
+                  <circle className="ringTrack" cx="18" cy="18" r="16" />
+                  <circle
+                    className="ringValue"
+                    cx="18"
+                    cy="18"
+                    r="16"
+                    pathLength={progress.total}
+                    strokeDasharray={`${progress.done} ${progress.total}`}
+                  />
+                </svg>
+                <b>
+                  {progress.done}/{progress.total}
+                </b>
+              </div>
+              <div className="finalSummary">
+                <b>{progressLabel(progress)}</b>
+                <small>
+                  {pending.length
+                    ? `남은 항목 ${pending.length}개`
+                    : "남은 항목이 없습니다."}
+                </small>
+              </div>
+              {finalTarget && (
+                <button className="primary" onClick={() => go(finalTarget)}>
+                  {finalTarget} 바로 마무리하기 <ArrowRight />
+                </button>
+              )}
+            </div>
             <button
               disabled={!complete}
               onClick={() =>
@@ -2566,39 +2670,36 @@ function App() {
             >
               전체 코멘트 복사
             </button>
-            {keys.map((k, i) => {
-              const item = entries[k];
-              return (
-                <article key={k}>
-                  <b>
-                    {i + 1}. {k}
-                  </b>
-                  　<em>{status(item)}</em>
-                  <small className="right">
-                    등급 · {gradeLabel(k, item.grade)}
-                  </small>
-                  <hr />
-                  <ReviewText item={item} label={commentLabel} />
-                  <div className="actions">
-                    {item.body && (
-                      <>
-                        {item.achievement && (
-                          <button onClick={() => copy(formatted(item, commentLabel))}>
-                            성과 전체 복사
-                          </button>
-                        )}
-                        <button onClick={() => copy(item.body)}>
-                          코멘트 복사
-                        </button>
-                        <button onClick={() => go(k, "edit")}>직접 수정</button>
-                        <button onClick={() => act("revise", "", "", k)}>
-                          AI 개선 요청
-                        </button>
-                      </>
-                    )}
-                    <button onClick={() => go(k)}>대화로 돌아가기</button>
-                  </div>
-                </article>
+            {pending.length > 0 && (
+              <div className="group pendingGroup">
+                <h5>마무리할 항목</h5>
+                {pending.map((k) => reviewCard(k, true))}
+              </div>
+            )}
+            {finalGroups.map(({ label, list }) => {
+              const rows = list.filter(settled);
+              if (!rows.length) return null;
+              const skills = list === active;
+              const heading = (
+                <h5>
+                  {skills && <ChevronDown className="groupToggle" />}
+                  {label}
+                  <span className="right">
+                    {rows.length}/{list.length}
+                  </span>
+                </h5>
+              );
+              // 확정한 역량은 7개까지 늘어나므로 #43 메뉴와 같이 접을 수 있습니다.
+              return skills ? (
+                <details key={label} className="group skillGroup" open>
+                  <summary>{heading}</summary>
+                  {rows.map((k) => reviewCard(k, false))}
+                </details>
+              ) : (
+                <div key={label} className="group">
+                  {heading}
+                  {rows.map((k) => reviewCard(k, false))}
+                </div>
               );
             })}
           </section>
@@ -2885,28 +2986,13 @@ function App() {
           {final ? (
           <>
             <strong>완료 조건 체크리스트</strong>
-            {[
-              "평가 대상·유형 일치",
-              "사용자 직접 검토 여부",
-              "미확인 정보 포함 여부",
-              "시연 역량 2개 작성 여부",
-            ].map((t, i) => (
-              <div key={t} className="row">
-                {t}
-                <small className="right">
-                  {
-                    [
-                      downward ? `피평가자 · ${questionStage}` : "본인 · 셀프 평가",
-                      complete ? "확인됨" : "검토 필요",
-                      Object.values(entries).some(
-                        (a) => a.quality !== "SUFFICIENT",
-                      )
-                        ? "확인 필요"
-                        : "누락 표시 없음",
-                      count + "/" + active.length,
-                    ][i]
-                  }
-                </small>
+            <small className="checkScope">
+              {downward ? `피평가자 · ${questionStage}` : "본인 · 셀프 평가"}
+            </small>
+            {checklist.map(({ label, value }) => (
+              <div key={label} className="row">
+                {label}
+                <small className="right">{value}</small>
               </div>
             ))}
             <article>
