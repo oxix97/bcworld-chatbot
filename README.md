@@ -125,21 +125,23 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 | `POST` | `/api/review` | 작성 명령 실행. 본문은 `{"key", "op", "text", "source"}`입니다. |
 | `DELETE` | `/api/review` | 세션을 초기화하고 새 리뷰를 시작합니다. |
 
-- `key`는 작성 항목입니다: `성과 1`, `성과 2`, 역량 7개(`문제해결능력`, `전문성`, `커뮤니케이션`, `도전성`, `책임감`, `조직문화개선`, `Integrity`), `종합평가` (`assign`에서는 `사용 안 함` 포함).
-- `op`는 `chat`, `role`, `stage`, `reference`, `link`, `new`, `feedback`, `skip`, `edit`, `grade`, `confirm`, `accept`, `overall`, `apply`, `keep`, `revise`, `import`, `assign`, `merge` 중 하나입니다.
+- `key`는 작성 항목입니다: `성과 1`, `성과 2`, 역량 7개(`문제해결능력`, `전문성`, `커뮤니케이션`, `도전성`, `책임감`, `조직문화개선`, `Integrity`), `종합평가` (`assign`에서는 `사용 안 함`, `link_all`에서는 `역량 전체`).
+- `op`는 `chat`, `role`, `stage`, `reference`, `link`, `link_all`, `new`, `feedback`, `skip`, `edit`, `grade`, `confirm`, `accept`, `overall`, `apply`, `keep`, `revise`, `import`, `assign`, `merge` 중 하나입니다.
   - `import`: `key`에 성과 슬롯(`성과 1` 또는 `성과 2`), `text`에 실적 메모를 보내면 업무별로 분할해 배정합니다. 수행 업무가 없는 메모는 `ASK` 턴으로 안내합니다.
   - `assign`: `key`에 대상 슬롯(`성과 1`, `성과 2`, `사용 안 함`), `source`에 업무 ID를 보내 배정을 바꿉니다. 슬롯이 바뀐 해당 업무만 다시 정리합니다.
   - `merge`: `key`에 성과 슬롯, `source`에 기준 업무 ID, `text`에 합칠 업무 ID를 보내 두 업무의 사실과 원문 인용을 합칩니다.
+  - `link_all`: 성과를 모두 확정한 뒤 `key`에 `역량 전체`, `text`에 연결할 역량 이름을 줄바꿈으로 구분해 보내면 고른 역량만 `competency_recommendations`의 추천 사례(`source`)로 한 번에 연결합니다. 고르지 않은 역량은 그대로 둡니다. 성과가 모두 확정되지 않았거나, 고른 역량이 없거나, 활성 역량이 아니거나, `근거 없음` 역량이 들어 있으면 `400`이고 아무것도 바뀌지 않습니다. `source`는 비웁니다.
   - `stage`: `text`에 평가 단계(`셀프 평가`, `하향 1차`, `하향 2차`)를 보냅니다. 하향 단계는 `직책자` 역할에서만 고를 수 있고(팀원이면 `400`), 작성·등급 선택·1차 의견 입력을 시작한 뒤에는 바꿀 수 없습니다(`409`). 목록에 없는 값은 `422`입니다. 하향 단계에서는 `팀원` 역할로 바꿀 수 없으니 먼저 `셀프 평가`로 되돌립니다.
   - `reference`: 하향 2차에서만 `text`에 1차 의견을 참고 자료로 보냅니다(시연에서는 가상 입력). `review.reference`에 저장하며 근거 사례로 쓰지 않습니다. 민감정보·등급 표현은 `400`으로 거절하고, 빈 `text`는 참고 자료를 지웁니다.
   - 하향 단계(`하향 1차`, `하향 2차`)의 질문과 초안은 피평가자 관찰 기준입니다. 초안은 "피평가자는 ~했습니다."로 쓰며, `chat`·`edit`·`import` 입력이나 생성 문안에 성격·태도 단정 표현, 셀프 문체("제가"·"저는"), 1차 의견 문장 그대로 옮기기가 있으면 `400`으로 거절합니다(`detail`에 사유). 다만 `chat`·`import` 입력에서 "제가 ~"·"저는 ~"으로 시작하고 피평가자 주어가 없는 문장(붙여넣기는 절 단위)은 평가자 지원으로 보고 "평가자는 ~"으로 옮겨 팀 행동(`team_action`)에 둡니다. `import`에서는 "평가자는 ~"·"평가자가 ~"로 시작하고 피평가자 주어가 없는 절도 같은 평가자 지원으로 보고 "평가자는 ~" 팀 행동에 두며, "평가자"를 업무 제목으로 떼지 않습니다. 문장 중간의 셀프 문체는 그대로 `400`입니다.
-- `text`는 최대 3,000자입니다. `source`는 `link`(역량에 성과 연결), `assign`, `merge`에서 사용합니다.
+- `text`는 최대 3,000자입니다. `source`는 `link`(역량에 성과 연결), `assign`, `merge`에서 사용합니다. `text`는 `link_all`에서 고른 역량 목록으로도 씁니다.
 - 응답 최상위 `stage`는 현재 평가 단계입니다(`review.user.evaluation_type`과 같은 값). 단계 잠금은 역할 잠금과 같은 `role_change_allowed`로 확인합니다. 하향 단계도 항목은 성과 2, 역량 7, 종합 1로 같고 등급은 평가자가 직접 선택합니다.
 - 응답 최상위 `imports` 배열은 일괄 입력으로 분류된 업무 목록(`id`, `title`, `slot`, `confirmed_fields`, `missing_fields`, `source_quote`, `expected_questions`, `is_shortfall`)을 반환합니다. `import`는 다중 업무 분할을 허용하며, 기존 `chat` 경로의 `multiple=true` 거절 동작은 유지됩니다. 목표 미달 업무는 메모에 적힌 원인·대응·계획 문장을 `confirmed_fields`의 `cause`·`response`·`plan`으로 옮기고(`evidence_sources` 출처 `memo`), `missing_fields`·`expected_questions`에는 메모에 없는 항목만 남깁니다.
 - 세션은 `bc_review` 쿠키로 구분하고 서버 메모리에 최대 100개까지 둡니다. 같은 세션의 요청이 처리 중이면 `409`를 반환합니다.
 - 목표와 실적이 유효한 항목의 달성률(`actual / goal`, 소수 첫째 자리 반올림)은 서버가 계산해 응답 최상위 `achievement_rates` 필드로만 반환하며, 생성 문안에는 계산된 `%`를 넣지 않습니다.
 - 목표 미달 사례(`실적 < 목표`)의 성과 초안은 `목표·실적 → 원인 → 대응 → 계획` 순서로 만들고, 실적(`achievement`)에는 목표·실적 문장을 둡니다. 별도 대응이 없다고 답하면(`empty_response=true`) 대응 문장을 만들지 않습니다. 응답 최상위 `draft_segments`는 성과 항목 본문의 문장별 구간 라벨(`label`: `목표·실적`, `원인`, `대응`, `계획`, 근거와 다른 문장은 `null`)과 문장(`text`)을 반환하며, 미달 사례가 아니거나 본문이 없으면 `null`입니다.
 - 응답 최상위 `overall_scope`는 현재 종합평가 본문이 어떤 항목으로 만들어졌는지 알려 줍니다. 종합을 만들기 전에는 `null`이고, 만든 뒤에는 반영 항목(`items`), 생성 당시 확정되지 않아 빠진 항목(`pending`), 빠진 항목이 있는지(`partial`)를 반환합니다. 성과·역량을 모두 확정한 뒤 다시 만들면 `partial`은 `false`입니다. 종합을 만든 뒤 빠졌던 항목을 확정하거나 근거가 바뀌면 종합평가는 `NEEDS_REVIEW`가 되고, `overall_scope`는 다시 생성할 때까지 이전 본문 기준으로 남습니다.
+- 응답 최상위 `competency_recommendations`는 성과를 모두 확정했을 때 활성 역량 전체(`data/competencies.json`의 `active`)의 연결 추천을 한 번에 돌려줍니다. 성과가 하나라도 확정 상태가 아니면 `null`입니다. `items`는 역량마다 한 행이며 `바로 가능`(`ready`) → `질문 필요`(`ask`) → `근거 없음`(`none`) 순서로 정렬되고, `counts`는 상태별 개수입니다. 각 행은 역량(`competency`), 상태(`status`, `label`), 추천 사례가 있는 성과(`source`), 사례 id(`experience_id`), 성과 제목(`title`), 근거 문장(`evidence`), 근거 필드 수(`evidence_count`), 첫 부족 항목(`gap`), 질문 없이 부분 초안이 되는지(`partial`), 일괄 연결 뒤 그 사례에 남는 질문 수(`remaining_questions`), 이미 연결됐는지(`linked`), 다음 동작(`next_op`: `link` 또는 근거 없음일 때 `new`)을 담습니다. 추천 사례는 그 역량을 추천한 확정 성과 중 근거 필드가 가장 많은 사례(같으면 `성과 1`)입니다. 사례당 질문 3번 한도는 같은 사례를 고른 역량끼리 나눠 쓰며, 한도가 남지 않으면 `질문 필요` 대신 `바로 가능`과 `partial: true`로 표시합니다. 근거 연결만 다루고 등급은 추천하지 않습니다. 성과별 `recommendations`는 그대로 반환합니다.
 
 ## Vercel 배포
 
