@@ -562,3 +562,61 @@ def test_split_memo_headerless_title_keeps_number_grounding_check():
     ):
         with pytest.raises(ValueError, match="수치의 항목과 기간"):
             validate_split_result(SplitResult(cases=[bad]), line)
+
+
+_EVALUATOR_NUMBER_LINES = {
+    "- 반품 처리: 피평가자가 반품 목록을 대조했습니다. 제가 반품 3건을 처리했습니다.": (
+        "피평가자가 반품 목록을 대조했습니다.",
+        "평가자는 반품 3건을 처리했습니다.",
+    ),
+    "- 반품 처리: 피평가자가 반품 목록을 대조했습니다. 저는 고객 2명에게 반품 3건을 안내했습니다.": (
+        "피평가자가 반품 목록을 대조했습니다.",
+        "평가자는 고객 2명에게 반품 3건을 안내했습니다.",
+    ),
+    "- 반품 처리: 제가 반품 3건을 처리했습니다.": ("", "평가자는 반품 3건을 처리했습니다."),
+    "- 제가 반품 3건을 처리했습니다.": ("", "평가자는 반품 3건을 처리했습니다."),
+    "- 반품 처리: 피평가자가 반품 목록을 대조했습니다. 제가 목표 30건 중 25건을 처리했습니다.": (
+        "피평가자가 반품 목록을 대조했습니다.",
+        "평가자는 목표 30건 중 25건을 처리했습니다.",
+    ),
+}
+
+
+@pytest.mark.parametrize("line", list(_EVALUATOR_NUMBER_LINES))
+def test_downward_split_keeps_evaluator_numbers_in_evaluator_support(line):
+    """하향 붙여넣기의 평가자 지원 절 수치는 team_action('평가자는 ~')에만 남고 검증을 통과한다.
+    평가자 절의 목표·실적은 피평가자의 목표·실적(goal·actual)이 되지 않는다(#139)."""
+    action, team = _EVALUATOR_NUMBER_LINES[line]
+    for stage in DOWNWARD_STAGES:
+        result = MockAIClient().split_memo(line, stage=stage)
+        validate_split_result(result, line, downward=True)
+        [case] = result.cases
+        assert (case.action, case.team_action) == (action, team)
+        assert (case.goal, case.actual, case.unit, case.result) == ("", "", "", "")
+        assert not is_shortfall(case)
+
+
+def test_downward_split_validation_still_rejects_ungrounded_or_moved_evaluator_numbers():
+    """평가자 수치 인정은 '평가자는 ~' 문장에만 해당한다. 입력에 없는 수치·기간, 평가자 수치를 피평가자 행동으로
+    옮긴 결과, 피평가자 수치를 평가자 지원으로 옮긴 결과는 하향에서도 거절하고, 셀프 검증은 그대로다(#139)."""
+    line = "- 반품 처리: 피평가자가 반품 목록을 대조했습니다. 제가 반품 3건을 처리했습니다."
+    [case] = MockAIClient().split_memo(line, stage=DOWNWARD_STAGES[0]).cases
+    for bad in (
+        case.model_copy(update={"team_action": "평가자는 반품 4건을 처리했습니다."}),
+        case.model_copy(update={"team_action": "평가자는 3월에 반품 3건을 처리했습니다."}),
+        case.model_copy(update={"action": "피평가자가 반품 3건을 처리했습니다.", "team_action": ""}),
+    ):
+        with pytest.raises(ValueError, match="수치의 항목과 기간"):
+            validate_split_result(SplitResult(cases=[bad]), line, downward=True)
+    with pytest.raises(ValueError, match="수치의 항목과 기간"):
+        validate_split_result(SplitResult(cases=[case]), line)
+
+    evaluee = "- 반품 처리: 피평가자가 반품 3건을 처리했습니다."
+    moved = SplitCase(
+        title="반품 처리",
+        situation="반품 처리",
+        team_action="평가자는 반품 3건을 처리했습니다.",
+        source_quote=evaluee,
+    )
+    with pytest.raises(ValueError, match="수치의 항목과 기간"):
+        validate_split_result(SplitResult(cases=[moved]), evaluee, downward=True)
