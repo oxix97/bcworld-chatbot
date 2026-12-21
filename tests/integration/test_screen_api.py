@@ -128,3 +128,28 @@ def test_expired_review_requires_copy_before_restart():
     assert response.headers["X-Review-Expired"] == "1"
     assert "복사" in response.json()["detail"]
     assert client.delete(URL).json()["count"] == 0
+
+
+def test_demo_flow_keeps_same_task_across_title_chat_and_draft():
+    client = TestClient(app)
+    examples = client.get(URL).json()["examples"]
+
+    for turn in examples[P[0]]:
+        p0 = send(client, P[0], "chat", turn)["review"]["entries"][P[0]]
+    assert p0["title"] == "재료 대여 신청서 누락 개선"
+    assert "종이공방 확인표" in p0["achievement"]
+    assert "재료 대여 신청서" in p0["achievement"]
+    assert "재료 대여 신청서" in p0["body"]
+    assert "반려 사유" in p0["body"]
+    for field in (p0["title"], p0["achievement"], p0["body"]):
+        assert "결산" not in field
+        assert "증빙" not in field
+
+    for turn in examples[P[1]]:
+        p1 = send(client, P[1], "chat", turn)["review"]["entries"][P[1]]
+    assert p1["title"] == "전표와 연습 주문서 대조"
+    assert "연습 주문서" in p1["body"]
+    assert "중복 등록 1건" in p1["body"]
+    for field in (p1["title"], p1["achievement"], p1["body"]):
+        assert "증빙" not in field
+        assert "중복 입력" not in field
