@@ -1,13 +1,17 @@
 """Supplementary HTTP checks grouped by self-review screen."""
 
+import json
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from review_chatbot import api
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.schemas import Draft
 from review_chatbot.api import app
-from review_chatbot.domain.models import C, O, P
+from review_chatbot.domain.models import C, Experience, O, P
 from review_chatbot.examples import EXAMPLES
+from review_chatbot.policies.evidence import mark_memo
 
 URL = "/api/review"
 
@@ -330,3 +334,72 @@ def test_achievement_rates_api_response_and_grounding_rejection():
 
     reset = client.delete(URL).json()
     assert all(v is None for v in reset["achievement_rates"].values())
+
+
+def test_preview_json_matches_api_contract():
+    preview_path = Path(__file__).resolve().parents[2] / "web/src/preview.json"
+    preview = json.loads(preview_path.read_text())
+    initial = TestClient(app).get(URL).json()
+
+    # achievement_rates는 #48 프런트엔드 연동 시 api.ts·preview.json에 함께 추가
+    assert set(preview) == set(initial) - {"achievement_rates"}
+    assert preview["evidence_sources"] == initial["evidence_sources"]
+    assert preview["remaining_questions"] == initial["remaining_questions"]
+    assert preview["examples"] == {}
+
+
+def test_memo_filled_experience_returns_memo_sources_and_zero_remaining_questions():
+    client = TestClient(app)
+    client.get(URL)
+    _, s = next(iter(api.sessions.values()))
+
+    exp_full = mark_memo(
+        Experience(
+            situation="가상 종이공방 재료 대여 신청서가 반복 누락됐습니다.",
+            team_action="팀이 안내 문안을 공유했습니다.",
+            action="제가 반려 사유를 분석해 확인표를 만들었습니다.",
+            result="마감 전에 빠진 서류를 발견했습니다.",
+        )
+    )
+    s.r.experiences[exp_full.id] = exp_full
+    s.r.entries[P[0]].source = exp_full.id
+    s.render(P[0], exp_full)
+
+    full = client.get(URL).json()
+    assert full["remaining_questions"][P[0]] == 0
+    assert full["review"]["entries"][P[0]]["turns"] == []
+    assert full["evidence_sources"][P[0]] == {
+        "situation": "memo",
+        "team_action": "memo",
+        "action": "memo",
+        "result": "memo",
+    }
+    assert (
+        full["review"]["experiences"][exp_full.id]["evidence_sources"]
+        == full["evidence_sources"][P[0]]
+    )
+
+    exp_partial = mark_memo(
+        Experience(
+            situation="가상 연습 주문서와 전표 금액이 자주 어긋났습니다.",
+            action="제가 전표와 연습 주문서 항목을 대조해 확인했습니다.",
+        )
+    )
+    s.r.experiences[exp_partial.id] = exp_partial
+    s.r.entries[P[1]].source = exp_partial.id
+    s.render(P[1], exp_partial)
+
+    partial = client.get(URL).json()
+    assert partial["remaining_questions"][P[1]] == 1
+    assert partial["evidence_sources"][P[1]] == {
+        "situation": "memo",
+        "action": "memo",
+    }
+
+    answered = send(client, P[1], "chat", "마감 전에 누락 건을 미리 발견했습니다.")
+    assert answered["evidence_sources"][P[1]] == {
+        "situation": "memo",
+        "action": "memo",
+        "result": "answer",
+    }
+    assert answered["remaining_questions"][P[1]] == 0
