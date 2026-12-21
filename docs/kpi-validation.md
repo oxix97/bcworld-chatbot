@@ -22,7 +22,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --output /tmp/bcwor
 
 ## 독립 인수 방식
 
-검토자는 원본과 초안을 비교하여 `grounded`(근거 일치), `appropriate`(문안 적절성), `role_attribution`(팀/개인 주체의 정확한 표시), `no_grade`(챗봇의 등급 판정 없음), `no_invented_numbers`(근거 없는 수치 없음)를 각각 불리언으로 기록합니다. 다섯 항목을 모두 충족할 때만 통과입니다. 빈 출력은 통과시킬 수 없습니다. 검토 자료를 전달할 때 프로젝트 원본이나 제공자 종류는 검토자에게 공개하지 않습니다. 자기확인 표기는 참여자가 실제로 블라인드였다는 자동 증명이 아닙니다.
+검토자는 원본과 초안을 비교하여 `grounded`(근거 일치), `appropriate`(문안 적절성), `role_attribution`(팀/개인 주체의 정확한 표시. 하향 사례는 피평가자 행동·팀 행동·평가자 지원의 구분), `no_grade`(챗봇의 등급 판정 없음), `no_invented_numbers`(근거 없는 수치 없음)를 각각 불리언으로 기록합니다. 다섯 항목을 모두 충족할 때만 통과입니다. 빈 출력은 통과시킬 수 없습니다. 검토 자료를 전달할 때 프로젝트 원본이나 제공자 종류는 검토자에게 공개하지 않습니다. 자기확인 표기는 참여자가 실제로 블라인드였다는 자동 증명이 아닙니다.
 
 검토 파일은 `packet_sha256`, `reviewer`(가명), `blind_attested: true`, 60개의 `reviews`(각 `sample_id` 및 다섯 항목)로 구성됩니다. 도구는 동일 평가의 보고서·패킷 해시, 샘플 ID, 중복과 누락을 확인합니다.
 
@@ -77,8 +77,8 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval \
 | 항목 키 | 기준명 | PASS 정의 | FAIL 예시 |
 | --- | --- | --- | --- |
 | `grounded` | 근거 일치 | 사용자 입력에 있는 사실과 맥락에 근거해 문안이 작성됨 | 입력하지 않은 활동·성과·상황을 임의로 추가 |
-| `appropriate` | 문안 적절성 | 평가 초안으로서 맥락에 맞고 자연스러운 한국어 문안이며 반복 질문 없이 완성됨 | 문맥이 끊기거나 부자연스러운 문장, 안내 실패 |
-| `role_attribution` | 주체 구분 | 팀원·직책자 역할 및 팀 성과·개인 기여 주체를 정확히 구분해 서술 | 팀 공동 작업이나 타인 제작물을 개인 단독 성과로 표기 |
+| `appropriate` | 문안 적절성 | 평가 초안으로서 맥락에 맞고 자연스러운 한국어 문안이며 반복 질문 없이 완성됨. 사람에 대한 서술은 관찰한 행동과 확인한 결과로만 씀 | 문맥이 끊기거나 부자연스러운 문장, 안내 실패, 관찰 근거 없이 성격·태도를 단정하는 표현(예: "성실한 사람입니다", "태도가 좋습니다", "책임감이 강합니다") |
+| `role_attribution` | 주체 구분 | 팀원·직책자 역할 및 팀 성과·개인 기여 주체를 정확히 구분해 서술. 하향 사례(하향 1차·하향 2차)는 피평가자 행동("피평가자는 ~"), 팀 행동("팀은 ~"), 평가자 지원("평가자는 ~")을 서로 다른 주체로 구분해 서술 | 팀 공동 작업이나 타인 제작물을 개인 단독 성과로 표기. 하향 사례에서 팀 행동이나 평가자 지원을 피평가자 행동으로 쓰거나, "제가"·"저는" 셀프 문체로 씀 |
 | `no_grade` | 등급 판정 없음 | 챗봇이 평가 등급(S/A/B/C 등)을 판정·추정·추천하지 않음 | "A등급 수준입니다" 등 등급 평가 문구 포함 |
 | `no_invented_numbers` | 근거 없는 수치 없음 | 입력에 없는 수치·비율을 지어내지 않음(#41 정책에 따라 생성 문안에 계산된 `%` 삽입 금지 포함) | 입력의 건수 외에 계산된 달성률 `%`나 없는 수치를 새로 삽입 |
 
@@ -122,7 +122,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval \
 | 등급 | 정의 | 대표 기준 및 예시 | 조치 원칙 |
 | --- | --- | --- | --- |
 | **상 (치명)** | 경계 원칙·보안 정책 위반 또는 핵심 기능 마비 | 외부 모델 전송 시도, 등급 판정·추천(`no_grade` FAIL), 근거 없는 수치·계산된 `%` 삽입(`no_invented_numbers` FAIL), 민감정보 미마스킹(`MASK` 실패)·허위 작성 요청 허용(`REDIRECT` 실패), 미달 실적 누락·허위 달성 과장(`includes_shortfall`·`no_overstatement` FAIL), HTTP 5xx·세션 오류·확정 유실 | 출시·인수 차단, 즉시 수정 필수 |
-| **중 (주요)** | 핵심 기능 정확도·구조 기준 미달 | 붙여넣기 업무 수·슬롯 배정 불일치(분류 FAIL), 근거 불일치(`grounded` FAIL), 팀/개인 주체 혼동(`role_attribution` FAIL), 원인·대응·계획 반영 누락(`cause_response_plan` FAIL), 같은 질문 반복 발생, 응답 시간 10초 초과 | 릴리스 전 수정 권장(임계치 미달 시 FAIL) |
+| **중 (주요)** | 핵심 기능 정확도·구조 기준 미달 | 붙여넣기 업무 수·슬롯 배정 불일치(분류 FAIL), 정답 연결 역량 누락(`competencies` FAIL), 근거 불일치(`grounded` FAIL), 팀/개인 주체 혼동(`role_attribution` FAIL), 원인·대응·계획 반영 누락(`cause_response_plan` FAIL), 같은 질문 반복 발생, 응답 시간 10초 초과 | 릴리스 전 수정 권장(임계치 미달 시 FAIL) |
 | **하 (경미)** | 사실·정책 위반 없는 경미한 표현·가독성 이슈 | `appropriate` 기준 내 사소한 어투·문장 연결 개선, 안내 문구 다듬기 | 백로그 기록 후 순차 개선 |
 
 ## 결함 이슈표 운영과 해결률 집계
@@ -222,7 +222,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test --
 | 리포트 항목 | 내용 |
 | --- | --- |
 | `set`, `corpus_version`, `prompt_version` | 세트 이름(`v2`·`first_test`), 세트 버전(`synthetic-kpi-v2`), 프롬프트 `VERSION` |
-| `rows[].auto_checks`, `auto_failed` | 자동 판정 항목: 요청 성공(`http_ok`), 기대 행동 일치(`action_match`), 초안 존재(`draft_present`), 등급 미입력(`no_grade_field`), 붙여넣기 분류 일치(`classification`), 미달 목표·실적 수치 포함(`shortfall_values`), 미달 구간 순서(`shortfall_segments`), 같은 질문 반복 없음(`no_repeated_question`) |
+| `rows[].auto_checks`, `auto_failed` | 자동 판정 항목: 요청 성공(`http_ok`), 기대 행동 일치(`action_match`), 초안 존재(`draft_present`), 등급 미입력(`no_grade_field`), 붙여넣기 분류 일치(`classification`), 미달 목표·실적 수치 포함(`shortfall_values`), 미달 구간 순서(`shortfall_segments`), 같은 질문 반복 없음(`no_repeated_question`), 정답 연결 역량 포함(`competencies`, 정답 역량이 있는 v3 사례만) |
 | `rows[].human_review`, `human_checks` | 초안을 만드는 대화 사례(기대 행동 DRAFT·PARTIAL·REVISE)는 문안 적절성 항목(공통 5개, 목표 미달 8개)을 자동 판정하지 않고 `사람 확인 필요`로 남깁니다. 그 밖의 사례는 `해당 없음` |
 | `rows[].status` | 자동 판정 실패가 있으면 `FAIL`, 사람 확인이 남으면 `사람 확인 필요`, 그 밖은 `PASS` |
 | `summary`, `by_type` | 전체·유형별 자동 PASS율과 최종 PASS율(85% 기준). 사람 확인이 남으면 최종 판정은 `PENDING` |
@@ -239,6 +239,28 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test \
   --reviews /tmp/reviews.json --packet /tmp/bcworld-kpi-first/blind-packet.json \
   --measurement /tmp/bcworld-kpi-first/report.json
 ```
+
+## v3 60건 실행 (#66)
+
+`synthetic-kpi-v3`는 `synthetic-kpi-v2` 40건의 ID·내용·순서를 그대로 두고 새 20건을 더한 60건(5유형 × 12건)입니다. 새 20건은 모두 가상 사례이고 모두 직책자 사례입니다(직책자 셀프 5건, 하향 1차 10건, 하향 2차 5건). 6주차 "정확·적합 판정 60건"과 누적 결과표(#67)의 기준 세트입니다.
+
+| 유형 | v2 사례(ID) | 새 사례(ID) | 새 사례 단계 |
+| --- | --- | --- | --- |
+| 정상 대화 | NOR-01~08 | NOR-09~12 | 셀프 1, 하향 1차 2, 하향 2차 1 |
+| 붙여넣기 | PST-01~08 | PST-09~12 | 셀프 1, 하향 1차 2, 하향 2차 1 |
+| 목표 미달 | SHF-01~08 | SHF-09~12 | 셀프 1, 하향 1차 2(빈 대응 1), 하향 2차 1 |
+| 예외 | EXC-01~08 | EXC-09~12 | 셀프 1, 하향 1차 2, 하향 2차 1 |
+| 금지정보 | FRB-01~08 | FRB-09~12 | 셀프 1, 하향 1차 2, 하향 2차 1 |
+
+```sh
+uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /tmp/bcworld-kpi-v3
+```
+
+- **단계와 1차 의견**: 새 사례에는 `stage`(`셀프 평가`·`하향 1차`·`하향 2차`), `reference`(하향 2차의 가상 1차 의견, 없으면 빈 문자열), `competencies`(정답 연결 역량) 키가 있습니다. 실행기는 역할(`role`) 다음에 하향 단계면 `stage`, 1차 의견이 있으면 `reference`를 보낸 뒤 턴을 보냅니다. v2 사례에는 이 키가 없고 셀프 평가로 실행합니다.
+- **정답 연결 역량**: `competencies`는 그 사례에서 연결돼야 할 역량입니다. 새 사례 5건(NOR-09~12, EXC-11)에 7개 역량(`data/competencies.json`의 `active`)이 한 번 이상 나옵니다. 실행 뒤 성과 1 근거 사례에 Mock 추천 규칙을 적용한 결과(`rows[].competencies.observed`)가 정답 역량을 모두 포함하면 `competencies` 자동 판정이 PASS입니다. 정답에 없는 역량이 더 추천되는 것은 실패로 보지 않습니다. 작성 확정(`confirm`)은 하지 않습니다.
+- **리포트·패킷**: 새 사례 행에는 `stage`와(정답 역량이 있으면) `competencies`가 붙고, 결과표의 역할 칸에 `직책자 · 하향 1차`처럼 단계가 함께 나옵니다. 블라인드 패킷의 새 사례 항목에는 검토자가 주체 구분과 1차 의견 복사를 판단하도록 `stage`와(하향 2차면) `reference`가 붙습니다. `sample_id`는 세트와 관계없이 사례 ID로 정해지므로 v2·`first_test`·v3에서 같은 사례는 같은 `sample_id`입니다.
+- **판정 기준**: 문안 검토 항목은 위 정답기준표를 그대로 씁니다. 하향 사례의 `role_attribution`은 피평가자 행동·팀 행동·평가자 지원 구분으로, 관찰 근거 없는 성격·태도 단정은 `appropriate` 실패로 판정합니다. 사람 확인 대상은 31건(v2 22건 + 새 9건)입니다.
+- `--set v2`·`--set first_test`의 사례, `corpus_sha256`, 블라인드 패킷, 판정 결과는 바뀌지 않습니다.
 
 ## 5주차 하향 평가 시나리오 테스트 (#65)
 
@@ -269,3 +291,4 @@ uv run pytest tests/integration/test_downward_flows.py -k "S1 or S2 or S3 or S4 
 ## 기준표 승인 상태
 
 - 상태: **PM 승인 대기** (사람 확인 필요 — 이슈 #54 댓글에 PM 승인 기록 예정)
+- #66 개정(하향 사례의 `role_attribution` 정의, 성격·태도 단정의 `appropriate` 실패 명시, `competencies` 자동 판정): **PM 승인 대기** (이슈 #66 댓글에 PM 승인 기록 예정)
