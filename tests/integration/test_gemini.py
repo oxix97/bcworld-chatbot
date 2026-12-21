@@ -741,3 +741,190 @@ def test_gemini_import_allows_multiple_tasks_while_chat_still_rejects():
     s_chat = ReviewService(client=client_for(analysis(multiple=True)))
     with pytest.raises(ValueError, match="먼저 작성"):
         s_chat.run(P[0], text="자산 실사와 채용 면접을 진행했습니다.")
+
+
+def test_gemini_shortfall_extract_flow_and_questions():
+    t1 = "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다."
+    t2 = "원인은 행사 일주일 전에만 공지를 올려 일정 조율이 어려웠던 점이었습니다."
+    t3 = "제가 참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락을 했습니다."
+    t4 = "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다."
+
+    base = {
+        "situation": "가상 하늘빛 우체국 안내 설명회 참석자 모집",
+        "task": "",
+        "action": "",
+        "result": "",
+        "conflict": False,
+        "multiple": False,
+        "reject": False,
+        "problem": "",
+        "expertise": "",
+        "title": "안내 설명회 모집 개선",
+        "achievement": "",
+        "comment": "",
+        "problem_comment": "",
+        "expertise_comment": "",
+        "feedback": "목표와 실적, 미달 원인을 확인했습니다.",
+        "goal": "40",
+        "actual": "28",
+        "unit": "명",
+        "cause": "",
+        "response": "",
+        "empty_response": False,
+        "plan": "",
+    }
+    answers = iter(
+        [
+            base,
+            {**base, "cause": t2},
+            {**base, "cause": t2, "response": t3},
+            {
+                **base,
+                "cause": t2,
+                "response": t3,
+                "plan": t4,
+                "comment": f"{t2} {t3} {t4}",
+                "achievement": t2,
+            },
+        ]
+    )
+    seen_previous = []
+
+    def handler(req):
+        payload = json.loads(req.content)
+        schema_props = payload["generationConfig"]["responseJsonSchema"]["properties"]
+        for field in (
+            "goal",
+            "actual",
+            "unit",
+            "cause",
+            "response",
+            "empty_response",
+            "plan",
+        ):
+            assert field in schema_props
+        user_body = json.loads(payload["contents"][0]["parts"][0]["text"])
+        seen_previous.append(user_body["previous"])
+        return response(next(answers))
+
+    ai = GeminiAIClient(
+        Settings(provider="gemini", key="test-only", retries=1),
+        httpx.MockTransport(handler),
+    )
+    s = ReviewService(client=ai)
+    actions = [s.run(P[0], text=t) for t in (t1, t2, t3, t4)]
+    assert actions == ["ASK", "ASK", "ASK", "DRAFT"]
+    assert len(seen_previous) == 4
+    for field in (
+        "goal",
+        "actual",
+        "unit",
+        "cause",
+        "response",
+        "empty_response",
+        "plan",
+    ):
+        assert field in seen_previous[0]
+    assert seen_previous[1]["goal"] == "40"
+    assert seen_previous[1]["actual"] == "28"
+    assert seen_previous[1]["unit"] == "명"
+
+    entry = s.r.entries[P[0]]
+    exp = s.r.experiences[entry.source]
+    assert exp.asked == ["원인", "대응", "계획"]
+    assert (exp.goal, exp.actual, exp.unit) == ("40", "28", "명")
+    assert exp.task == ""
+    assert exp.cause == t2
+    assert exp.response == t3
+    assert exp.empty_response is False
+    assert exp.plan == t4
+    assert entry.quality == "SUFFICIENT"
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+def test_gemini_shortfall_empty_response_flow():
+    t1 = "가상 솔바람 전시장 점검 체크리스트 완료 목표는 20회였는데 실제 완료는 14회였습니다."
+    t2 = "원인은 전시 교대 일정이 잦아 점검 시간 확보가 어려웠기 때문입니다."
+    t3 = "따로 시도한 일은 없어요."
+    t4 = "다음 달부터는 교대 직후 10분 점검 시간을 고정으로 배정하겠습니다."
+
+    base = {
+        "situation": "가상 솔바람 전시장 점검 체크리스트 완료",
+        "task": "",
+        "action": "",
+        "result": "",
+        "conflict": False,
+        "multiple": False,
+        "reject": False,
+        "problem": "",
+        "expertise": "",
+        "title": "전시장 점검 개선",
+        "achievement": "",
+        "comment": "",
+        "problem_comment": "",
+        "expertise_comment": "",
+        "feedback": "목표 미달 원인과 계획을 확인했습니다.",
+        "goal": "20",
+        "actual": "14",
+        "unit": "회",
+        "cause": "",
+        "response": "",
+        "empty_response": False,
+        "plan": "",
+    }
+    s = ReviewService(
+        client=client_for(
+            base,
+            {**base, "cause": t2},
+            {**base, "cause": t2, "response": "", "empty_response": True},
+            {
+                **base,
+                "cause": t2,
+                "response": "",
+                "empty_response": True,
+                "plan": t4,
+            },
+        )
+    )
+    actions = [s.run(P[0], text=t) for t in (t1, t2, t3, t4)]
+    assert actions == ["ASK", "ASK", "ASK", "DRAFT"]
+    entry = s.r.entries[P[0]]
+    exp = s.r.experiences[entry.source]
+    assert exp.empty_response is True
+    assert exp.response == ""
+    assert entry.quality == "SUFFICIENT"
+    assert "따로 시도한" not in entry.body
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+@pytest.mark.parametrize(
+    "bad_updates",
+    [
+        {"goal": "99"},
+        {"unit": "건"},
+        {"cause": "달성률 70%로 미달했습니다."},
+        {"empty_response": True, "response": "개별 연락했습니다."},
+        {"goal": "S등급"},
+        {"unit": "010-1234-5678"},
+    ],
+)
+def test_gemini_shortfall_rejects_invalid_or_ungrounded_fields(bad_updates):
+    fields = {
+        "action": "",
+        "result": "",
+        "achievement": "",
+        "comment": "",
+        "problem": "",
+        "problem_comment": "",
+        "goal": "40",
+        "actual": "28",
+        "unit": "명",
+        **bad_updates,
+    }
+    s = ReviewService(client=client_for(analysis(**fields)))
+    before = s.r.model_dump()
+    with pytest.raises((ValueError, ProviderError)):
+        s.run(P[0], text="목표 40명 → 실제 28명")
+    assert s.r.model_dump() == before

@@ -2,9 +2,10 @@ import re
 
 from ..domain.models import C, Feedback
 from ..policies import safety
+from ..policies.questions import SHORTFALL_GAPS, is_shortfall
 from ..policies.writing import formal
 from .schemas import Draft, SplitResult
-from .splitter import split_memo_text
+from .splitter import extract_goal_actual, split_memo_text
 
 _CONTEXT_PREFIX = re.compile(
     r"^(?:가상\s+)?(?:[가-힣A-Za-z0-9]+\s+){0,4}"
@@ -33,6 +34,84 @@ _FORBIDDEN_TITLE = re.compile(
     r"|총괄|등급|확인표를?\s*(?:만들|제작)"
 )
 _CHECKLIST_FILLER = {"사실", "원래", "실제로", "해당", "그", "기존"}
+_EMPTY_RESPONSE_RE = re.compile(
+    r"^(?:(?:따로|별도로?|딱히|특별히)\s*)?"
+    r"(?:(?:시도한|한|취한|진행한)\s*(?:일|대응|조치|보완(?:\s*조치)?|건|것)(?:은|는|이|가)?\s*"
+    r"(?:따로\s*|별도로?\s*)?(?:없(?:어요|습니다|었습니다|음)?|하지\s*못했(?:어요|습니다))"
+    r"|(?:대응|보완(?:\s*조치)?|조치)(?:은|는|을|를)?\s*(?:따로\s*|별도로?\s*)?"
+    r"(?:없(?:어요|습니다|었습니다|음)?|하지\s*못했(?:어요|습니다)|못\s*했(?:어요|습니다))"
+    r"|없(?:어요|습니다|었습니다|음)?)[.]?$"
+)
+_UNKNOWN_ANSWER_RE = re.compile(r"모르겠|잘\s*모르")
+_SHORTFALL_CAUSE_RE = re.compile(
+    r"원인|때문|부족|지연|겹쳐|몰려|어려웠|늦어|못해"
+)
+_SHORTFALL_PLAN_RE = re.compile(
+    r"하겠습니다|하겠어요|계획|예정|다음\s*(?:분기|달|번|행사|에는)|앞으로는"
+)
+_SHORTFALL_RESPONSE_RE = re.compile(
+    r"제가|저는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
+)
+_QTY_UNIT = r"명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억원|원"
+_QTY_RE = rf"(\d+(?:,\d+)*(?:\.\d+)?)\s*({_QTY_UNIT})?"
+_SHORTFALL_CORRECT_KW = re.compile(r"정정|수정|변경|바꿔|아니라")
+_SHORTFALL_CORRECT_GOAL_RE = re.compile(rf"목표(?:를|는|은|가)?\s*{_QTY_RE}")
+_SHORTFALL_CORRECT_ACTUAL_RE = re.compile(
+    rf"(?:실적|실제)(?:을|를|은|는|이|가)?\s*{_QTY_RE}"
+)
+
+
+def _sentence(text: str) -> str:
+    cleaned = text.strip().rstrip(".")
+    return f"{cleaned}." if cleaned else ""
+
+
+def _is_empty_response(text: str) -> bool:
+    return bool(_EMPTY_RESPONSE_RE.fullmatch(text.strip()))
+
+
+def _fill_shortfall_sentence(x, sentence: str) -> bool:
+    cleaned = _sentence(sentence)
+    if not cleaned:
+        return False
+    if _is_empty_response(sentence):
+        x.response = ""
+        x.empty_response = True
+        return True
+    if not x.cause and _SHORTFALL_CAUSE_RE.search(sentence):
+        x.cause = cleaned
+        return True
+    if not x.plan and _SHORTFALL_PLAN_RE.search(sentence):
+        x.plan = cleaned
+        return True
+    if (
+        not x.response
+        and not x.empty_response
+        and _SHORTFALL_RESPONSE_RE.search(sentence)
+    ):
+        x.response = cleaned
+        x.empty_response = False
+        return True
+    return False
+
+
+def _apply_shortfall_correction(x, raw: str) -> bool:
+    if not (x.goal or x.actual) or not _SHORTFALL_CORRECT_KW.search(raw):
+        return False
+    updated = False
+    if match := _SHORTFALL_CORRECT_GOAL_RE.search(raw):
+        x.goal = match[1]
+        if match[2] and not x.unit:
+            x.unit = match[2]
+        x.conflict = False
+        updated = True
+    if match := _SHORTFALL_CORRECT_ACTUAL_RE.search(raw):
+        x.actual = match[1]
+        if match[2] and not x.unit:
+            x.unit = match[2]
+        x.conflict = False
+        updated = True
+    return updated
 
 
 def _clean_title_target(text: str) -> str:
@@ -93,7 +172,8 @@ class MockAIClient:
         return split_memo_text(text)
 
     def extract_evidence(self, x, text):
-        t = text.strip().split(". ")[0].rstrip(".")
+        raw = text.strip()
+        t = raw.split(". ")[0].rstrip(".")
         find = lambda pattern: re.search(pattern, t)
         if "팀이 만들" in t and "반려 사유" in t:
             cm = re.search(r"(?:([가-힣A-Za-z0-9]+)\s+)?확인표", t)
@@ -120,6 +200,67 @@ class MockAIClient:
         ):
             x.action += " " + t + "."
             return x
+        goal, actual, unit = extract_goal_actual(raw)
+        if goal and actual:
+            x.goal, x.actual, x.unit = goal, actual, unit
+            x.conflict = False
+            if not x.situation:
+                x.situation = t
+            if is_shortfall(x):
+                for sent in re.split(r"(?<=[.!?])\s+", raw):
+                    if sent.strip() and extract_goal_actual(sent) == ("", "", ""):
+                        _fill_shortfall_sentence(x, sent)
+                return x
+        if _apply_shortfall_correction(x, raw):
+            return x
+        if is_shortfall(x) and x.asked and x.asked[-1] in SHORTFALL_GAPS:
+            if _UNKNOWN_ANSWER_RE.search(raw):
+                return x
+            last_gap = x.asked[-1]
+            if last_gap == "원인" and not x.cause:
+                x.cause = _sentence(raw)
+                return x
+            if last_gap == "대응" and not x.response and not x.empty_response:
+                if _is_empty_response(raw):
+                    x.response = ""
+                    x.empty_response = True
+                else:
+                    x.response = _sentence(raw)
+                    x.empty_response = False
+                return x
+            if last_gap == "계획" and not x.plan:
+                x.plan = _sentence(raw)
+                return x
+        if is_shortfall(x):
+            if _UNKNOWN_ANSWER_RE.search(raw):
+                return x
+            if _is_empty_response(raw):
+                x.response = ""
+                x.empty_response = True
+                return x
+            if _fill_shortfall_sentence(x, raw):
+                return x
+            if not x.asked or x.asked[-1] not in ("문제해결능력", "전문성"):
+                if not x.cause:
+                    x.cause = _sentence(raw)
+                    return x
+                if not x.response and not x.empty_response:
+                    x.response = _sentence(raw)
+                    x.empty_response = False
+                    return x
+                if not x.plan:
+                    x.plan = _sentence(raw)
+                    return x
+            if _SHORTFALL_PLAN_RE.search(raw):
+                x.plan = _sentence(raw)
+                return x
+            if _SHORTFALL_CAUSE_RE.search(raw):
+                x.cause = _sentence(raw)
+                return x
+            if _SHORTFALL_RESPONSE_RE.search(raw):
+                x.response = _sentence(raw)
+                x.empty_response = False
+                return x
         n = find(r"(\d+)(건|시간|분)(?!이 아니라)")
         if n and x.facts and find("정정|고쳐|아니라|수정|바꿔|변경"):
             value = re.findall(r"\d+" + n[2], t)[-1]
@@ -138,7 +279,13 @@ class MockAIClient:
             and not x.situation
         ):
             x.situation = t
-        if find("담당|목표") and "담당자" not in t:
+        if (
+            find("담당|목표")
+            and "담당자" not in t
+            and not (goal and actual)
+            and "미달" not in t
+            and not is_shortfall(x)
+        ):
             x.task = t
         if all(
             word in t

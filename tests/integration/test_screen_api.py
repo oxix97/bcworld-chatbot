@@ -403,3 +403,60 @@ def test_memo_filled_experience_returns_memo_sources_and_zero_remaining_question
         "result": "answer",
     }
     assert answered["remaining_questions"][P[1]] == 0
+
+
+def test_shortfall_conversation_api_flow_and_empty_response():
+    client = TestClient(app)
+
+    # 1. 일반 미달 4턴 흐름
+    client.get(URL)
+    turns = [
+        "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다.",
+        "원인은 행사 일주일 전에만 공지를 올려 일정 조율이 어려웠던 점이었습니다.",
+        "제가 참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락을 했습니다.",
+        "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다.",
+    ]
+    for idx, (text, expected_remaining) in enumerate(
+        zip(turns, [3, 2, 1, 0], strict=True)
+    ):
+        res = send(client, P[0], "chat", text)
+        entry = res["review"]["entries"][P[0]]
+        exp = res["review"]["experiences"][entry["source"]]
+        expected_action = "DRAFT" if idx == 3 else "ASK"
+        assert entry["turns"][-1]["action"] == expected_action
+        assert res["remaining_questions"][P[0]] == expected_remaining
+        assert (exp["goal"], exp["actual"], exp["unit"]) == ("40", "28", "명")
+        assert exp["task"] == ""
+        assert res["evidence_sources"][P[0]]["goal"] == "answer"
+        assert res["evidence_sources"][P[0]]["actual"] == "answer"
+
+    assert exp["cause"] == turns[1]
+    assert exp["response"] == turns[2]
+    assert exp["empty_response"] is False
+    assert exp["plan"] == turns[3]
+    assert res["evidence_sources"][P[0]]["cause"] == "answer"
+    assert res["evidence_sources"][P[0]]["response"] == "answer"
+    assert res["evidence_sources"][P[0]]["plan"] == "answer"
+    confirmed = send(client, P[0], "confirm")
+    assert confirmed["review"]["entries"][P[0]]["status"] == "CONFIRMED"
+
+    # 2. 빈 대응 미달 4턴 흐름
+    client.delete(URL)
+    empty_turns = [
+        "가상 솔바람 전시장 점검 체크리스트 완료 목표는 20회였는데 실제 완료는 14회였습니다.",
+        "원인은 전시 교대 일정이 잦아 점검 시간 확보가 어려웠기 때문입니다.",
+        "따로 시도한 일은 없어요.",
+        "다음 달부터는 교대 직후 10분 점검 시간을 고정으로 배정하겠습니다.",
+    ]
+    for idx, text in enumerate(empty_turns):
+        res = send(client, P[0], "chat", text)
+        entry = res["review"]["entries"][P[0]]
+        assert entry["turns"][-1]["action"] == ("DRAFT" if idx == 3 else "ASK")
+
+    exp2 = res["review"]["experiences"][entry["source"]]
+    assert (exp2["goal"], exp2["actual"], exp2["unit"]) == ("20", "14", "회")
+    assert exp2["empty_response"] is True
+    assert exp2["response"] == ""
+    assert "response" not in res["evidence_sources"][P[0]]
+    assert "따로 시도한" not in entry["body"]
+    assert send(client, P[0], "confirm")["review"]["entries"][P[0]]["status"] == "CONFIRMED"

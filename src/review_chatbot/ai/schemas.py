@@ -24,6 +24,13 @@ class Analysis(BaseModel):
     problem_comment: str
     expertise_comment: str
     feedback: str
+    goal: str = ""
+    actual: str = ""
+    unit: str = ""
+    cause: str = ""
+    response: str = ""
+    empty_response: bool = False
+    plan: str = ""
 
 
 class Message(BaseModel):
