@@ -44,6 +44,28 @@ export type DraftSegment = {
   label: DraftSegmentLabel | null;
   text: string;
 };
+// 역량 일괄 추천(#39·#50): 성과를 모두 확정하기 전에는 null입니다.
+// 운영 API가 이 응답을 아직 주지 않으면 필드가 없을 수 있습니다(undefined).
+export type CompetencyStatus = "ready" | "ask" | "none";
+export type CompetencyRecommendation = {
+  competency: string;
+  status: CompetencyStatus;
+  label: string;
+  source: string | null;
+  experience_id: string | null;
+  title: string;
+  evidence: string;
+  evidence_count: number;
+  gap: string | null;
+  partial: boolean;
+  remaining_questions: number;
+  linked: boolean;
+  next_op: "link" | "new";
+};
+export type CompetencyRecommendations = {
+  items: CompetencyRecommendation[];
+  counts: Record<CompetencyStatus, number>;
+};
 export type ImportSlot = "성과 1" | "성과 2" | "사용 안 함";
 export type ImportItem = {
   id: string;
@@ -85,6 +107,7 @@ export type Data = {
   criteria: { active: Record<string, string>; inactive: string[] };
   examples: Record<string, string[]>;
   recommendations: Record<string, string[]>;
+  competency_recommendations?: CompetencyRecommendations | null;
   evidence_sources: Record<string, Record<string, EvidenceSource>>;
   remaining_questions: Record<string, number>;
   achievement_rates: Record<string, AchievementRate | null>;

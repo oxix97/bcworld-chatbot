@@ -33,6 +33,8 @@ import {
   request,
   SessionExpired,
   type AchievementRate,
+  type CompetencyRecommendations,
+  type CompetencyStatus,
   type Data,
   type DraftSegment,
   type Entry,
@@ -64,6 +66,7 @@ export type AppMode =
   | "home"
   | "paste"
   | "classify"
+  | "match"
   | "chat"
   | "edit"
   | "final";
@@ -1414,6 +1417,259 @@ function FirstOpinion({ reference, disabled, onSubmit }: FirstOpinionProps) {
     </details>
   );
 }
+// 역량 일괄 추천 상태 이름(#50). 서버 RECOMMENDATION_STATUS(#39)와 같은 값입니다.
+const MATCH_STATUS_LABELS: Record<CompetencyStatus, string> = {
+  ready: "바로 가능",
+  ask: "질문 필요",
+  none: "근거 없음",
+};
+// link_all 요청 key(#39 ALL_COMPETENCIES). 평가 항목이 아니라 일괄 연결 동작의 고정 key입니다.
+const ALL_COMPETENCIES = "역량 전체";
+// 추천 연결(바로 가능·질문 필요) 중 아직 어떤 경험과도 연결하지 않은 역량입니다.
+// 이미 다른 경험으로 연결했거나 확정한 역량은 빼서 기존 문안이 초기화되지 않게 합니다(#39 8절 4).
+const openRecommendations = (
+  plan: CompetencyRecommendations,
+  entries: Record<string, Entry>,
+) =>
+  plan.items
+    .filter((item) => item.status !== "none" && !entries[item.competency].source)
+    .map((item) => item.competency);
+export type CompetencyMatchProps = {
+  plan: CompetencyRecommendations;
+  entries: Record<string, Entry>;
+  downward: boolean;
+  busy: boolean;
+  disabled: boolean;
+  linkedFrom: (competency: string) => string | undefined;
+  onLinkAll: (competencies: string[]) => Promise<boolean>;
+  onNewExperience: (competency: string) => void;
+  onOpen: (competency: string) => void;
+};
+// 성과 확정 후 역량 × 경험 표(#50). 행 순서와 상태는 서버 competency_recommendations를 그대로 씁니다.
+function CompetencyMatch({
+  plan,
+  entries,
+  downward,
+  busy,
+  disabled,
+  linkedFrom,
+  onLinkAll,
+  onNewExperience,
+  onOpen,
+}: CompetencyMatchProps) {
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const locked = busy || disabled;
+  const recommended = openRecommendations(plan, entries);
+  const selectable = plan.items.filter((item) => item.status !== "none");
+  const newTarget = plan.items.find(
+    (item) => item.status === "none" && !entries[item.competency].source,
+  )?.competency;
+  const open = plan.items.filter(
+    (item) =>
+      entries[item.competency].source &&
+      entries[item.competency].status !== "CONFIRMED",
+  );
+  const resume = (
+    open.find(
+      (item) => entries[item.competency].turns.at(-1)?.action === "ASK",
+    ) ?? open[0]
+  )?.competency;
+  async function submit(chosen: string[]) {
+    const replacing = chosen.filter(
+      (k) =>
+        entries[k].source &&
+        !plan.items.find((item) => item.competency === k)?.linked,
+    );
+    if (
+      replacing.length &&
+      !confirm(
+        `${replacing.join(", ")} 역량은 이미 다른 경험으로 작성 중입니다. 추천 경험으로 바꾸면 기존 문안을 지우고 다시 만듭니다. 계속할까요?`,
+      )
+    )
+      return;
+    if (await onLinkAll(chosen)) setPicking(false);
+  }
+  return (
+    <section className="matchScreen" aria-label="역량별 경험 연결">
+      <div className="matchHeader">
+        <h2>활성 역량 {plan.items.length}개와 확정한 성과 경험</h2>
+        <p>
+          확정한 성과 경험에서 역량별 근거를 찾았습니다. 추천대로 연결하면
+          역량마다 초안을 만들고, 부족한 근거는 역량 화면에서 질문합니다.
+        </p>
+      </div>
+      <ul className="matchCounts" aria-label="상태별 역량 수">
+        {(Object.keys(MATCH_STATUS_LABELS) as CompetencyStatus[]).map((s) => (
+          <li key={s} data-status={s}>
+            {MATCH_STATUS_LABELS[s]} <b>{plan.counts[s] ?? 0}</b>
+          </li>
+        ))}
+      </ul>
+      <table className="matchTable">
+        <thead>
+          <tr>
+            <th scope="col">역량</th>
+            <th scope="col">연결 경험과 근거</th>
+            <th scope="col">상태</th>
+          </tr>
+        </thead>
+        <tbody>
+          {plan.items.map((item) => {
+            const k = item.competency;
+            const entry = entries[k];
+            const from = entry.source ? (linkedFrom(k) ?? "새 경험") : "";
+            const waiting = entry.turns.at(-1)?.action === "ASK";
+            return (
+              <tr key={k} data-status={item.status}>
+                <th scope="row">
+                  {picking && item.status !== "none" ? (
+                    <label className="matchPick">
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(k)}
+                        disabled={locked}
+                        onChange={() =>
+                          setPicked(
+                            picked.includes(k)
+                              ? picked.filter((n) => n !== k)
+                              : [...picked, k],
+                          )
+                        }
+                      />
+                      {k}
+                    </label>
+                  ) : (
+                    k
+                  )}
+                </th>
+                <td data-label="연결 경험과 근거">
+                  {item.source ? (
+                    <>
+                      <b>
+                        {item.source} · {item.title || "제목 없는 경험"}
+                      </b>
+                      {item.evidence && (
+                        <p className="matchEvidence">
+                          <span>{evaluateeLabel("본인 행동", downward)}</span>{" "}
+                          {item.evidence}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="matchEvidence">
+                      확정한 성과에서 이 역량의 근거를 찾지 못했습니다.
+                    </p>
+                  )}
+                  {from && !item.linked && (
+                    <small className="matchCurrent">현재 연결 · {from}</small>
+                  )}
+                </td>
+                <td data-label="상태">
+                  <span className="matchStatus" data-status={item.status}>
+                    {MATCH_STATUS_LABELS[item.status]}
+                  </span>
+                  {item.partial && (
+                    <small>남은 질문이 없어 확인된 근거로 부분 초안을 만듭니다.</small>
+                  )}
+                  {entry.source ? (
+                    <>
+                      <small>연결됨 · {status(entry)}</small>
+                      <button
+                        type="button"
+                        disabled={locked}
+                        onClick={() => onOpen(k)}
+                      >
+                        {waiting
+                          ? "질문 답하기"
+                          : entry.body
+                            ? "초안 확인"
+                            : "작성 계속"}
+                      </button>
+                    </>
+                  ) : item.status === "none" ? (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onNewExperience(k)}
+                    >
+                      새 경험 입력
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="matchActions">
+        {picking ? (
+          <>
+            <button
+              type="button"
+              className="primary"
+              disabled={locked || !picked.length}
+              onClick={() => void submit(picked)}
+            >
+              고른 역량 초안 만들기 · {picked.length}개
+            </button>
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => setPicking(false)}
+            >
+              직접 고르기 취소
+            </button>
+          </>
+        ) : (
+          <>
+            {recommended.length || !resume ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={locked || !recommended.length}
+                onClick={() => void submit(recommended)}
+              >
+                추천대로 역량 초안 만들기
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={locked}
+                onClick={() => onOpen(resume)}
+              >
+                {resume} 작성 이어가기 <ArrowRight />
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={locked || !selectable.length}
+              onClick={() => {
+                setPicked(recommended);
+                setPicking(true);
+              }}
+            >
+              역량별로 직접 고르기
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          disabled={locked || !newTarget}
+          onClick={() => newTarget && onNewExperience(newTarget)}
+        >
+          새 경험 입력
+        </button>
+      </div>
+      {!recommended.length && !picking && (
+        <p className="matchDone" role="status">
+          추천 연결을 모두 마쳤습니다. 근거 없음 역량은 새 경험으로 작성하세요.
+        </p>
+      )}
+    </section>
+  );
+}
 function App() {
   const [data, set] = useState<Data>(),
     [mode, modeTo] = useState<AppMode>("home"),
@@ -1475,6 +1731,10 @@ function App() {
     editing = mode === "edit",
     final = mode === "final",
     skill = key in criteria.active;
+  // 역량 일괄 추천(#50). 운영 API가 아직 주지 않으면(undefined) null로 봅니다.
+  const plan: CompetencyRecommendations | null =
+    data.competency_recommendations ?? null;
+  const matching = mode === "match" && plan !== null;
   const role = data.review.user?.role ?? "팀원";
   const importItems = data.imports ?? [];
   const knownImportIds = new Set(importItems.map((item) => item.id));
@@ -1520,10 +1780,15 @@ function App() {
     : pasting || classifying || (performances.includes(key) && !entered(key))
       ? 0
       : stages.findIndex(({ list }, i) => i > 0 && list.includes(key));
-  // 확정한 성과에서 추천된 역량 중 아직 사례가 연결되지 않은 것
-  const suggested = (recommendations[key] || []).filter(
-    (s) => !entries[s].source,
-  );
+  // 확정한 성과에서 역량 연결 화면으로 돌아갈 수 있는지(연결하지 않은 역량이 남았는지)
+  const matchPending =
+    performances.includes(key) &&
+    plan !== null &&
+    plan.items.some((item) => !entries[item.competency].source);
+  // 역량 연결 화면(#50)은 첫 역량을 기준 항목으로 열어 단계 표시가 '역량 정리'가 되게 합니다.
+  function openMatch() {
+    go(active[0], "match");
+  }
   const canSummarize =
     performances.some((k) => entries[k].status === "CONFIRMED") &&
     active.some((k) => entries[k].status === "CONFIRMED");
@@ -1702,14 +1967,16 @@ function App() {
         const following = [...order.slice(at + 1), ...order.slice(0, at)].find(
           (n) => after[n].status !== "CONFIRMED" || after[n].proposal,
         );
-        // 이 경험으로 쓸 수 있는 역량이 남아 있으면 제안을 보여 주려고 머무릅니다.
-        const offer = (d.recommendations[k] || []).some(
-          (s) => !after[s].source,
-        );
-        if (!offer) {
-          if (following) go(following);
-          else go(k, "final");
-        }
+        // 성과를 모두 확정했고 추천 연결이 남았으면 역량 연결 화면으로 이동합니다(#50).
+        const nextPlan = d.competency_recommendations ?? null;
+        if (
+          performances.includes(k) &&
+          nextPlan !== null &&
+          openRecommendations(nextPlan, after).length > 0
+        )
+          openMatch();
+        else if (following) go(following);
+        else go(k, "final");
         msg(k + " 확정을 완료했습니다.");
       } else if (home || (op === "link" && k !== key)) go(k);
       return d;
@@ -1719,6 +1986,24 @@ function App() {
     } finally {
       lock(false);
     }
+  }
+  async function linkAll(competencies: string[]) {
+    const d = await act("link_all", competencies.join("\n"), "", ALL_COMPETENCIES);
+    if (!d) return false;
+    const asks = competencies.filter(
+      (k) => d.review.entries[k].turns.at(-1)?.action === "ASK",
+    );
+    msg(
+      `역량 ${competencies.length}개를 추천 경험과 연결했습니다.` +
+        (asks.length
+          ? ` 질문이 남은 역량: ${asks.join(", ")}. '질문 답하기'를 눌러 답하세요.`
+          : ""),
+    );
+    return true;
+  }
+  async function startNewExperience(k: string) {
+    const d = await act("new", "", "", k);
+    if (d) go(k);
   }
   async function submitReference(text: string) {
     const d = await act("reference", text);
@@ -1753,6 +2038,8 @@ function App() {
         ? "classify"
         : editing
         ? "edit"
+        : matching
+        ? "match"
         : final
           ? "final"
           : drafting
@@ -1851,9 +2138,11 @@ function App() {
       : "확정하지 않은 항목이 있습니다. 해당 항목의 '대화로 돌아가기'에서 마무리하세요."
     : editing
       ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
+      : matching
+        ? "추천대로 연결하거나 역량별로 직접 고르세요. 근거 없음 역량은 새 경험을 입력합니다."
       : ready
-        ? suggested.length
-          ? "이 경험을 역량 코멘트에도 쓸 수 있습니다. 대화 아래 목록에서 선택하세요."
+        ? matchPending
+          ? "성과를 모두 확정했습니다. '역량 연결 추천 보기'에서 역량별 경험을 연결하세요."
           : next
             ? `확정한 문안입니다. 다음은 ${next} 차례입니다.`
             : "모든 항목을 확정했습니다. 최종 검토로 이동하세요."
@@ -2014,7 +2303,8 @@ function App() {
                   return (
                     <button
                       className={
-                        "row entry " + (k === key && !final ? "active" : "")
+                        "row entry " +
+                        (k === key && !final && !matching ? "active" : "")
                       }
                       key={k}
                       onClick={() => go(k)}
@@ -2091,6 +2381,8 @@ function App() {
                   ? "업무별 분류 결과 확인"
                   : editing
                   ? key + " 코멘트 개선"
+                  : matching
+                  ? "역량별 경험 연결"
                   : final
                     ? "전체 코멘트 검토"
                     : key + (ready ? " · 완료" : " 작성")}
@@ -2251,6 +2543,18 @@ function App() {
             onMergeImports={mergeImports}
             onProceedToChat={proceedToChat}
             onBackToPaste={backToPaste}
+          />
+        ) : matching && plan ? (
+          <CompetencyMatch
+            plan={plan}
+            entries={entries}
+            downward={downward}
+            busy={busy}
+            disabled={writingPaused}
+            linkedFrom={sourceOf}
+            onLinkAll={linkAll}
+            onNewExperience={(k) => void startNewExperience(k)}
+            onOpen={(k) => go(k)}
           />
         ) : final ? (
           <section>
@@ -2452,6 +2756,11 @@ function App() {
                 >
                   새 사례 입력
                 </button>
+                {plan && (
+                  <button onClick={openMatch}>
+                    역량 연결 추천 보기
+                  </button>
+                )}
               </div>
             )}
             {key === overall && (
@@ -2521,35 +2830,6 @@ function App() {
                 <FilePenLine aria-hidden="true" /> {key} {draftHeading}은 초안
                 패널에서 확인하세요.
               </p>
-            )}
-            {ready && suggested.length > 0 && (
-              <article className="links">
-                <b>이 경험으로 역량 코멘트도 작성할까요?</b>
-                <p>
-                  {key}에서 아래 역량을 보여 준 행동이 확인됩니다. 선택하면 같은
-                  경험을 근거로 초안을 만듭니다.
-                </p>
-                {suggested.map((s) => (
-                  <button
-                    key={s}
-                    className="row"
-                    disabled={busy}
-                    onClick={() => act("link", "", key, s)}
-                  >
-                    {s}
-                    <small>
-                      {data.reasons?.[key]?.[s] || "이 경험으로 작성"}
-                    </small>
-                  </button>
-                ))}
-                <button
-                  className="row"
-                  onClick={() => (next ? go(next) : go(key, "final"))}
-                >
-                  {next ? "건너뛰고 " + next + " 작성" : "건너뛰고 최종 검토"}{" "}
-                  <ArrowRight />
-                </button>
-              </article>
             )}
             <div ref={end} />
           </section>
@@ -2634,6 +2914,34 @@ function App() {
               <p>시연에서는 최종 인사평가 점수를 계산하지 않습니다.</p>
             </article>
           </>
+        ) : matching ? (
+          <>
+            <strong>역량 연결 안내</strong>
+            <article className="matchGuide">
+              <h5>상태 기준</h5>
+              <ul>
+                <li>
+                  <b>{MATCH_STATUS_LABELS.ready}</b> 연결하면 질문 없이 초안을
+                  만듭니다.
+                </li>
+                <li>
+                  <b>{MATCH_STATUS_LABELS.ask}</b> 연결한 뒤 역량 화면에서 부족한
+                  근거를 묻습니다.
+                </li>
+                <li>
+                  <b>{MATCH_STATUS_LABELS.none}</b> 확정한 성과에서 근거를 찾지
+                  못했습니다. 새 경험을 입력하세요.
+                </li>
+              </ul>
+            </article>
+            <article>
+              AI가 지키는 원칙
+              <p>
+                확정한 경험에서 확인된 근거로만 역량을 추천하고, 연결은
+                작성자가 고릅니다.
+              </p>
+            </article>
+          </>
         ) : editing ? (
           <>
             <strong>작성 품질 검토</strong>
@@ -2690,7 +2998,14 @@ function App() {
                       수정 제안 검토
                     </button>
                   ) : ready ? (
-                    !suggested.length && (
+                    matchPending ? (
+                      <button
+                        className="primary"
+                        onClick={openMatch}
+                      >
+                        역량 연결 추천 보기 <ArrowRight />
+                      </button>
+                    ) : (
                       <button
                         className="primary"
                         onClick={() => (next ? go(next) : go(key, "final"))}
