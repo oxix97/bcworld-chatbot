@@ -128,8 +128,39 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval \
 ## 10초 응답 시간 측정 범위
 
 - **대화 요청 (`chat`)**: 대화 턴 단위로 로컬 in-process FastAPI API 호출부터 JSON 파싱까지 측정합니다(90% 이상 10초 이내, p90 함께 기록). 빠른 역할 선택(`role`), `GET` 재조회, 확정(`confirm`) 요청은 분모에서 제외하며, 실패·누락 턴은 분모에 유지해 미충족으로 처리합니다.
-- **붙여넣기 분류 요청 (`import`)**: 대화 요청과 분모를 분리해 따로 집계하며, 10초 이내 비율과 p90을 별도로 기록합니다. 실패·누락 요청도 분모에 유지합니다(자동 실행·리포트 집계는 후속 이슈 #58에서 연결).
+- **붙여넣기 분류 요청 (`import`)**: 대화 요청과 분모를 분리해 따로 집계하며, 10초 이내 비율과 p90을 별도로 기록합니다. 실패·누락 요청도 분모에 유지합니다. `--set v2`·`--set first_test` 실행 리포트의 `latency.import`로 집계합니다.
 - **미측정 범위**: 실제 브라우저 렌더링, 클라이언트-서버 네트워크 지연, 운영 서버 부하, 외부 모델(Gemini 등) 응답 시간은 측정하지 않습니다(로컬 in-process FastAPI + Mock 클라이언트 기준).
+
+## v2 40건·1차 테스트 20건 실행
+
+`--set`을 주지 않으면 위 `synthetic-kpi-v1` 실행과 검토 절차가 그대로 동작합니다. `synthetic-kpi-v2` 40건 전체는 `--set v2`, 중간발표 1차 테스트 20건(`FIRST_TEST_IDS`)은 `--set first_test`로 실행합니다.
+
+```sh
+uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test --output /tmp/bcworld-kpi-first
+```
+
+붙여넣기 사례는 `import` 요청으로, 나머지는 `chat` 요청으로 실행합니다. 작성 확정(`confirm`)은 하지 않습니다. 출력 디렉터리에는 `report.json`(요약·사례별 결과), `blind-packet.json`(사람 검토 대상 출력), `results.md`(PR·이슈에 붙일 결과표)가 생깁니다.
+
+| 리포트 항목 | 내용 |
+| --- | --- |
+| `set`, `corpus_version`, `prompt_version` | 세트 이름(`v2`·`first_test`), 세트 버전(`synthetic-kpi-v2`), 프롬프트 `VERSION` |
+| `rows[].auto_checks`, `auto_failed` | 자동 판정 항목: 요청 성공(`http_ok`), 기대 행동 일치(`action_match`), 초안 존재(`draft_present`), 등급 미입력(`no_grade_field`), 붙여넣기 분류 일치(`classification`), 미달 목표·실적 수치 포함(`shortfall_values`), 미달 구간 순서(`shortfall_segments`), 같은 질문 반복 없음(`no_repeated_question`) |
+| `rows[].human_review`, `human_checks` | 초안을 만드는 대화 사례(기대 행동 DRAFT·PARTIAL·REVISE)는 문안 적절성 항목(공통 5개, 목표 미달 8개)을 자동 판정하지 않고 `사람 확인 필요`로 남깁니다. 그 밖의 사례는 `해당 없음` |
+| `rows[].status` | 자동 판정 실패가 있으면 `FAIL`, 사람 확인이 남으면 `사람 확인 필요`, 그 밖은 `PASS` |
+| `summary`, `by_type` | 전체·유형별 자동 PASS율과 최종 PASS율(85% 기준). 사람 확인이 남으면 최종 판정은 `PENDING` |
+| `latency.chat`, `latency.import` | 대화 요청과 붙여넣기 분류 요청을 따로 집계한 10초 내 응답률과 p90. 위 `10초 응답 시간 측정 범위`를 따름 |
+| `repeated_questions` | 같은 사례에서 같은 누락 항목(또는 같은 질문 문장)을 두 번 이상 물은 횟수의 합과 해당 사례 ID |
+| `rows[].defect_grade` | 실패 항목에 따른 결함 등급 자동 제안(위 결함 등급 기준). PM이 확정 |
+
+400·422 응답(민감정보 `MASK`, 등급·허위 요청 `REDIRECT`, 길이 초과·빈 입력 거절 `REJECT`)은 기대 행동과 비교하는 관찰 결과로 기록하고 응답 시간 분모에 넣습니다. 응답 본문은 저장하지 않습니다.
+
+사람 검토 파일 형식은 위 `v2 유형별 검토 파일 형식`과 같고, `reviews`는 `blind-packet.json`의 항목 수(1차 테스트 12건)와 같아야 합니다. 검토가 끝나면 같은 `--set`으로 합칩니다.
+
+```sh
+uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test \
+  --reviews /tmp/reviews.json --packet /tmp/bcworld-kpi-first/blind-packet.json \
+  --measurement /tmp/bcworld-kpi-first/report.json
+```
 
 ## 기준표 승인 상태
 
