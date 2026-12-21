@@ -20,6 +20,9 @@ _CORRECTION = re.compile(
     rf"(?P<value>{_NUMBER.pattern})(?:으로|로)\s*(?:정정|수정)"
     r"(?:합니다|했습니다|해\s*주세요)?[.]?"
 )
+_REPLACEMENT = re.compile(
+    rf"(?P<old>{_NUMBER.pattern})\s*(?:이|가)?\s*아니라\s*(?P<value>{_NUMBER.pattern})"
+)
 
 
 def normalized(text):
@@ -75,5 +78,14 @@ def require_grounded_numbers(text, source, *, previous="", correction=""):
         if unit(value) and len(matching) == 1:
             _, label, period = matching.pop()
             allowed.add((value, label, period))
+    if correction:
+        # 'A이 아니라 B' 정정은 이전 근거에서 A에 묶인 항목·기간을 B에도 허용합니다(#96).
+        old, _ = bindings(previous)
+        for match in _REPLACEMENT.finditer(normalized(correction)):
+            before, value = token(match["old"]), token(match["value"])
+            if unit(value) and unit(before) == unit(value):
+                allowed.update(
+                    (value, label, period) for item, label, period in old if item == before
+                )
     if actual_periods - allowed_periods or actual - allowed:
         raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")

@@ -3,6 +3,7 @@ import re
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
+from ..policies.grounding import bindings
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
 from ..policies.writing import formal, observed, unique_sentences
 from .schemas import Draft, SplitResult
@@ -198,6 +199,48 @@ def _shortfall_title(x) -> str:
     return candidate
 
 
+AMBIGUOUS_COUNT_MESSAGE = (
+    "같은 단위 수치가 여러 개입니다. ‘○{unit}이 아니라 △{unit}으로 정정합니다.’처럼 "
+    "바꿀 수치를 함께 적어 주세요."
+)
+
+
+def _correct_count(x, text: str, unit: str) -> None:
+    """정정 문장이 가리킨 같은 단위 수치 하나만 행동·결과에서 바꿉니다(#96).
+
+    'A이 아니라 B'면 A를, 같은 단위 수치가 하나면 그 값을, 'OO B로 정정'이면 근거 대조와
+    같은 항목 이름(OO)에 묶인 값을 바꿉니다. 대상을 하나로 정할 수 없으면 거절합니다.
+    """
+    number = rf"(?<![\d.,])\d+{unit}"
+    fields = ("action", "result")
+    present = list(
+        dict.fromkeys(v for key in fields for v in re.findall(number, getattr(x, key)))
+    )
+    if not present:
+        return
+    named = re.search(rf"({number})(?:이|가)?\s*아니라\s*({number})", text)
+    new = named[2] if named else re.findall(number, text)[-1]
+    if named and named[1] in present:
+        targets = [named[1]]
+    elif len(present) == 1:
+        targets = present
+    else:
+        labels = {label for v, label, _ in bindings(text)[0] if v == new and label}
+        targets = [
+            v
+            for v in present
+            if any(
+                item[0] == v and item[1] in labels
+                for key in fields
+                for item in bindings(getattr(x, key))[0]
+            )
+        ]
+    if len(targets) != 1:
+        raise ValueError(AMBIGUOUS_COUNT_MESSAGE.format(unit=unit))
+    for key in fields:
+        setattr(x, key, re.sub(rf"(?<![\d.,]){targets[0]}", new, getattr(x, key)))
+
+
 def _downward_support(x, raw: str) -> str:
     """하향 입력에서 평가자 지원('제가 ~')과 팀 행동('팀은 ~') 문장을 team_action으로 옮기고,
     피평가자 관찰 문장만 돌려줍니다."""
@@ -333,12 +376,7 @@ class MockAIClient:
                 return x
         n = find(r"(\d+)(건|시간|분)(?!이 아니라)")
         if n and x.facts and find("정정|고쳐|아니라|수정|바꿔|변경"):
-            value = re.findall(r"\d+" + n[2], t)[-1]
-            for key in ["action", "result"]:
-                old = getattr(x, key)
-                setattr(
-                    x, key, re.sub(r"\d+" + n[2] + r"(?!.*\d+" + n[2] + ")", value, old)
-                )
+            _correct_count(x, t, n[2])
             x.conflict = False
             return x
         if n and re.search(r"\d+" + n[2], x.facts) and n[0] not in x.facts:
