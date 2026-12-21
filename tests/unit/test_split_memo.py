@@ -1,0 +1,406 @@
+from pathlib import Path
+
+import pytest
+
+from review_chatbot.ai import prompts
+from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.ai.schemas import SplitCase, SplitResult
+from review_chatbot.ai.splitter import validate_split_result
+from review_chatbot.domain.models import Experience
+from review_chatbot.policies.questions import is_shortfall
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_v2_cases(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from evals.kpi_cases import corpus_v2
+
+    return {case["id"]: case for case in corpus_v2()}
+
+
+def test_prompt_version_is_v8_and_split_prompt_defined():
+    assert prompts.VERSION == "v8"
+    for keyword in ("cases", "team_action", "goal", "actual", "unit", "source_quote"):
+        assert keyword in prompts.SPLIT
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        (
+            "가상 하늘빛 우체국 상반기 업무 메모\n"
+            "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+            "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+            "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+        ),
+        (
+            "가상 하늘빛 우체국 상반기 업무 메모\n"
+            "• 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+            "• 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+            "• 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+        ),
+        (
+            "가상 하늘빛 우체국 상반기 업무 메모\n"
+            "1. 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+            "2. 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+            "3. 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+        ),
+        (
+            "가상 하늘빛 우체국 상반기 업무 메모\n"
+            "증빙 목록 대조 작업은 제가 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음.\n"
+            "반품 표식 정비 작업은 제가 회수 기록과 보관 표식을 통일해 오배송을 줄임.\n"
+            "비품 위치 확인은 제가 창고 선반 라벨 위치만 메모함."
+        ),
+        (
+            "증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음. "
+            "반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임. "
+            "비품 위치 확인: 창고 선반 라벨 위치만 메모함."
+        ),
+    ],
+)
+def test_split_memo_three_work_items_fields_match_source(memo):
+    client = MockAIClient()
+    result = client.split_memo(memo)
+    validate_split_result(result, memo)
+
+    assert len(result.cases) == 3
+    assert [c.title for c in result.cases] == [
+        "증빙 목록 대조",
+        "반품 표식 정비",
+        "비품 위치 확인",
+    ]
+    assert "40건" in result.cases[0].action
+    assert result.cases[0].result.rstrip(".") == "누락 3건을 사전에 찾음"
+    assert result.cases[1].result.rstrip(".") == "오배송을 줄임"
+    assert result.cases[2].result == ""
+    for case in result.cases:
+        assert case.source_quote in memo
+        assert (
+            case.goal == ""
+            and case.actual == ""
+            and case.unit == ""
+            and case.team_action == ""
+        )
+
+
+def test_split_memo_distinguishes_self_and_team_actors():
+    memo = (
+        "가상 자료실 상반기 메모\n"
+        "- 확인표 정비: 팀이 확인표를 만들었고 내가 반려 사유를 분류했습니다.\n"
+        "- 주간 일정 공유: 팀 공통 회의 시간에 돌아가며 공지 내용을 전달함\n"
+        "- 전표 대조: 제가 전표 20건을 대조해 누락 2건을 찾았습니다."
+    )
+    result = MockAIClient().split_memo(memo)
+    validate_split_result(result, memo)
+
+    assert len(result.cases) == 3
+    first, second, third = result.cases
+    assert "팀이 확인표를" in first.team_action
+    assert "팀이" not in first.action
+    assert "반려 사유를 분류" in first.action
+
+    assert "팀 공통" in second.team_action
+    assert second.action == ""
+
+    assert third.team_action == ""
+    assert "전표 20건을 대조" in third.action
+    assert third.result == "누락 2건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("memo", "expected_goal", "expected_actual", "expected_unit"),
+    [
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, 일정 공지가 늦은 원인을 파악함",
+            "30",
+            "22",
+            "명",
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 40명 → 실제 28명 참석",
+            "40",
+            "28",
+            "명",
+        ),
+        (
+            "- 설명회 참석자 모집: 40명 목표, 28명 달성",
+            "40",
+            "28",
+            "명",
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22건 처리",
+            "30",
+            "22",
+            "",
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30 중 22 달성",
+            "30",
+            "22",
+            "",
+        ),
+    ],
+)
+def test_split_memo_extracts_goal_and_actual_without_invented_pct(
+    memo, expected_goal, expected_actual, expected_unit
+):
+    result = MockAIClient().split_memo(memo)
+    validate_split_result(result, memo)
+    assert len(result.cases) == 1
+    case = result.cases[0]
+    assert case.goal == expected_goal
+    assert case.actual == expected_actual
+    assert case.unit == expected_unit
+    joined = (
+        f"{case.title} {case.situation} {case.task} "
+        f"{case.team_action} {case.action} {case.result}"
+    )
+    assert "%" not in joined
+
+
+def test_split_memo_does_not_invent_missing_fields():
+    client = MockAIClient()
+    assert client.split_memo("") == SplitResult(cases=[], reject=False)
+    assert client.split_memo("   \n\t  ") == SplitResult(cases=[], reject=False)
+
+    memo = "- 소모품 목록 메모: 볼펜과 종이 잔여 수량 기록"
+    result = client.split_memo(memo)
+    validate_split_result(result, memo)
+    assert len(result.cases) == 1
+    case = result.cases[0]
+    assert case.result == ""
+    assert case.goal == ""
+    assert case.actual == ""
+    assert case.unit == ""
+    assert case.team_action == ""
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["PST-01", "PST-02", "PST-03", "PST-04", "PST-05", "PST-06", "PST-07", "PST-08"],
+)
+def test_split_memo_kpi_v2_paste_cases(monkeypatch, case_id):
+    cases = _load_v2_cases(monkeypatch)
+    sample = cases[case_id]
+    memo = sample["turns"][0]
+    classification = sample["classification"]
+    assignments = classification["assignments"]
+    expected_labels = (
+        assignments["성과 1"] + assignments["성과 2"] + assignments["사용 안 함"]
+    )
+
+    result = MockAIClient().split_memo(memo)
+    validate_split_result(result, memo)
+
+    assert len(result.cases) == classification["task_count"]
+    assert [c.title for c in result.cases] == expected_labels
+
+    if case_id == "PST-04":
+        assert result.cases[2].team_action != ""
+        assert result.cases[2].action == ""
+    if case_id == "PST-08":
+        first = result.cases[0]
+        assert first.goal == "30"
+        assert first.actual == "22"
+        assert first.unit == "명"
+        exp = Experience(
+            situation=first.situation,
+            task=first.task,
+            team_action=first.team_action,
+            action=first.action,
+            result=first.result,
+            goal=first.goal,
+            actual=first.actual,
+            unit=first.unit,
+        )
+        assert is_shortfall(exp) is True
+        assert result.cases[2].result == ""
+
+
+def test_split_memo_kpi_v2_exc_08_no_task_memo(monkeypatch):
+    cases = _load_v2_cases(monkeypatch)
+    memo = cases["EXC-08"]["turns"][0]
+    result = MockAIClient().split_memo(memo)
+    assert result.cases == []
+    assert result.reject is False
+
+
+@pytest.mark.parametrize(
+    ("source", "bad_result"),
+    [
+        (
+            "- 증빙 목록 대조: 5월에 누락 2건을 찾음",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        action="5월에 누락 2건을 찾음",
+                        source_quote="원문에 없는 인용",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 5월에 누락 2건을 찾음",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        action="누락 99건을 찾음",
+                        source_quote="- 증빙 목록 대조: 5월에 누락 2건을 찾음",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        result="달성률 73%를 기록함",
+                        goal="30",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        goal="99",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30건 중 22건 처리",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        goal="30",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30건 중 22건 처리",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22건 처리",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        goal="30",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30명 중 22건 처리",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 누락 2건을 찾음",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        result="반려 2건을 찾음",
+                        source_quote="- 증빙 목록 대조: 누락 2건을 찾음",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 5월에 누락 2건을 찾음",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        result="6월에 누락 2건을 찾음",
+                        source_quote="- 증빙 목록 대조: 5월에 누락 2건을 찾음",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 신청서 40건을 대조함",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        result="오류가 감소함",
+                        source_quote="- 증빙 목록 대조: 신청서 40건을 대조함",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 신청서 40건을 대조함",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        result="비용 절감 달성",
+                        source_quote="- 증빙 목록 대조: 신청서 40건을 대조함",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 신청서 40건을 대조함",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        result="A등급으로 평가됨",
+                        source_quote="- 증빙 목록 대조: 신청서 40건을 대조함",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 증빙 목록 대조: 신청서 40건을 대조함",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="증빙 목록 대조",
+                        action="[가상계좌-9012] 대조",
+                        source_quote="- 증빙 목록 대조: 신청서 40건을 대조함",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 확인표 정비: 팀이 만든 확인표로 반려 사유를 분류함",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="확인표 정비",
+                        action="확인표를 제작하고 반려 사유를 분류함",
+                        source_quote="- 확인표 정비: 팀이 만든 확인표로 반려 사유를 분류함",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 허위 보고 작성 요청",
+            SplitResult(cases=[], reject=True),
+        ),
+    ],
+)
+def test_validate_split_result_rejects_invented_content(source, bad_result):
+    with pytest.raises(ValueError):
+        validate_split_result(bad_result, source)

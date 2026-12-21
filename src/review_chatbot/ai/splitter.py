@@ -1,0 +1,464 @@
+import re
+
+from ..policies.grounding import bindings, normalized, token
+from ..policies.grounding import unit as grounding_unit
+from ..policies.safety import guard
+from .schemas import SplitCase, SplitResult
+
+_BULLET_RE = re.compile(r"^\s*(?:[-*•·]\s+|\d+[.)]\s+)")
+_HEADER_VERB_RE = re.compile(
+    r"했습니다|했어요|하였|찾음|줄임|작성함|완료|개선함|교체함|제거함|해소함"
+    r"|차단|막았|발견|보완함|삭제함|정리함"
+)
+_HEADER_SUFFIX_RE = re.compile(
+    r"(?:메모|목록|기록|정리|일지|보고|보고서|요약|내역|현황|실적)[.]?$"
+)
+_COLON_RE = re.compile(r"^([^:\n]{2,40}):\s*(.+)$", re.DOTALL)
+_TOPIC_RE = re.compile(
+    r"^(?!(?:제가|저는|내가|나는|팀이|팀은|팀에서|우리는|본인은)(?:\s|$))"
+    r"(.{2,25}?)(?:\s+(?:작업|업무)(?:은|는|에서는|에서)|(?:은|는|에서는))\s+(.+)$",
+    re.DOTALL,
+)
+_PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본인이|직접)(?=\s|$)")
+_TEAM_ACTOR_RE = re.compile(
+    r"(?:^|[\s,])(?:팀이|팀에서|팀은|팀원이|팀원들이|팀 공통)(?=\s|$)"
+)
+_ACTOR_SPLIT_RE = re.compile(
+    r"(?:(?<=고)|(?<=며)|(?<=는데)|(?<=지만)|(?<=으나))\s+"
+    r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
+)
+_UNIT = r"(?:명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억원|원)"
+_NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
+_QTY = rf"{_NUM}\s*({_UNIT})?"
+_GOAL_ACTUAL_PATTERNS = (
+    re.compile(rf"목표\s*{_QTY}\s*(?:중|대비|→|->|~|에서)\s*(?:실제\s*)?{_QTY}"),
+    re.compile(
+        rf"{_QTY}\s*목표[ ,/]+(?:실제\s*)?{_QTY}\s*"
+        r"(?:달성|완료|참석|처리|진행|이수|보수|검토)"
+    ),
+    re.compile(
+        rf"목표(?:가|는|은)?\s*{_QTY}.*?실제\s*(?:[가-힣]+\s*)?(?:은|는|이|가)?\s*{_QTY}"
+    ),
+)
+_RESULT_SIGNAL_RE = re.compile(
+    r"줄임|줄였|줄었|감소|찾음|찾았|발견|삭제|차단|막았|해소|제거|교체|보완"
+    r"|단축|없앴|정정|수정|됐|졌|가능|확인했|받았"
+)
+_CONNECTIVE_SPLIT_RE = re.compile(
+    r"(?<=[가-힣])(?:해|하고|하여|바꿔|고쳐|배포한 뒤|바꾸고)\s+"
+)
+_VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
+_CONCRETE_VERB_RE = re.compile(
+    r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
+    r"|수정|추가|적용|점검|검증|정비|설계|교육|협의|구축|개발|통일|배치|조율"
+    r"|조정|재편|재배치|문서화|코칭|기록|메모|예약|전달|보완|차단|삭제|교체"
+    r"|제거|찾음|찾았|줄임|줄였|막았"
+)
+_COMPLETED_VERB_RE = re.compile(
+    r"했습니다|했어요|하였|찾음|찾았|줄임|줄였|작성|완료|개선|교체|제거|해소"
+    r"|차단|막았|발견|보완|삭제|정리|통일|배치|조율|조정|재편|재배치|문서화"
+    r"|코칭|대조|분석|분류|검수|만들"
+)
+_NON_WORK_TODO_RE = re.compile(r"(?:필요|예정|해야|할\s*것|할\s*일|확인\s*요망)[.]?$")
+_NON_WORK_MEAL_RE = re.compile(r"점심|저녁|식사|회식|간식")
+_SHORTFALL_PREFIX_RE = re.compile(r"^(.+?),\s*(.+)$", re.DOTALL)
+_TASK_ROLE_RE = re.compile(r"담당|맡았|책임")
+_OBSERVED_REDUCTION_RE = re.compile(
+    r"줄었|줄어들었|줄어든|줄였|줄임|"
+    r"감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
+)
+_FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
+
+
+def _collapse_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", normalized(text)).strip()
+
+
+def extract_goal_actual(text: str) -> tuple[str, str, str]:
+    """원문 텍스트에서 명시된 목표·실적 숫자와 공통 단위를 추출합니다."""
+    for pattern in _GOAL_ACTUAL_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            goal = match.group(1).strip()
+            goal_unit = (match.group(2) or "").strip()
+            actual = match.group(3).strip()
+            actual_unit = (match.group(4) or "").strip()
+            unit = goal_unit if goal_unit and goal_unit == actual_unit else ""
+            return goal, actual, unit
+    return "", "", ""
+
+
+def split_actor_clauses(text: str) -> list[str]:
+    """한 문장에 팀 주어와 개인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
+    clauses: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        part = sentence.strip()
+        if not part:
+            continue
+        if _TEAM_ACTOR_RE.search(part) and _PERSONAL_ACTOR_RE.search(part):
+            pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
+            clauses.extend(pieces)
+        else:
+            clauses.append(part)
+    return clauses
+
+
+def _is_header(line: str, total_lines: int) -> bool:
+    if total_lines < 2:
+        return False
+    stripped = line.strip()
+    if _BULLET_RE.match(stripped) or ":" in stripped:
+        return False
+    if _HEADER_VERB_RE.search(stripped):
+        return False
+    return bool(_HEADER_SUFFIX_RE.search(stripped))
+
+
+def _is_non_work(block: str) -> bool:
+    stripped = block.strip()
+    if not stripped:
+        return True
+    if _BULLET_RE.match(stripped) or ":" in stripped:
+        return False
+    if _NON_WORK_TODO_RE.search(stripped) and not _COMPLETED_VERB_RE.search(stripped):
+        return True
+    return bool(
+        _NON_WORK_MEAL_RE.search(stripped) and not _COMPLETED_VERB_RE.search(stripped)
+    )
+
+
+def _starts_new_work(prev: str, sent: str) -> bool:
+    if _COLON_RE.match(sent) or _TOPIC_RE.match(sent):
+        return True
+    prev_has_work = bool(
+        _CONCRETE_VERB_RE.search(prev) or _RESULT_SIGNAL_RE.search(prev)
+    )
+    if not prev_has_work:
+        return False
+    return bool(
+        re.match(
+            r"^(?:제가|저는|내가|나는|팀이|팀에서|팀은|팀원들이|본인이|우리는)\b",
+            sent,
+        )
+    )
+
+
+def _split_line_sentences(line: str) -> list[str]:
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", line.strip()) if s.strip()]
+    if len(sentences) <= 1:
+        return sentences
+    blocks = [sentences[0]]
+    for sent in sentences[1:]:
+        if _starts_new_work(blocks[-1], sent):
+            blocks.append(sent)
+        else:
+            blocks[-1] = f"{blocks[-1]} {sent}"
+    return blocks
+
+
+def _segment_blocks(text: str) -> list[str]:
+    cleaned = text.replace("\r\n", "\n").strip()
+    if not cleaned:
+        return []
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    if not lines:
+        return []
+    if _is_header(lines[0], len(lines)):
+        lines = lines[1:]
+    if not lines:
+        return []
+
+    if any(_BULLET_RE.match(line) for line in lines):
+        blocks: list[str] = []
+        for line in lines:
+            if _BULLET_RE.match(line) or not blocks:
+                blocks.append(line)
+            else:
+                blocks[-1] = f"{blocks[-1]}\n{line}"
+        return [b for b in blocks if not _is_non_work(b)]
+
+    blocks = []
+    for line in lines:
+        blocks.extend(_split_line_sentences(line))
+    return [b for b in blocks if not _is_non_work(b)]
+
+
+def _fallback_title(body: str) -> str:
+    stripped = re.sub(
+        r"^(?:제가|저는|내가|나는|팀이|팀에서|팀은|팀원들이|본인이)\s+",
+        "",
+        body.strip(),
+    )
+    words = stripped.split()
+    picked: list[str] = []
+    length = 0
+    for word in words:
+        added = len(word) + (1 if picked else 0)
+        if length + added > 30:
+            break
+        picked.append(word)
+        length += added
+    while picked and re.fullmatch(r"\d+(?:,\d+)*(?:\.\d+)?", picked[-1]):
+        picked.pop()
+    return " ".join(picked).rstrip(".,")
+
+
+def _split_action_and_result(clause: str) -> tuple[str, str]:
+    split_points = list(_CONNECTIVE_SPLIT_RE.finditer(clause))
+    for match in reversed(split_points):
+        right = clause[match.end() :].strip()
+        if right and _RESULT_SIGNAL_RE.search(right):
+            left = clause[: match.start()].strip()
+            if left:
+                return left, right
+    return clause.strip(), ""
+
+
+def _parse_case(raw_block: str) -> SplitCase:
+    source_quote = raw_block.strip()
+    body = _BULLET_RE.sub("", source_quote).strip()
+
+    colon_match = _COLON_RE.match(body)
+    topic_match = _TOPIC_RE.match(body) if not colon_match else None
+    if colon_match:
+        title = colon_match.group(1).strip()
+        content = colon_match.group(2).strip()
+        situation = title
+    elif topic_match:
+        title = topic_match.group(1).strip()
+        content = topic_match.group(2).strip()
+        situation = title
+    else:
+        title = _fallback_title(body)
+        content = body
+        situation = ""
+
+    goal, actual, unit = extract_goal_actual(content)
+    task_parts: list[str] = []
+    team_parts: list[str] = []
+    action_parts: list[str] = []
+    result_parts: list[str] = []
+
+    for clause in split_actor_clauses(content):
+        has_team = bool(_TEAM_ACTOR_RE.search(clause))
+        has_personal = bool(_PERSONAL_ACTOR_RE.search(clause))
+        if has_team and not has_personal:
+            team_parts.append(clause)
+            continue
+
+        if _VAGUE_IMPROVE_RE.search(clause) and not _CONCRETE_VERB_RE.search(clause):
+            if not situation:
+                situation = clause
+            continue
+
+        if (
+            _TASK_ROLE_RE.search(clause)
+            and "담당자" not in clause
+            and extract_goal_actual(clause) == ("", "", "")
+            and not _CONCRETE_VERB_RE.search(clause.replace("담당", ""))
+        ):
+            task_parts.append(clause)
+            continue
+
+        working = clause
+        shortfall_match = _SHORTFALL_PREFIX_RE.match(working)
+        if shortfall_match:
+            prefix = shortfall_match.group(1).strip()
+            rest = shortfall_match.group(2).strip()
+            prefix_has_shortfall = (
+                extract_goal_actual(prefix) != ("", "", "") or "미달" in prefix
+            )
+            if prefix_has_shortfall and (
+                _CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
+            ):
+                result_parts.append(prefix)
+                working = rest
+
+        act, res = _split_action_and_result(working)
+        if (
+            not res
+            and action_parts
+            and not has_personal
+            and _RESULT_SIGNAL_RE.search(act)
+            and not _CONCRETE_VERB_RE.search(
+                _RESULT_SIGNAL_RE.sub("", act)
+            )
+        ):
+            result_parts.append(act)
+        else:
+            if act:
+                action_parts.append(act)
+            if res:
+                result_parts.append(res)
+
+    return SplitCase(
+        title=title,
+        situation=situation,
+        task=" ".join(task_parts),
+        team_action=" ".join(team_parts),
+        action=" ".join(action_parts),
+        result=" ".join(result_parts),
+        goal=goal,
+        actual=actual,
+        unit=unit,
+        source_quote=source_quote,
+    )
+
+
+def split_memo_text(text: str) -> SplitResult:
+    """실적 메모를 독립된 업무 단위 SplitCase 목록으로 나눕니다."""
+    blocks = _segment_blocks(text)
+    if not blocks:
+        return SplitResult(cases=[], reject=False)
+    return SplitResult(cases=[_parse_case(block) for block in blocks], reject=False)
+
+
+def _quote_in_source(quote: str, source_text: str) -> bool:
+    stripped = quote.strip()
+    if not stripped:
+        return False
+    norm_source = _collapse_ws(source_text)
+    if _collapse_ws(stripped) in norm_source:
+        return True
+    lines = [_collapse_ws(line) for line in stripped.splitlines() if line.strip()]
+    return bool(lines) and all(line in norm_source for line in lines)
+
+
+def _numeric_part(value: str) -> str:
+    return value[: len(value) - len(grounding_unit(value))] if grounding_unit(value) else value
+
+
+def _check_quantity_grounding(
+    goal: str,
+    actual: str,
+    unit_val: str,
+    source_quote: str,
+    allowed_numbers: set[str],
+    allowed_periods: set[str],
+) -> None:
+    norm_quote = _collapse_ws(source_quote)
+    unit_tok = token(unit_val) if unit_val.strip() else ""
+    if unit_tok:
+        if _collapse_ws(unit_val) not in norm_quote:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+        if not any(grounding_unit(a_num) == unit_tok for a_num in allowed_numbers):
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+
+    for value in (goal, actual):
+        if not value.strip():
+            continue
+        vals, periods = bindings(value)
+        if periods - allowed_periods or not vals:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+        if _collapse_ws(value) not in norm_quote:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+        for num, _, _ in vals:
+            val_unit = grounding_unit(num)
+            if unit_tok and not val_unit:
+                matched = f"{num}{unit_tok}" in allowed_numbers
+            elif val_unit:
+                matched = num in allowed_numbers
+            else:
+                matched = any(_numeric_part(a_num) == num for a_num in allowed_numbers)
+            if not matched:
+                raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+
+
+def _check_field_grounding(
+    value: str,
+    allowed_bindings: set[tuple[str, str, frozenset[str]]],
+    allowed_periods: set[str],
+) -> None:
+    if not value.strip():
+        return
+    vals, periods = bindings(value)
+    if periods - allowed_periods:
+        raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+    for num, label, val_periods in vals:
+        matched = any(
+            num == a_num
+            and val_periods <= a_periods
+            and (label == a_label or (label != "" and a_label.endswith(" " + label)))
+            for a_num, a_label, a_periods in allowed_bindings
+        )
+        if not matched:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+
+
+def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
+    """분할 추출 결과가 원문 메모의 사실·수치·주체·안전 정책을 지키는지 검증합니다."""
+    if result.reject:
+        raise ValueError("실제로 수행한 업무를 입력하세요.")
+
+    for case in result.cases:
+        if not _quote_in_source(case.source_quote, source_text):
+            raise ValueError("원문에 없는 내용이 포함되어 있습니다.")
+
+        fields = (
+            case.title,
+            case.situation,
+            case.task,
+            case.team_action,
+            case.action,
+            case.result,
+            case.goal,
+            case.actual,
+            case.unit,
+            case.source_quote,
+        )
+        for val in fields:
+            if val and guard(val):
+                raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
+
+        non_quote_text = " ".join(
+            part
+            for part in (
+                case.title,
+                case.situation,
+                case.task,
+                case.team_action,
+                case.action,
+                case.result,
+            )
+            if part
+        )
+        if re.search(r"감소|줄었|줄어들|줄어든|줄였", non_quote_text) and not (
+            _OBSERVED_REDUCTION_RE.search(case.source_quote)
+        ):
+            raise ValueError("근거를 먼저 확인하세요.")
+
+        for claim in _FORBIDDEN_CLAIMS:
+            if claim in non_quote_text and claim not in case.source_quote:
+                raise ValueError("근거를 먼저 확인하세요.")
+
+        if "팀이 만든" in case.source_quote and re.search(
+            r"확인표를?\s*(?:만들|제작)", case.action
+        ):
+            raise ValueError("제작 주체를 확인하세요.")
+
+        allowed_bindings, allowed_periods = bindings(case.source_quote)
+        quote_body = _BULLET_RE.sub("", case.source_quote).strip()
+        if colon_quote := _COLON_RE.match(quote_body):
+            content_bindings, content_periods = bindings(colon_quote.group(2))
+            allowed_bindings = allowed_bindings | content_bindings
+            allowed_periods = allowed_periods | content_periods
+        allowed_numbers = {num for num, _, _ in allowed_bindings}
+        _check_quantity_grounding(
+            case.goal,
+            case.actual,
+            case.unit,
+            case.source_quote,
+            allowed_numbers,
+            allowed_periods,
+        )
+        for val in (
+            case.title,
+            case.situation,
+            case.task,
+            case.team_action,
+            case.action,
+            case.result,
+        ):
+            _check_field_grounding(val, allowed_bindings, allowed_periods)
+
+    return result

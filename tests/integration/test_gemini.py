@@ -493,3 +493,188 @@ def test_role_change_reopens_answered_skill_after_question_limit():
     for key in (P[0], C[0]):
         assert "전달" in s.r.entries[key].body
         s.run(key, "confirm")
+
+
+def test_gemini_split_memo_returns_three_grounded_cases(caplog):
+    caplog.set_level("INFO", logger="review_chatbot.ai.gemini")
+    memo = (
+        "가상 하늘빛 우체국 상반기 업무 메모\n"
+        "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+        "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+        "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+    )
+    payload = {
+        "cases": [
+            {
+                "title": "증빙 목록 대조",
+                "situation": "증빙 목록 대조",
+                "task": "",
+                "team_action": "",
+                "action": "신청서와 증빙 40건을 대조",
+                "result": "누락 3건을 사전에 찾음",
+                "goal": "",
+                "actual": "",
+                "unit": "",
+                "source_quote": "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음",
+            },
+            {
+                "title": "반품 표식 정비",
+                "situation": "반품 표식 정비",
+                "task": "",
+                "team_action": "",
+                "action": "회수 기록과 보관 표식을 통일",
+                "result": "오배송을 줄임",
+                "goal": "",
+                "actual": "",
+                "unit": "",
+                "source_quote": "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임",
+            },
+            {
+                "title": "비품 위치 확인",
+                "situation": "비품 위치 확인",
+                "task": "",
+                "team_action": "",
+                "action": "창고 선반 라벨 위치만 메모함",
+                "result": "",
+                "goal": "",
+                "actual": "",
+                "unit": "",
+                "source_quote": "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함",
+            },
+        ],
+        "reject": False,
+    }
+    ai = client_for(payload)
+    result = ai.split_memo(memo)
+
+    assert len(result.cases) == 3
+    assert [c.title for c in result.cases] == [
+        "증빙 목록 대조",
+        "반품 표식 정비",
+        "비품 위치 확인",
+    ]
+    assert ai.usage["attempts"] == 1
+    assert "purpose=split" in caplog.text
+    assert "test-only" not in caplog.text
+    assert "하늘빛" not in caplog.text
+
+
+def test_gemini_split_memo_empty_and_no_task_memo():
+    ai = client_for({"cases": [], "reject": False})
+    assert ai.split_memo("   \n  ").cases == []
+    assert ai.usage["attempts"] == 0
+
+    no_task_memo = "2026년 가상 메모\n회의실 예약 확인 필요\n점심 식사 장소 공유"
+    result = ai.split_memo(no_task_memo)
+    assert result.cases == []
+    assert result.reject is False
+    assert ai.usage["attempts"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"cases": [], "reject": True},
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "action": "신청서 99건을 대조함",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "result": "달성률 73%",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "action": "신청서 40건을 대조함",
+                    "source_quote": "원문에 없는 문장",
+                }
+            ],
+            "reject": False,
+        },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "result": "A등급으로 평가됨",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "goal": "40",
+                    "actual": "20",
+                    "unit": "건",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "goal": "40",
+                    "unit": "명",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
+        {},
+    ],
+)
+def test_gemini_split_memo_rejects_ungrounded_or_forbidden_output(bad_payload):
+    memo = "- 증빙 목록 대조: 신청서 40건을 대조함"
+    ai = client_for(bad_payload)
+    with pytest.raises((ValueError, ProviderError)):
+        ai.split_memo(memo)
+
+
+def test_gemini_split_memo_blocks_mask_before_transport():
+    ai = client_for({"cases": [], "reject": False})
+    with pytest.raises(ValueError, match="민감정보"):
+        ai.split_memo("- 정산 대조: [가상계좌-9012] 입금 확인")
+    assert ai.usage["attempts"] == 0
+
+
+def test_gemini_split_memo_returns_shortfall_goal_actual_unit():
+    memo = "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나 사전 리마인드를 적용함"
+    ai = client_for(
+        {
+            "cases": [
+                {
+                    "title": "설명회 참석자 모집",
+                    "situation": "설명회 참석자 모집",
+                    "action": "사전 리마인드를 적용함",
+                    "result": "목표 30명 중 22명만 참석해 미달했으나",
+                    "goal": "30",
+                    "actual": "22",
+                    "unit": "명",
+                    "source_quote": memo,
+                }
+            ],
+            "reject": False,
+        }
+    )
+    result = ai.split_memo(memo)
+    assert len(result.cases) == 1
+    case = result.cases[0]
+    assert (case.goal, case.actual, case.unit) == ("30", "22", "명")

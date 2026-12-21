@@ -32,3 +32,21 @@ class Message(BaseModel):
 
 class Revision(Message):
     reason: str
+
+
+class SplitCase(BaseModel):
+    title: str = ""
+    situation: str = ""
+    task: str = ""
+    team_action: str = ""
+    action: str = ""
+    result: str = ""
+    goal: str = ""
+    actual: str = ""
+    unit: str = ""
+    source_quote: str = ""
+
+
+class SplitResult(BaseModel):
+    cases: list[SplitCase]
+    reject: bool = False
