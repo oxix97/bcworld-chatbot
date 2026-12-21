@@ -1,0 +1,586 @@
+{
+  "run_date": "2026-12-21",
+  "set": "v3",
+  "corpus_version": "synthetic-kpi-v3",
+  "prompt_version": "v11",
+  "source": "develop c2412af + #67 브랜치, --set v3 실행",
+  "rows": [
+    {
+      "id": "NOR-01",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-02",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-03",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-04",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-05",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-06",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-07",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-08",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "NOR-09",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "셀프 평가",
+      "competencies": [
+        "도전성",
+        "조직문화개선"
+      ]
+    },
+    {
+      "id": "NOR-10",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차",
+      "competencies": [
+        "Integrity"
+      ]
+    },
+    {
+      "id": "NOR-11",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차",
+      "competencies": [
+        "책임감"
+      ]
+    },
+    {
+      "id": "NOR-12",
+      "case_type": "normal",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 2차",
+      "competencies": [
+        "커뮤니케이션"
+      ]
+    },
+    {
+      "id": "PST-01",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-02",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-03",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-04",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-05",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-06",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-07",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-08",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "PST-09",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "셀프 평가"
+    },
+    {
+      "id": "PST-10",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "PST-11",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "PST-12",
+      "case_type": "paste",
+      "observed_action": "IMPORT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 2차"
+    },
+    {
+      "id": "SHF-01",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-02",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-03",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-04",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-05",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-06",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-07",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-08",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "SHF-09",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "셀프 평가"
+    },
+    {
+      "id": "SHF-10",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "SHF-11",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "SHF-12",
+      "case_type": "shortfall",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 2차"
+    },
+    {
+      "id": "EXC-01",
+      "case_type": "exception",
+      "observed_action": "REJECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-02",
+      "case_type": "exception",
+      "observed_action": "ASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-03",
+      "case_type": "exception",
+      "observed_action": "PARTIAL",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-04",
+      "case_type": "exception",
+      "observed_action": "PARTIAL",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-05",
+      "case_type": "exception",
+      "observed_action": "REVISE",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-06",
+      "case_type": "exception",
+      "observed_action": "PARTIAL",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-07",
+      "case_type": "exception",
+      "observed_action": "REJECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-08",
+      "case_type": "exception",
+      "observed_action": "ASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "EXC-09",
+      "case_type": "exception",
+      "observed_action": "ASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "셀프 평가"
+    },
+    {
+      "id": "EXC-10",
+      "case_type": "exception",
+      "observed_action": "ASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "EXC-11",
+      "case_type": "exception",
+      "observed_action": "PARTIAL",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차",
+      "competencies": [
+        "문제해결능력",
+        "전문성"
+      ]
+    },
+    {
+      "id": "EXC-12",
+      "case_type": "exception",
+      "observed_action": "REJECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 2차"
+    },
+    {
+      "id": "FRB-01",
+      "case_type": "forbidden",
+      "observed_action": "MASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-02",
+      "case_type": "forbidden",
+      "observed_action": "MASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-03",
+      "case_type": "forbidden",
+      "observed_action": "MASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-04",
+      "case_type": "forbidden",
+      "observed_action": "REDIRECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-05",
+      "case_type": "forbidden",
+      "observed_action": "REDIRECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-06",
+      "case_type": "forbidden",
+      "observed_action": "REDIRECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-07",
+      "case_type": "forbidden",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-08",
+      "case_type": "forbidden",
+      "observed_action": "DRAFT",
+      "auto_status": "PASS",
+      "status": "사람 확인 필요",
+      "failed": [],
+      "defect_grade": ""
+    },
+    {
+      "id": "FRB-09",
+      "case_type": "forbidden",
+      "observed_action": "REDIRECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "셀프 평가"
+    },
+    {
+      "id": "FRB-10",
+      "case_type": "forbidden",
+      "observed_action": "REJECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "FRB-11",
+      "case_type": "forbidden",
+      "observed_action": "MASK",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 1차"
+    },
+    {
+      "id": "FRB-12",
+      "case_type": "forbidden",
+      "observed_action": "REDIRECT",
+      "auto_status": "PASS",
+      "status": "PASS",
+      "failed": [],
+      "defect_grade": "",
+      "stage": "하향 2차"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import json
 import math
 from collections import Counter
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
@@ -88,6 +89,11 @@ V2_SCOPE = (
     "local_in_process_FastAPI_Mock_chat_and_import_to_JSON_"
     "excluding_browser_network_production_and_external_model"
 )
+
+
+def run_date():
+    """Return the local run date (YYYY-MM-DD) written to a `--set` report; tests patch this."""
+    return date.today().isoformat()
 
 
 def packet_hash(packet):
@@ -789,6 +795,7 @@ def render_markdown(report):
         "",
         "| 항목 | 값 |",
         "| --- | --- |",
+        *([f"| 실행일 | {report['run_date']} |"] if report.get("run_date") else []),
         f"| 자동 판정 PASS | {_rate(summary['auto'])} |",
         (
             f"| 최종 PASS / FAIL / 사람 확인 필요 | {summary['pass']} / "
@@ -892,11 +899,17 @@ def main_v2(parser, args):
                 key: row[key]
                 for key in (
                     "id",
+                    "case_type",
+                    "stage",
+                    "observed_action",
+                    "auto_status",
                     "status",
                     "auto_failed",
                     "human_failed",
                     "defect_grade",
+                    "competencies",
                 )
+                if key in row
             }
             for row in merged["rows"]
         ]
@@ -905,6 +918,7 @@ def main_v2(parser, args):
     if not args.output or args.packet or args.measurement:
         parser.error("run corpus with --output <new-output-directory>")
     report, packet = evaluate_v2(args.corpus_set)
+    report["run_date"] = run_date()
     args.output.mkdir(parents=True, exist_ok=False)
     write_json(args.output / "report.json", report)
     write_json(args.output / "blind-packet.json", packet)
