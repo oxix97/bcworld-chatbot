@@ -1,5 +1,16 @@
 import demoExamples from "../../data/demo_examples.json";
 
+export type EvidenceSource = "memo" | "answer";
+export type Experience = {
+  situation: string;
+  task?: string;
+  team_action: string;
+  action: string;
+  result: string;
+  asked: string[];
+  conflict: boolean;
+  evidence_sources: Record<string, EvidenceSource>;
+};
 export type Entry = {
   source: string;
   status: string;
@@ -17,10 +28,7 @@ export type Data = {
   review: {
     user?: { role: string };
     entries: Record<string, Entry>;
-    experiences: Record<
-      string,
-      { action: string; result: string; asked: string[]; conflict: boolean }
-    >;
+    experiences: Record<string, Experience>;
   };
   provider: "mock" | "gemini";
   model: string;
@@ -37,6 +45,8 @@ export type Data = {
   criteria: { active: Record<string, string>; inactive: string[] };
   examples: Record<string, string[]>;
   recommendations: Record<string, string[]>;
+  evidence_sources: Record<string, Record<string, EvidenceSource>>;
+  remaining_questions: Record<string, number>;
 };
 export class SessionExpired extends Error {}
 

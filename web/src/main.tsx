@@ -19,7 +19,13 @@ import {
   Menu,
   Check,
 } from "lucide-react";
-import { request, SessionExpired, type Data, type Entry } from "./api";
+import {
+  request,
+  SessionExpired,
+  type Data,
+  type Entry,
+  type EvidenceSource,
+} from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
@@ -229,6 +235,159 @@ function PasteHandoff({
     </section>
   );
 }
+type EvidenceFieldKey = "situation" | "action" | "team_action" | "result";
+type ConfirmedEvidenceItem = {
+  field: EvidenceFieldKey;
+  label: string;
+  value: string;
+  source?: EvidenceSource;
+};
+const evidenceFields: readonly {
+  field: EvidenceFieldKey;
+  label: string;
+  optional?: boolean;
+}[] = [
+  { field: "situation", label: "상황" },
+  { field: "action", label: "본인 행동" },
+  { field: "team_action", label: "팀 행동", optional: true },
+  { field: "result", label: "결과" },
+];
+const sourceLabel = (source?: EvidenceSource) =>
+  source === "memo" ? "메모" : "답변";
+const answerChips: Record<string, readonly { label: string; text: string }[]> =
+  {
+    업무: [
+      {
+        label: "담당 배경·과제",
+        text: "맡은 업무는 …이고, 해결해야 했던 과제는 …입니다.",
+      },
+      {
+        label: "협업 상황·역할",
+        text: "당시 상황은 …였고, 제가 맡은 역할은 …입니다.",
+      },
+    ],
+    행동: [
+      {
+        label: "원인 파악·기준 정리",
+        text: "제가 직접 원인을 파악해 확인 기준과 절차를 정리했습니다.",
+      },
+      {
+        label: "항목 대조·공유",
+        text: "제가 항목을 대조해 오류를 확인하고 담당자에게 공유했습니다.",
+      },
+      {
+        label: "우선순위·일정 조율",
+        text: "팀 업무와 구분해 제가 우선순위를 정하고 일정을 조율했습니다.",
+      },
+    ],
+    결과: [
+      {
+        label: "오류·누락 사전 발견",
+        text: "마감 전에 누락이나 오류를 미리 발견했습니다.",
+      },
+      {
+        label: "일정·인계 정상 진행",
+        text: "이후 업무 진행과 인계가 정해진 일정에 맞춰 이뤄졌습니다.",
+      },
+      {
+        label: "확인된 결과 적기",
+        text: "실제 확인된 결과는 …입니다.",
+      },
+    ],
+    문제해결능력: [
+      {
+        label: "반복 원인 분석",
+        text: "반복 발생한 사유를 항목별로 분석해 핵심 원인을 파악했습니다.",
+      },
+      {
+        label: "확인 절차 개선",
+        text: "원인에 맞춰 확인 절차를 보완해 적용했습니다.",
+      },
+      {
+        label: "개선안 공유",
+        text: "파악한 원인과 보완 방안을 팀에 공유했습니다.",
+      },
+    ],
+    전문성: [
+      {
+        label: "업무 기준 대조",
+        text: "업무 기준에 따라 항목과 자료를 대조해 확인했습니다.",
+      },
+      {
+        label: "핵심 항목 검토",
+        text: "거래처·금액·일자 등 핵심 항목을 대조해 이상 건을 찾았습니다.",
+      },
+      {
+        label: "점검표 정리",
+        text: "반복 확인이 필요한 기준을 점검표로 정리했습니다.",
+      },
+    ],
+    원인: [
+      {
+        label: "사전 안내 시점 지연",
+        text: "사전 안내와 준비 시점이 늦어 참여 조율이 어려웠습니다.",
+      },
+      {
+        label: "현장 변수 발생",
+        text: "진행 중 예상치 못한 현장 변수가 생겨 목표에 못 미쳤습니다.",
+      },
+    ],
+    대응: [
+      {
+        label: "추가 안내·보완 시도",
+        text: "미달을 확인한 뒤 개별 연락과 안내 보완을 진행했습니다.",
+      },
+      {
+        label: "추가 대응 없음",
+        text: "당시에는 추가 대응을 진행하지 못했습니다.",
+      },
+    ],
+    계획: [
+      {
+        label: "사전 준비 앞당기기",
+        text: "다음에는 사전 안내와 준비 시점을 앞당겨 진행할 계획입니다.",
+      },
+      {
+        label: "중간 점검 도입",
+        text: "다음 주기에는 중간 점검 일정을 넣어 진행 상황을 확인할 계획입니다.",
+      },
+    ],
+    default: [
+      {
+        label: "직접 수행한 행동 적기",
+        text: "제가 직접 수행한 구체적인 행동은 …입니다.",
+      },
+      {
+        label: "확인된 결과 적기",
+        text: "그 결과 확인된 변화는 …입니다.",
+      },
+    ],
+  };
+function ConfirmedEvidenceBox({ items }: { items: ConfirmedEvidenceItem[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="confirmedBox" aria-label="이미 확인한 내용">
+      <div className="confirmedBoxTitle">이미 확인한 내용</div>
+      <dl className="confirmedList">
+        {items.map(({ field, label, value, source }) => (
+          <div key={field} className="confirmedRow">
+            <dt>
+              <span>{label}</span>
+              <span
+                className={
+                  "sourceBadge " + (source === "memo" ? "memo" : "answer")
+                }
+              >
+                {sourceLabel(source)}
+              </span>
+            </dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
 function App() {
   const [data, set] = useState<Data>(),
     [mode, modeTo] = useState<AppMode>("home"),
@@ -244,6 +403,7 @@ function App() {
     [done, finish] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const sidebar = useRef<HTMLElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     sidebar.current?.scrollTo(0, 0);
   }, [key, mode]);
@@ -409,6 +569,25 @@ function App() {
   );
   const ready = e.status === "CONFIRMED" && !e.proposal;
   const asking = e.turns[e.turns.length - 1]?.action === "ASK";
+  const remaining = data.remaining_questions?.[key] ?? 0;
+  const entrySources: Record<string, EvidenceSource> =
+    data.evidence_sources?.[key] ?? x?.evidence_sources ?? {};
+  const confirmedEvidence: ConfirmedEvidenceItem[] = x
+    ? evidenceFields
+        .filter(({ field }) => Boolean(x[field]))
+        .map(({ field, label }) => ({
+          field,
+          label,
+          value: x[field],
+          source: entrySources[field],
+        }))
+    : [];
+  const currentGap = x?.asked[x.asked.length - 1] ?? "";
+  const chips = answerChips[currentGap] ?? answerChips.default;
+  function pickChip(text: string) {
+    type(text);
+    composer.current?.focus();
+  }
   const hint = final
     ? complete
       ? "모든 항목을 확정했습니다. 문안을 복사해 사용하세요."
@@ -827,14 +1006,28 @@ function App() {
                 <Bot />
               </i>
               <div>
-                <h5>역량리뷰 AI · 셀프 평가 질문</h5>
-                {key === overall
-                  ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
-                  : skill
-                    ? key + "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
-                    : lead
-                      ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
-                      : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                <h5 className="botHead">
+                  <span>역량리뷰 AI · 셀프 평가 질문</span>
+                  {e.turns.length === 0 &&
+                    confirmedEvidence.length > 0 &&
+                    remaining > 0 && (
+                      <span className="questionBadge">
+                        남은 질문 1/{remaining}
+                      </span>
+                    )}
+                </h5>
+                {e.turns.length === 0 && remaining > 0 && (
+                  <ConfirmedEvidenceBox items={confirmedEvidence} />
+                )}
+                <p className="questionText">
+                  {key === overall
+                    ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
+                    : skill
+                      ? key + "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
+                      : lead
+                        ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
+                        : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                </p>
               </div>
             </div>
             {examples[key] && (
@@ -883,30 +1076,59 @@ function App() {
                 {e.body ? "종합 다시 생성" : "종합 생성"}
               </button>
             )}
-            {e.turns.map((t, i) => (
-              <Fragment key={i}>
-                <div className="bubble">{t.message}</div>
-                <div className="bot">
-                  <i>
-                    <Bot />
-                  </i>
-                  <div>
-                    <h5>역량리뷰 AI · 작성 지원</h5>
-                    {t.reply}
-                    {asking && x && i === e.turns.length - 1 && (
-                      <div className="actions">
-                        <button
-                          disabled={writingPaused}
-                          onClick={() => act("skip")}
+            {e.turns.map((t, i) => {
+              const isLatestAsk =
+                asking && Boolean(x) && i === e.turns.length - 1;
+              return (
+                <Fragment key={i}>
+                  <div className="bubble">{t.message}</div>
+                  <div className="bot">
+                    <i>
+                      <Bot />
+                    </i>
+                    <div>
+                      <h5 className="botHead">
+                        <span>역량리뷰 AI · 작성 지원</span>
+                        {isLatestAsk && remaining > 0 && (
+                          <span className="questionBadge">
+                            남은 질문 1/{remaining}
+                          </span>
+                        )}
+                      </h5>
+                      {isLatestAsk && (
+                        <ConfirmedEvidenceBox items={confirmedEvidence} />
+                      )}
+                      <p className="questionText">{t.reply}</p>
+                      {isLatestAsk && (
+                        <div
+                          className="actions chipRow"
+                          aria-label="답변 보기 및 건너뛰기"
                         >
-                          이 질문 건너뛰기
-                        </button>
-                      </div>
-                    )}
+                          {chips.map((chip) => (
+                            <button
+                              key={chip.label}
+                              type="button"
+                              className="chip"
+                              disabled={writingPaused}
+                              onClick={() => pickChip(chip.text)}
+                            >
+                              {chip.label}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={writingPaused}
+                            onClick={() => act("skip")}
+                          >
+                            이 질문 건너뛰기
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </Fragment>
-            ))}
+                </Fragment>
+              );
+            })}
             {e.body && (
               <div className="bot">
                 <i className="pen">
@@ -1026,6 +1248,7 @@ function App() {
               }}
             >
               <textarea
+                ref={composer}
                 disabled={writingPaused}
                 maxLength={3000}
                 rows={1}
@@ -1133,16 +1356,65 @@ function App() {
               </article>
             )}
             {key !== overall && (
-              <>
-                <article>
-                  <h5 className="blue">확인된 직무 행동</h5>
-                  {x?.action || "답변 대기 중"}
-                </article>
-                <article>
-                  <h5 className="blue">협업 및 업무 결과</h5>
-                  {x?.result || "답변 대기 중"}
-                </article>
-              </>
+              <article className="evidenceChecklist">
+                <h5 className="checklistHead">
+                  <span className="blue">확인된 근거 체크리스트</span>
+                  <span
+                    className={
+                      "remainingBadge" + (x && remaining === 0 ? " done" : "")
+                    }
+                  >
+                    {x
+                      ? remaining > 0
+                        ? `남은 질문 ${remaining}개`
+                        : "추가 질문 없음"
+                      : "입력 대기"}
+                  </span>
+                </h5>
+                <ul className="checkList">
+                  {evidenceFields.map(({ field, label, optional }) => {
+                    const value = x?.[field] ?? "";
+                    const checked = Boolean(value);
+                    const src = checked ? entrySources[field] : undefined;
+                    return (
+                      <li
+                        key={field}
+                        className={"checkItem" + (checked ? " checked" : "")}
+                        data-checked={checked ? "true" : "false"}
+                        data-source={src ?? ""}
+                      >
+                        <span className="checkIcon" aria-hidden="true">
+                          {checked ? <Check /> : null}
+                        </span>
+                        <div className="checkBody">
+                          <div className="checkTop">
+                            <b>{label}</b>
+                            {checked ? (
+                              <span
+                                className={
+                                  "sourceBadge " +
+                                  (src === "memo" ? "memo" : "answer")
+                                }
+                              >
+                                {sourceLabel(src)}
+                              </span>
+                            ) : (
+                              <small className="checkStatus">
+                                {optional
+                                  ? "해당 시 입력"
+                                  : x
+                                    ? "추가 확인 필요"
+                                    : "답변 대기 중"}
+                              </small>
+                            )}
+                          </div>
+                          {checked && <p className="checkValue">{value}</p>}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </article>
             )}
             <article>
               <h5>작성자 선택 등급</h5>
