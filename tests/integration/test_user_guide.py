@@ -519,17 +519,29 @@ def test_user_guide_second_stage_chat_demo_matches_api():
     assert copied not in body and not SELF_VOICE.search(body)
 
 
-def test_user_guide_keeps_self_voice_chat_examples_out_of_downward_demo():
-    """#70 대화 예시(가상 예시 · 순서대로 클릭)는 셀프 문체라 하향 시연에 쓰지 않는다고 안내한다."""
-    examples = TestClient(app).get(URL).json()["examples"]
-    texts = {text for items in examples.values() for text in items}
-    assert any(SELF_VOICE.search(text) for text in texts)
+def test_user_guide_notes_downward_chat_examples():
+    """#143 하향 단계 대화 예시(가상 예시 · 순서대로 클릭)가 피평가자 관찰 문체로 바뀐다는 점을 안내한다."""
+    with TestClient(app) as client:
+        self_examples = client.get(URL).json()["examples"]
+        self_texts = {text for items in self_examples.values() for text in items}
+        assert any(SELF_VOICE.search(text) for text in self_texts)
+        send(client, "성과 1", "role", "직책자")
+        for stage in ("하향 1차", "하향 2차"):
+            down_examples = send(client, "성과 1", "stage", stage)["examples"]
+            down_texts = {text for items in down_examples.values() for text in items}
+            assert down_texts and not any(SELF_VOICE.search(text) for text in down_texts)
+            assert any("피평가자가" in text for text in down_texts)
     part = section(DOWNWARD_HEADING, APPENDIX_HEADING)
+    appendix = section(APPENDIX_HEADING, TABLE_HEADING)
     assert "`가상 예시 · 순서대로 클릭`" in part
+    assert "피평가자 관찰 문체" in part
+    assert "하향 시연에는 쓰지" not in part
+    assert "피평가자 관찰 문체" in appendix
+    # 하향 2차 시연 블록은 여전히 SHF-12이며 셀프 대화 예시를 쓰지 않는다.
     used = {
         line.strip()
         for lang, content in FENCE.findall(part)
         if lang == "text"
         for line in content.splitlines()
     }
-    assert not used & texts
+    assert not used & self_texts

@@ -2,6 +2,19 @@ import demoExamples from "../../data/demo_examples.json";
 
 export type EvidenceSource = "memo" | "answer";
 export type EvaluationStage = "셀프 평가" | "하향 1차" | "하향 2차";
+const SELF_STAGE: EvaluationStage = "셀프 평가";
+const downwardDemoExamples: Record<string, string[]> = Object.fromEntries(
+  Object.entries(demoExamples).map(([key, turns]) => [
+    key,
+    turns.map((turn) => turn.replace(/제가/g, "피평가자가")),
+  ]),
+);
+
+export function demoExamplesFor(
+  stage?: EvaluationStage,
+): Record<string, string[]> {
+  return stage && stage !== SELF_STAGE ? downwardDemoExamples : demoExamples;
+}
 export type AchievementRate = {
   goal: number;
   actual: number;
@@ -122,7 +135,11 @@ export async function request(method = "GET", body?: object): Promise<Data> {
     if (method === "POST")
       throw Error("미리보기에서는 AI 작성과 저장을 사용할 수 없습니다.");
     const { default: preview } = await import("./preview.json");
-    return { ...preview, examples: demoExamples } as unknown as Data;
+    const previewStage = preview.stage as EvaluationStage | undefined;
+    return {
+      ...preview,
+      examples: demoExamplesFor(previewStage),
+    } as unknown as Data;
   }
   const res = await fetch("/api/review", {
     method,
@@ -155,5 +172,7 @@ export async function request(method = "GET", body?: object): Promise<Data> {
         ? "리뷰를 불러오지 못했습니다. 잠시 후 새로고침하세요."
         : "서버 응답을 확인하지 못했습니다. 작성 내용을 복사하고 처리 여부를 확인한 뒤 다시 시도하세요.",
     );
-  return { ...data, examples: demoExamples };
+  const stage: EvaluationStage | undefined =
+    data.stage ?? data.review.user?.evaluation_type;
+  return { ...data, examples: demoExamplesFor(stage) };
 }
