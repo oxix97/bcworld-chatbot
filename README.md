@@ -23,6 +23,46 @@
 | 모델 연동 | 로컬 Mock, 테스트 전용 Gemini 어댑터 |
 | 테스트 | pytest, Ruff |
 
+## 동작 방식
+
+한 번의 작성은 성과 2건(`성과 1`, `성과 2`), 역량 2개(`문제해결능력`, `전문성`), `종합평가` 1건으로 구성됩니다.
+
+1. 입력에서 민감정보와 등급 요청·허위 작성 요청을 먼저 걸러냅니다.
+2. 발화에서 상황·과제·행동·결과를 추출해 업무 사례 하나로 병합합니다.
+3. 근거가 부족하면 한 번에 한 가지씩, 사례당 최대 세 번까지 질문합니다.
+4. 확인된 사실만으로 초안을 만들고 숫자·단위·기간을 입력 근거와 대조합니다.
+5. 사용자가 편집·정정·확정합니다. 근거가 바뀌면 연결된 문안과 종합평가는 재검토 상태로 돌아갑니다.
+
+### 웹 화면 흐름
+
+- 화면 위쪽에 `성과 작성 → 역량 작성 → 종합 작성 → 최종 검토` 네 단계가 표시됩니다. 단계를 누르면 그 단계에서 아직 확정하지 않은 항목으로 이동합니다.
+- 단계 아래 안내 문구는 지금 해야 할 일을 한 문장으로 알려 줍니다. 예를 들어 AI 질문에 답할 차례, 초안을 확정할 차례, 종합평가를 만들기 위해 먼저 확정해야 할 항목을 알려 줍니다.
+- 초안 카드 바로 아래에 주 버튼 하나(`문안 확정`, 일부 근거만 있으면 `현재 내용으로 완료`)가 있습니다. 복사, 직접 수정, AI 개선 요청, AI 피드백 받기는 `더보기` 안에 있습니다.
+- 문안을 확정하면 확정하지 않은 다음 항목으로 자동으로 이동합니다. 확정한 성과에서 추천된 역량이 있으면 그 자리에서 `이 경험으로 역량 코멘트도 작성할까요?`를 먼저 보여 줍니다.
+- 항목 상태는 `작성 전`, `작성 중`, `다시 확인`(근거가 바뀐 확정 문안), `완료`로 표시합니다. AI 질문에 답하기 어려우면 질문 아래 `이 질문 건너뛰기`를 누릅니다.
+
+## 프로젝트 구조
+
+```text
+.
+├── app.py                      # Streamlit 시연 화면 진입점
+├── src/review_chatbot/
+│   ├── api.py                  # FastAPI 앱 (/api/review, /health, web/dist 정적 제공)
+│   ├── services/review.py      # 작성 흐름을 조율하는 ReviewService
+│   ├── domain/                 # Pydantic 모델과 상태 코드
+│   ├── policies/               # 질문 선택, 민감정보·등급 요청 차단, 수치 근거 대조, 문체 정리
+│   ├── ai/                     # 모델 인터페이스, Mock, 테스트 전용 Gemini 어댑터, 프롬프트
+│   ├── storage/                # Streamlit 세션 저장소
+│   └── ui/                     # Streamlit 화면 구성 요소
+├── web/                        # React + Vite 프론트엔드 (빌드 결과는 web/dist)
+├── data/                       # 역량 기준, 등급 표기, 가상 사용자, 시연 예시
+├── evals/                      # 평가 실행기, 출처 기록, KPI 검증 도구
+├── tests/                      # pytest 단위·통합 테스트
+├── docs/                       # 테스트 전략, 평가 범위, KPI·기술 부채 점검, 외부 모델 경계, 인터뷰 질문지, 핵심 기능 명세
+├── Dockerfile                  # API 서버 이미지
+└── vercel.json                 # 정적 웹 배포와 /api/review 전달 설정
+```
+
 ## 실행 방법
 
 **필요 환경:** Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22
@@ -46,6 +86,41 @@ uv run uvicorn review_chatbot.api:app --host 127.0.0.1 --port 8520 --no-access-l
 npm --prefix web run dev
 ```
 
+### Streamlit 시연 화면
+
+```bash
+uv run streamlit run app.py
+```
+
+터미널에 출력되는 주소로 접속합니다. 웹과 같은 `ReviewService`를 사용하지만 세션은 서로 공유하지 않습니다.
+
+### 환경 변수
+
+[.env.example](.env.example)의 `AI_PROVIDER`, `GEMINI_*`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`는 설정 형식을 보여주는 값입니다. 앱은 이 값과 무관하게 Mock으로 동작하므로 `.env` 없이 실행할 수 있습니다.
+
+### Docker
+
+```bash
+docker build -t review-chatbot .
+docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
+```
+
+이미지에는 API 서버와 `data/`의 JSON 네 개만 들어갑니다. 웹 정적 파일은 포함하지 않으며 `http://127.0.0.1:8520/health`로 상태를 확인합니다.
+
+## API
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| `GET` | `/health` | 상태 확인 |
+| `GET` | `/api/review` | 현재 세션의 리뷰 조회. 세션이 없으면 새로 만듭니다. |
+| `POST` | `/api/review` | 작성 명령 실행. 본문은 `{"key", "op", "text", "source"}`입니다. |
+| `DELETE` | `/api/review` | 세션을 초기화하고 새 리뷰를 시작합니다. |
+
+- `key`는 작성 항목입니다: `성과 1`, `성과 2`, `문제해결능력`, `전문성`, `종합평가`.
+- `op`는 `chat`, `role`, `link`, `new`, `feedback`, `skip`, `edit`, `grade`, `confirm`, `accept`, `overall`, `apply`, `keep`, `revise` 중 하나입니다.
+- `text`는 최대 3,000자입니다. `source`는 역량에 기존 성과를 연결하는 `link`에서만 사용합니다.
+- 세션은 `bc_review` 쿠키로 구분하고 서버 메모리에 최대 100개까지 둡니다. 같은 세션의 요청이 처리 중이면 `409`를 반환합니다.
+
 ## Vercel 배포
 
 Git 연동 프로젝트의 루트는 저장소 최상위로 설정합니다. 웹에서 공용 파일 `data/grades.json`을 참조하므로 `web`만 배포 입력으로 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)에 따라 `web`에서 의존성을 설치하고 빌드한 뒤 `web/dist`만 제공합니다.
@@ -63,7 +138,30 @@ uv run pytest -v
 uv run ruff check .
 ```
 
+특정 파일이나 테스트만 실행할 수도 있습니다.
+
+```bash
+uv run pytest tests/unit/test_service.py -q
+uv run pytest -k "role" -q
+```
+
+테스트는 외부 모델에 연결하지 않습니다. 새로 작성한 합성 사례로 응답 시간·완료율·적절성을 측정하는 KPI 검증은 [KPI 검증 설계](docs/kpi-validation.md)를 따릅니다.
+
+```bash
+uv run --offline --locked --no-sync python -m evals.kpi_eval --output /tmp/bcworld-kpi-v1
+```
+
 시연은 새로 작성한 [합성 예시](data/demo_examples.json)만 표시합니다. 기존 평가 세트는 [출처 기록](evals/provenance.json)에 검증 대기로 표시되어 있으며, 출처가 확인될 때까지 Mock과 외부 모델 평가 모두 실행하지 않습니다. 시연 예시와 평가 세트를 구분하는 기준은 [평가 범위](docs/evaluation.md)를 참고하세요.
+
+## 문서
+
+- [테스트 전략](docs/testing-strategy.md): 계층별 테스트 현황과 커버리지 점검 기준
+- [평가 범위](docs/evaluation.md): 시연 화면 등급 표기, 역할별 작성 경로, 시연·평가 검증 경계
+- [KPI 검증 설계](docs/kpi-validation.md): 합성 평가 세트, 판정 기준, 블라인드 검토 절차
+- [Gemini 연결과 검증](docs/gemini.md): 외부 모델 전송 차단 경계와 검증 방법
+- [기술 부채 점검](docs/tech-debt.md): 개발 속도·위험 기준 기술 부채 점검 결과
+- [현업 실무자 인터뷰 질문지](docs/interview-questionnaire.md): 성과리뷰 작성 흐름 개선을 위한 실무자 사전 인터뷰 질문지
+- [핵심 기능 F1~F3 정의와 기능 명세 15개 대조표](docs/core-features-spec.md): 핵심 기능 3개 정의와 기능 명세 15개 대조표
 
 ## 현재 한계
 

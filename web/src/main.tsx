@@ -15,6 +15,7 @@ import {
   Lightbulb,
   Copy,
   Menu,
+  Check,
 } from "lucide-react";
 import { request, SessionExpired, type Data, type Entry } from "./api";
 import grades from "../../data/grades.json";
@@ -26,12 +27,12 @@ const hasWork = (data: Data) =>
   Object.keys(data.review.experiences).length > 0;
 const status = (e: Entry) =>
   e.status === "CONFIRMED"
-    ? "작성 완료"
+    ? "완료"
     : e.status === "NEEDS_REVIEW"
-      ? "재검토"
+      ? "다시 확인"
       : e.body || e.turns.length
         ? "작성 중"
-        : "미작성";
+        : "작성 전";
 function ReviewText({ item }: { item: Entry }) {
   return (
     <div className="reviewText">
@@ -124,6 +125,22 @@ function App() {
   const complete = keys.every(
     (k) => entries[k].status === "CONFIRMED" && !entries[k].proposal,
   );
+  const settled = (k: string) =>
+    entries[k].status === "CONFIRMED" && !entries[k].proposal;
+  const stages = [
+    { label: "성과 작성", list: performances },
+    { label: "역량 작성", list: active },
+    { label: "종합 작성", list: [overall] },
+    { label: "최종 검토", list: [] as string[] },
+  ];
+  const stage = final ? 3 : stages.findIndex(({ list }) => list.includes(key));
+  // 확정한 성과에서 추천된 역량 중 아직 사례가 연결되지 않은 것
+  const suggested = (recommendations[key] || []).filter(
+    (s) => !entries[s].source,
+  );
+  const canSummarize =
+    performances.some((k) => entries[k].status === "CONFIRMED") &&
+    active.some((k) => entries[k].status === "CONFIRMED");
   function go(k: string, m = "chat") {
     choose(k);
     modeTo(m);
@@ -155,7 +172,23 @@ function App() {
       } else if (op === "revise") {
         go(k, "edit");
       } else if (["apply", "edit", "keep"].includes(op)) go(k);
-      else if (home || (op === "link" && k !== key)) go(k);
+      else if (op === "confirm" || op === "accept") {
+        const after = d.review.entries;
+        const order = Object.keys(after);
+        const at = order.indexOf(k);
+        const following = [...order.slice(at + 1), ...order.slice(0, at)].find(
+          (n) => after[n].status !== "CONFIRMED" || after[n].proposal,
+        );
+        // 이 경험으로 쓸 수 있는 역량이 남아 있으면 제안을 보여 주려고 머무릅니다.
+        const offer = (d.recommendations[k] || []).some(
+          (s) => !after[s].source,
+        );
+        if (!offer) {
+          if (following) go(following);
+          else go(k, "final");
+        }
+        msg(k + " 확정을 완료했습니다.");
+      } else if (home || (op === "link" && k !== key)) go(k);
     } catch (err) {
       if (err instanceof SessionExpired) setExpired(true);
       msg((err as Error).message);
@@ -178,6 +211,42 @@ function App() {
     (k) => entries[k].status !== "CONFIRMED" || entries[k].proposal,
   );
   const ready = e.status === "CONFIRMED" && !e.proposal;
+  const asking = e.turns[e.turns.length - 1]?.action === "ASK";
+  const hint = final
+    ? complete
+      ? "모든 항목을 확정했습니다. 문안을 복사해 사용하세요."
+      : "확정하지 않은 항목이 있습니다. 해당 항목의 '대화로 돌아가기'에서 마무리하세요."
+    : editing
+      ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
+      : ready
+        ? suggested.length
+          ? "이 경험을 역량 코멘트에도 쓸 수 있습니다. 문안 아래에서 선택하세요."
+          : next
+            ? `확정한 문안입니다. 다음은 ${next} 차례입니다.`
+            : "모든 항목을 확정했습니다. 최종 검토로 이동하세요."
+        : e.proposal
+          ? "AI 수정 제안이 있습니다. 문안 아래 '수정 제안 검토'에서 적용 여부를 정하세요."
+          : asking
+            ? "AI 질문에 답해 주세요. 답하기 어려우면 '이 질문 건너뛰기'를 누르세요."
+            : e.status === "NEEDS_REVIEW" && e.body
+              ? key === overall
+                ? "근거가 바뀌었습니다. '종합 생성'을 다시 눌러 주세요."
+                : "근거가 바뀌었습니다. 문안을 다시 확인하고 확정하세요."
+              : e.body
+                ? key === overall
+                  ? e.quality === "PARTIAL"
+                    ? "확정한 항목 범위로 만든 임시 요약입니다. 항목을 더 확정한 뒤 다시 생성하거나 '현재 내용으로 완료'를 누르세요."
+                    : "종합 코멘트를 확인하고 '문안 확정'을 누르세요. 고칠 점은 '더보기'의 '직접 수정'을 쓰세요."
+                  : e.quality === "PARTIAL"
+                    ? "일부 근거로 만든 초안입니다. 아래 입력창에 내용을 보완하거나 '현재 내용으로 완료'를 누르세요."
+                    : "초안을 확인하고 '문안 확정'을 누르세요. 고칠 점은 아래 입력창에 적으면 됩니다."
+                : key === overall
+                  ? canSummarize
+                    ? "'종합 생성'을 누르면 확정한 성과와 역량으로 종합 코멘트를 만듭니다."
+                    : "종합평가는 성과와 역량을 하나 이상씩 확정한 뒤 만들 수 있습니다."
+                  : skill && !e.source
+                    ? "확정한 성과 경험을 골라 이 역량의 근거로 쓰거나, 새 사례를 입력하세요."
+                    : "업무 경험을 자유롭게 입력하세요. 부족한 내용은 AI가 질문합니다.";
   return (
     <div
       className={layout + (closed ? " closed" : "")}
@@ -250,21 +319,21 @@ function App() {
                 value={total}
                 aria-label="전체 작성 현황"
               />
-              <small>문안을 확정하면 반영됩니다.</small>
+              <small>문안을 확정하면 완료로 바뀝니다.</small>
             </div>
             {[
               { label: "성과평가", list: performances },
-              { label: "역량별 진행률", list: active },
+              { label: "역량평가", list: active },
               { label: "종합평가", list: [overall] },
             ].map(({ label, list }) => (
               <div key={label} className="group">
                 <h5>
                   {label}
                   <span className="right">
-                    {label === "역량별 진행률"
-                      ? count
-                      : list.filter((k) => entries[k].status === "CONFIRMED")
-                          .length}
+                    {
+                      list.filter((k) => entries[k].status === "CONFIRMED")
+                        .length
+                    }
                     /{list.length}
                   </span>
                 </h5>
@@ -293,15 +362,6 @@ function App() {
                     </button>
                   );
                 })}
-                {label === "역량별 진행률" && (
-                  <details className="inactive">
-                    <summary>
-                      전체 역량 {count}/{skills.length} · 시연 제외{" "}
-                      {criteria.inactive.length}개
-                    </summary>
-                    <small>{criteria.inactive.join(" · ")}</small>
-                  </details>
-                )}
               </div>
             ))}
             <button
@@ -335,16 +395,6 @@ function App() {
           >
             <Menu />
           </button>
-          <em>
-            STEP{" "}
-            {home
-              ? "02-A · 셀프 평가 전용"
-              : editing
-                ? "06 · AI 코멘트 피드백"
-                : final
-                  ? "07 · 최종 검토"
-                  : "04-A · 셀프 평가"}
-          </em>
           <strong>
             {home
               ? "역량리뷰 작성 시작"
@@ -352,7 +402,7 @@ function App() {
                 ? key + " 코멘트 개선"
                 : final
                   ? "전체 코멘트 검토"
-                  : key + (ready ? " · 작성 완료" : " 작성 대화")}
+                  : key + (ready ? " · 완료" : " 작성")}
           </strong>
           {final ? (
             <button disabled={!complete} onClick={() => finish(true)}>
@@ -368,6 +418,37 @@ function App() {
             </small>
           )}
         </header>
+        {!home && (
+          <div className="guide">
+            <ol className="steps" aria-label="작성 단계">
+              {stages.map(({ label, list }, i) => {
+                const finished = i === 3 ? done : list.every((k) => settled(k));
+                const target = list.find((k) => !settled(k)) ?? list[0];
+                return (
+                  <li
+                    key={label}
+                    className={
+                      (i === stage ? "current " : "") +
+                      (finished ? "finished" : "")
+                    }
+                    aria-current={i === stage ? "step" : undefined}
+                  >
+                    <button
+                      disabled={busy}
+                      onClick={() => (i === 3 ? go(key, "final") : go(target))}
+                    >
+                      <b>{finished ? <Check /> : i + 1}</b>
+                      {label}
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+            <p className="hint" aria-live="polite">
+              <Info /> {hint}
+            </p>
+          </div>
+        )}
         {import.meta.env.MODE === "preview" && (
           <div className="provider">
             화면 미리보기 · 가상 데이터만 사용하세요. AI 대화와 저장은 지원하지
@@ -625,7 +706,7 @@ function App() {
               <div className="actions">
                 {Object.entries(recommendations).map(([p, list]) => (
                   <button key={p} onClick={() => act("link", "", p)}>
-                    {p} 활용 {list.includes(key) ? "· 추천" : ""}
+                    {p} 경험으로 작성 {list.includes(key) ? "· 추천" : ""}
                     {data.reasons?.[p]?.[key] && (
                       <small>{data.reasons[p][key]}</small>
                     )}
@@ -645,8 +726,12 @@ function App() {
               </div>
             )}
             {key === overall && (
-              <button className="primary" onClick={() => act("overall")}>
-                종합 생성
+              <button
+                className="primary"
+                disabled={!canSummarize}
+                onClick={() => act("overall")}
+              >
+                {e.body ? "종합 다시 생성" : "종합 생성"}
               </button>
             )}
             {e.turns.map((t, i) => (
@@ -659,6 +744,16 @@ function App() {
                   <div>
                     <h5>역량리뷰 AI · 작성 지원</h5>
                     {t.reply}
+                    {asking && x && i === e.turns.length - 1 && (
+                      <div className="actions">
+                        <button
+                          disabled={writingPaused}
+                          onClick={() => act("skip")}
+                        >
+                          이 질문 건너뛰기
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </Fragment>
@@ -679,23 +774,96 @@ function App() {
                         : "작성 중인 문안"}
                   </h5>
                   <ReviewText item={e} />
-                  {e.achievement && (
-                    <button
-                      className="copyAll"
-                      onClick={() => copy(formatted(e))}
-                    >
-                      성과 전체 복사
-                    </button>
-                  )}
-                  <div className="actions">
-                    <button onClick={() => copy(e.body)}>
-                      <Copy /> 복사
-                    </button>
-                    <button onClick={() => go(key, "edit")}>직접 수정</button>
-                    <button onClick={() => act("revise")}>AI 개선 요청</button>
+                  <div className="cardActions">
+                    {e.proposal ? (
+                      <button
+                        className="primary"
+                        onClick={() => go(key, "edit")}
+                      >
+                        수정 제안 검토
+                      </button>
+                    ) : ready ? (
+                      !suggested.length && (
+                        <button
+                          className="primary"
+                          onClick={() => (next ? go(next) : go(key, "final"))}
+                        >
+                          {next ? next + " 작성하기" : "최종 검토로 이동"}{" "}
+                          <ArrowRight />
+                        </button>
+                      )
+                    ) : (
+                      <button
+                        disabled={
+                          x?.conflict ||
+                          (key === overall && e.status === "NEEDS_REVIEW")
+                        }
+                        className="primary"
+                        onClick={() =>
+                          act(e.quality === "PARTIAL" ? "accept" : "confirm")
+                        }
+                      >
+                        {e.quality === "PARTIAL"
+                          ? "현재 내용으로 완료"
+                          : "문안 확정"}
+                      </button>
+                    )}
+                    <details className="more">
+                      <summary>더보기</summary>
+                      <div className="actions">
+                        <button onClick={() => copy(e.body)}>
+                          <Copy /> 코멘트 복사
+                        </button>
+                        {e.achievement && (
+                          <button onClick={() => copy(formatted(e))}>
+                            성과 전체 복사
+                          </button>
+                        )}
+                        <button onClick={() => go(key, "edit")}>
+                          직접 수정
+                        </button>
+                        <button onClick={() => act("revise")}>
+                          AI 개선 요청
+                        </button>
+                        {x && (
+                          <button onClick={() => act("feedback")}>
+                            AI 피드백 받기
+                          </button>
+                        )}
+                      </div>
+                    </details>
                   </div>
                 </article>
               </div>
+            )}
+            {ready && suggested.length > 0 && (
+              <article className="links">
+                <b>이 경험으로 역량 코멘트도 작성할까요?</b>
+                <p>
+                  {key}에서 아래 역량을 보여 준 행동이 확인됩니다. 선택하면 같은
+                  경험을 근거로 초안을 만듭니다.
+                </p>
+                {suggested.map((s) => (
+                  <button
+                    key={s}
+                    className="row"
+                    disabled={busy}
+                    onClick={() => act("link", "", key, s)}
+                  >
+                    {s}
+                    <small>
+                      {data.reasons?.[key]?.[s] || "이 경험으로 작성"}
+                    </small>
+                  </button>
+                ))}
+                <button
+                  className="row"
+                  onClick={() => (next ? go(next) : go(key, "final"))}
+                >
+                  {next ? "건너뛰고 " + next + " 작성" : "건너뛰고 최종 검토"}{" "}
+                  <ArrowRight />
+                </button>
+              </article>
             )}
             <div ref={end} />
           </section>
@@ -869,92 +1037,30 @@ function App() {
               </select>
               　본인 선택
             </article>
-            {ready && performances.includes(key) && (
-              <article className="links">
-                <b>이 성과와 연결된 역량</b>
-                <p>
-                  성과를 확정했습니다. 역량은 문안을 별도로 확정해야 진행률에
-                  반영됩니다.
-                </p>
-                {Array.from(
-                  new Set([...linked(key), ...(recommendations[key] || [])]),
-                ).map((s) => {
-                  const src = sourceOf(s);
-                  return (
-                    <button
-                      key={s}
-                      className="row"
-                      onClick={() =>
-                        src === key || entries[s].source
-                          ? go(s)
-                          : act("link", "", key, s)
-                      }
-                    >
-                      {s}
-                      <small>
-                        {src === key
-                          ? status(entries[s])
-                          : entries[s].source
-                            ? "기존 사례 보기"
-                            : "이 성과로 작성"}
-                      </small>
-                    </button>
-                  );
-                })}
-                <button className="row" onClick={() => go(key, "final")}>
-                  작성 문안 모아보기 <ArrowRight />
-                </button>
+            {performances.includes(key) && linked(key).length > 0 && (
+              <article>
+                <h5>이 경험으로 작성한 역량</h5>
+                {linked(key).map((s) => (
+                  <button key={s} className="row" onClick={() => go(s)}>
+                    {s}
+                    <small className="right">{status(entries[s])}</small>
+                  </button>
+                ))}
               </article>
-            )}
-            {x && (
-              <div className="actions">
-                추가 질문 {x.asked.length}/3
-                <button onClick={() => act("skip")}>건너뛰기</button>
-                <button onClick={() => act("feedback")}>피드백 요청</button>
-              </div>
             )}
             {e.quality === "PARTIAL" && (
               <p className="amber">
                 {key === overall
-                  ? "입력한 사례 범위의 임시 요약"
-                  : "부분 초안 · 미확인 정보 제외"}
+                  ? "입력한 사례 범위의 임시 요약입니다."
+                  : "일부 근거로 만든 초안입니다. 확인되지 않은 내용은 넣지 않았습니다."}
               </p>
             )}
-            {e.feedback.suggestion && <p>{e.feedback.suggestion}</p>}
-            {e.status === "NEEDS_REVIEW" && (
-              <p className="amber">
-                근거가 변경되었습니다.{" "}
-                {key === overall
-                  ? "종합을 다시 생성하세요."
-                  : "문안을 다시 검토하세요."}
-              </p>
+            {e.feedback.suggestion && (
+              <article>
+                <h5>AI 의견</h5>
+                {e.feedback.suggestion}
+              </article>
             )}
-            {e.proposal && (
-              <button onClick={() => go(key, "edit")}>수정 제안 검토</button>
-            )}
-            {e.body &&
-              (ready ? (
-                <button
-                  className="primary"
-                  onClick={() => (next ? go(next) : go(key, "final"))}
-                >
-                  {next || "최종 검토"}로 이동 →
-                </button>
-              ) : (
-                <button
-                  disabled={
-                    !!e.proposal ||
-                    x?.conflict ||
-                    (key === overall && e.status === "NEEDS_REVIEW")
-                  }
-                  className="primary"
-                  onClick={() =>
-                    act(e.quality === "PARTIAL" ? "accept" : "confirm")
-                  }
-                >
-                  {e.quality === "PARTIAL" ? "현재 내용으로 완료" : "문안 확정"}
-                </button>
-              ))}
           </>
         )}
         <article className="bottom">
