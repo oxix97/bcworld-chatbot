@@ -2,8 +2,8 @@
   "demo_examples": {
     "path": "data/demo_examples.json",
     "status": "authored_synthetic",
-    "provenance": "새로 창작한 가상 사례 (이슈 #11)",
-    "sha256": "cf4e57e78b15a80b3681b5c1f89147815c858d83c263fba9f0b443349b53df7c"
+    "provenance": "새로 창작한 가상 사례 (이슈 #11, #34 정합성 보완)",
+    "sha256": "9f072ce72bbdac9924ebe7a1ff3952aa9c16c3a65d8d4d9b3611cb7f470061e5"
   },
   "eval_splits": {
     "development": {
