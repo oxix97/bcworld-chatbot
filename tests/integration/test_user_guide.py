@@ -1,0 +1,250 @@
+"""#60 중간발표 사용 가이드와 시연 화면 문구 대조 검증.
+
+웹에는 별도 테스트 러너가 없어 가이드의 화면 문구를 web/src/main.tsx 소스 문자열과,
+가이드의 시연 수치·순서를 실제 API 응답과 대조한다.
+"""
+
+import json
+import re
+from pathlib import Path
+from runpy import run_path
+
+from fastapi.testclient import TestClient
+
+from review_chatbot.api import app
+
+URL = "/api/review"
+ROOT = Path(__file__).resolve().parents[2]
+GUIDE_PATH = ROOT / "docs" / "user-guide.md"
+GUIDE = GUIDE_PATH.read_text(encoding="utf-8")
+MAIN_TSX = (ROOT / "web" / "src" / "main.tsx").read_text(encoding="utf-8")
+GRADE_NOTE = "등급은 본인이 선택합니다. AI는 추천하지 않습니다."
+TABLE_HEADING = "## 화면 문구 대조표"
+FLOW_HEADINGS = (
+    "## 1. 작성 방식 선택",
+    "## 2. 실적 붙여넣기",
+    "## 3. 업무별 분류 확인",
+    "## 4. 부족한 내용 답하기",
+    "## 5. 목표 미달성 가이드",
+    "## 6. 초안 확정",
+    "## 7. 종합평가",
+    "## 8. 최종 검토",
+)
+STEPS = {str(n) for n in range(1, 9)} | {"부록"}
+TOP_LEVEL = re.compile(r"^(?:export )?(?:async )?(?:function|const|type) ", re.MULTILINE)
+LOCATION = re.compile(r"`(\w+)` L(\d+) · `(.+)`")
+PLACEHOLDER = re.compile(r"\$?\{[^}]*\}")
+FENCE = re.compile(r"^\s*```(\w*)\n(.*?)^\s*```", re.MULTILINE | re.DOTALL)
+# 시연 범위를 밝히는 부정문 안의 '제출'만 허용한다.
+ALLOWED_SUBMIT = (
+    "실제 평가 제출이 아닙니다",
+    "실제 평가 제출을 지원하지 않습니다",
+)
+FORBIDDEN = ("저장", "가입", "로그인", "제출")
+
+
+def source_block(identifier: str) -> str:
+    """main.tsx 최상위 function/const/type 선언 하나의 소스 구간을 반환한다."""
+    head = re.search(
+        rf"^(?:export )?(?:async )?(?:function|const|type) {re.escape(identifier)}\b",
+        MAIN_TSX,
+        re.MULTILINE,
+    )
+    assert head is not None, f"main.tsx에 {identifier} 선언이 없습니다."
+    tail = TOP_LEVEL.search(MAIN_TSX, head.end())
+    return MAIN_TSX[head.start() : tail.start() if tail else len(MAIN_TSX)]
+
+
+def flatten(text: str) -> str:
+    """JSX 줄바꿈과 {" "} 공백을 한 칸으로 합친다."""
+    return re.sub(r"\s+", " ", text.replace('{" "}', " "))
+
+
+def snippet_pattern(snippet: str) -> re.Pattern:
+    """원문 조각의 {expr}/${expr} 자리를 임의 문자열로 바꾼 정규식."""
+    parts = PLACEHOLDER.split(snippet)
+    return re.compile(".+?".join(re.escape(part) for part in parts))
+
+
+def table_rows() -> list[tuple[str, str, str, str, str]]:
+    """대조표 행을 (단계, 가이드 표현, 식별자, 원문 조각, 일치 여부)로 반환한다."""
+    table = GUIDE[GUIDE.index(TABLE_HEADING) :]
+    rows = []
+    for line in table.splitlines():
+        if not line.startswith("| ") or line.startswith("| 단계 ") or "---" in line:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        assert len(cells) == 4, line
+        step, guide, location, verdict = cells
+        assert guide.startswith("`") and guide.endswith("`"), line
+        found = LOCATION.fullmatch(location)
+        assert found is not None, line
+        rows.append((step, guide[1:-1], found.group(1), found.group(3), verdict))
+    return rows
+
+
+def guide_body() -> str:
+    """대조표 앞의 본문에서 코드 블록을 뺀 텍스트."""
+    body = GUIDE[: GUIDE.index(TABLE_HEADING)]
+    return FENCE.sub("", body)
+
+
+def example_lines() -> list[str]:
+    lines = []
+    for lang, content in FENCE.findall(GUIDE):
+        if lang == "text":
+            lines += [line.strip() for line in content.splitlines() if line.strip()]
+    return lines
+
+
+def paste_demo_lines() -> list[str]:
+    found = re.search(
+        r"export const PASTE_DEMO_EXAMPLE = \[(.*?)\]\.join", MAIN_TSX, re.DOTALL
+    )
+    assert found is not None
+    return re.findall(r'"([^"]*)"', found.group(1))
+
+
+def send(client, key, op, text="", source=""):
+    res = client.post(
+        URL, json={"key": key, "op": op, "text": text, "source": source}
+    )
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_gitignore_and_readme_track_user_guide():
+    ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "!/docs/user-guide.md" in ignore
+    assert "(docs/user-guide.md)" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_user_guide_follows_demo_flow_order():
+    positions = [GUIDE.index(heading) for heading in FLOW_HEADINGS]
+    assert positions == sorted(positions)
+    assert positions[-1] < GUIDE.index("## 부록. 대화형으로 시작할 때")
+    assert GUIDE.index("## 부록. 대화형으로 시작할 때") < GUIDE.index(TABLE_HEADING)
+
+
+def test_user_guide_table_matches_main_tsx():
+    rows = table_rows()
+    assert len(rows) >= 100
+    for step, guide, identifier, snippet, verdict in rows:
+        assert step in STEPS, (step, guide)
+        assert verdict == "일치", (guide, verdict)
+        assert snippet in flatten(source_block(identifier)), (guide, identifier, snippet)
+        assert snippet_pattern(snippet).fullmatch(guide), (guide, snippet)
+
+
+def test_user_guide_quotes_only_compared_screen_strings():
+    compared = {guide for _, guide, *_ in table_rows()}
+    quoted = set(re.findall(r"`([^`\n]+)`", guide_body()))
+    assert quoted, "가이드 본문에 화면 문구가 없습니다."
+    assert quoted - compared == set()
+    assert compared - quoted == set()
+
+
+def test_user_guide_examples_are_virtual_cases():
+    demo = json.loads((ROOT / "data" / "demo_examples.json").read_text(encoding="utf-8"))
+    # tests/integration에서는 evals 패키지 경로가 잡히지 않아 파일을 직접 실행해 읽는다.
+    corpus_v2 = run_path(str(ROOT / "evals" / "kpi_cases.py"))["corpus_v2"]
+    shortfall_turns = {
+        turn
+        for case in corpus_v2()
+        if case["case_type"] == "shortfall"
+        for turn in case["turns"]
+    }
+    allowed = set(paste_demo_lines()) | shortfall_turns
+    allowed |= {text for texts in demo.values() for text in texts}
+    lines = example_lines()
+    assert set(paste_demo_lines()) <= set(lines)
+    assert lines and set(lines) <= allowed
+
+
+def test_user_guide_states_scope_and_grade_principle():
+    for phrase in (
+        GRADE_NOTE,
+        "실제 평가 제출이 아닙니다",
+        "Mock",
+        "가상 사례",
+        "외부 모델로 전송하지 않습니다",
+        "임시 보관",
+    ):
+        assert phrase in GUIDE, phrase
+    assert GRADE_NOTE in source_block("GRADE_NOTE")
+    rest = GUIDE
+    for phrase in ALLOWED_SUBMIT:
+        rest = rest.replace(phrase, "")
+    for word in FORBIDDEN:
+        assert word not in rest, word
+
+
+def test_user_guide_demo_numbers_match_api():
+    client = TestClient(app)
+    client.get(URL)
+    data = send(client, "성과 1", "import", "\n".join(paste_demo_lines()))
+    imports = data["imports"]
+    slots = {item["slot"]: item for item in imports}
+    assigned = [slots[slot] for slot in ("성과 1", "성과 2")]
+    remaining = sum(item["expected_questions"] for item in assigned)
+    rate = data["achievement_rates"]["성과 2"]
+
+    assert f"`AI가 메모를 업무 {len(imports)}건으로 나눴습니다`" in GUIDE
+    assert f"`부족한 내용만 답하기 · {remaining}개`" in GUIDE
+    assert f"`남은 질문 1/{remaining}`" in GUIDE
+    for item in imports:
+        assert f"| {item['title']} | {item['slot']} |" in GUIDE, item["title"]
+    assert slots["성과 2"]["is_shortfall"] is True
+    assert rate == {
+        "goal": 40.0,
+        "actual": 28.0,
+        "unit": "명",
+        "rate": 70.0,
+        "shortfall": True,
+    }
+    assert "`목표 40명 · 실적 28명`" in GUIDE
+    assert "`달성률` 70%" in GUIDE
+
+
+def test_user_guide_demo_script_reaches_final_review():
+    """가이드 5~7단계의 클릭 순서를 API로 재현하면 다섯 항목이 모두 확정된다."""
+    chip = {
+        label: text
+        for label, text in re.findall(
+            r'label: "([^"]+)",\s*text: "([^"]+)"', source_block("answerChips")
+        )
+    }
+    client = TestClient(app)
+    client.get(URL)
+    send(client, "성과 1", "import", "\n".join(paste_demo_lines()))
+    for label in ("사전 안내 지연", "개별 안내 재발송", "사전 안내 앞당기기"):
+        assert f"`{label}`" in GUIDE
+        send(client, "성과 2", "chat", chip[label])
+    draft = send(client, "성과 2", "grade", "B")
+    assert [s["label"] for s in draft["draft_segments"]["성과 2"]] == [
+        "목표·실적",
+        "원인",
+        "대응",
+        "계획",
+    ]
+    body = draft["review"]["entries"]["성과 2"]["body"]
+    assert f"> {body}" in GUIDE
+    send(client, "성과 2", "confirm")
+    send(client, "성과 1", "confirm")
+    send(client, "문제해결능력", "link", "", "성과 1")
+    send(client, "문제해결능력", "chat", chip["반복 원인 분석"])
+    send(client, "문제해결능력", "confirm")
+    send(client, "전문성", "link", "", "성과 2")
+    send(client, "전문성", "chat", chip["업무 기준 대조"])
+    state = send(client, "전문성", "confirm")
+    entries = state["review"]["entries"]
+    # 역량 답변으로 근거가 바뀐 성과는 '다시 확인'으로 돌아간다(가이드 6단계 6번).
+    assert entries["성과 1"]["status"] == "NEEDS_REVIEW"
+    assert entries["성과 2"]["status"] == "NEEDS_REVIEW"
+    send(client, "성과 1", "confirm")
+    send(client, "성과 2", "confirm")
+    send(client, "종합평가", "overall")
+    final = send(client, "종합평가", "confirm")
+    entries = final["review"]["entries"]
+    assert all(e["status"] == "CONFIRMED" and not e["proposal"] for e in entries.values())
+    assert entries["성과 2"]["grade"] == "B"

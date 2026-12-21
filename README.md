@@ -65,7 +65,7 @@
 ├── data/                       # 역량 기준, 등급 표기, 가상 사용자, 시연 예시
 ├── evals/                      # 평가 실행기, 출처 기록, KPI 검증 도구
 ├── tests/                      # pytest 단위·통합 테스트
-├── docs/                       # 테스트 전략, 평가 범위, KPI·기술 부채 점검, 외부 모델 경계, 인터뷰 질문지, 핵심 기능 명세
+├── docs/                       # 테스트 전략, 평가 범위, KPI·기술 부채 점검, 외부 모델 경계, 인터뷰 질문지, 핵심 기능 명세, 사용 가이드
 ├── Dockerfile                  # API 서버 이미지
 └── vercel.json                 # 정적 웹 배포와 /api/review 전달 설정
 ```
@@ -182,6 +182,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test --
 - [기술 부채 점검](docs/tech-debt.md): 개발 속도·위험 기준 기술 부채 점검 결과
 - [현업 실무자 인터뷰 질문지](docs/interview-questionnaire.md): 성과리뷰 작성 흐름 개선을 위한 실무자 사전 인터뷰 질문지
 - [핵심 기능 F1~F3 정의와 기능 명세 15개 대조표](docs/core-features-spec.md): 핵심 기능 3개 정의와 기능 명세 15개 대조표
+- [중간발표 사용 가이드](docs/user-guide.md): 중간발표 시연 순서(작성 방식 선택 → 최종 검토)별 화면 사용법과 화면 문구 대조표
 
 ## 현재 한계
 
