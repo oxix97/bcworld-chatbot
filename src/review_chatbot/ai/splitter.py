@@ -1,6 +1,7 @@
 import re
 
-from ..policies.grounding import bindings, normalized
+from ..policies.grounding import bindings, normalized, token
+from ..policies.grounding import unit as grounding_unit
 from ..policies.safety import guard
 from .schemas import SplitCase, SplitResult
 
@@ -27,7 +28,8 @@ _ACTOR_SPLIT_RE = re.compile(
     r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
 )
 _UNIT = r"(?:명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억원|원)"
-_QTY = rf"(\d+(?:,\d+)*(?:\.\d+)?\s*{_UNIT})"
+_NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
+_QTY = rf"{_NUM}\s*({_UNIT})?"
 _GOAL_ACTUAL_PATTERNS = (
     re.compile(rf"목표\s*{_QTY}\s*(?:중|대비|→|->|~|에서)\s*(?:실제\s*)?{_QTY}"),
     re.compile(
@@ -72,15 +74,18 @@ def _collapse_ws(text: str) -> str:
     return re.sub(r"\s+", " ", normalized(text)).strip()
 
 
-def extract_goal_actual(text: str) -> tuple[str, str]:
-    """원문 텍스트에서 명시된 목표·실적 수치와 단위를 추출합니다."""
+def extract_goal_actual(text: str) -> tuple[str, str, str]:
+    """원문 텍스트에서 명시된 목표·실적 숫자와 공통 단위를 추출합니다."""
     for pattern in _GOAL_ACTUAL_PATTERNS:
         match = pattern.search(text)
         if match:
-            goal = re.sub(r"\s+", " ", match.group(1).strip())
-            actual = re.sub(r"\s+", " ", match.group(2).strip())
-            return goal, actual
-    return "", ""
+            goal = match.group(1).strip()
+            goal_unit = (match.group(2) or "").strip()
+            actual = match.group(3).strip()
+            actual_unit = (match.group(4) or "").strip()
+            unit = goal_unit if goal_unit and goal_unit == actual_unit else ""
+            return goal, actual, unit
+    return "", "", ""
 
 
 def split_actor_clauses(text: str) -> list[str]:
@@ -228,7 +233,7 @@ def _parse_case(raw_block: str) -> SplitCase:
         content = body
         situation = ""
 
-    goal, actual = extract_goal_actual(content)
+    goal, actual, unit = extract_goal_actual(content)
     task_parts: list[str] = []
     team_parts: list[str] = []
     action_parts: list[str] = []
@@ -249,7 +254,7 @@ def _parse_case(raw_block: str) -> SplitCase:
         if (
             _TASK_ROLE_RE.search(clause)
             and "담당자" not in clause
-            and extract_goal_actual(clause) == ("", "")
+            and extract_goal_actual(clause) == ("", "", "")
             and not _CONCRETE_VERB_RE.search(clause.replace("담당", ""))
         ):
             task_parts.append(clause)
@@ -261,7 +266,7 @@ def _parse_case(raw_block: str) -> SplitCase:
             prefix = shortfall_match.group(1).strip()
             rest = shortfall_match.group(2).strip()
             prefix_has_shortfall = (
-                extract_goal_actual(prefix) != ("", "") or "미달" in prefix
+                extract_goal_actual(prefix) != ("", "", "") or "미달" in prefix
             )
             if prefix_has_shortfall and (
                 _CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
@@ -295,6 +300,7 @@ def _parse_case(raw_block: str) -> SplitCase:
         result=" ".join(result_parts),
         goal=goal,
         actual=actual,
+        unit=unit,
         source_quote=source_quote,
     )
 
@@ -318,21 +324,44 @@ def _quote_in_source(quote: str, source_text: str) -> bool:
     return bool(lines) and all(line in norm_source for line in lines)
 
 
-def _check_scalar_grounding(
-    value: str,
+def _numeric_part(value: str) -> str:
+    return value[: len(value) - len(grounding_unit(value))] if grounding_unit(value) else value
+
+
+def _check_quantity_grounding(
+    goal: str,
+    actual: str,
+    unit_val: str,
     source_quote: str,
     allowed_numbers: set[str],
     allowed_periods: set[str],
 ) -> None:
-    if not value.strip():
-        return
-    vals, periods = bindings(value)
-    if periods - allowed_periods:
-        raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
-    if any(num not in allowed_numbers for num, _, _ in vals):
-        raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
-    if _collapse_ws(value) not in _collapse_ws(source_quote):
-        raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+    norm_quote = _collapse_ws(source_quote)
+    unit_tok = token(unit_val) if unit_val.strip() else ""
+    if unit_tok:
+        if _collapse_ws(unit_val) not in norm_quote:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+        if not any(grounding_unit(a_num) == unit_tok for a_num in allowed_numbers):
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+
+    for value in (goal, actual):
+        if not value.strip():
+            continue
+        vals, periods = bindings(value)
+        if periods - allowed_periods or not vals:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+        if _collapse_ws(value) not in norm_quote:
+            raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
+        for num, _, _ in vals:
+            val_unit = grounding_unit(num)
+            if unit_tok and not val_unit:
+                matched = f"{num}{unit_tok}" in allowed_numbers
+            elif val_unit:
+                matched = num in allowed_numbers
+            else:
+                matched = any(_numeric_part(a_num) == num for a_num in allowed_numbers)
+            if not matched:
+                raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
 def _check_field_grounding(
@@ -374,6 +403,7 @@ def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
             case.result,
             case.goal,
             case.actual,
+            case.unit,
             case.source_quote,
         )
         for val in fields:
@@ -413,11 +443,13 @@ def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
             allowed_bindings = allowed_bindings | content_bindings
             allowed_periods = allowed_periods | content_periods
         allowed_numbers = {num for num, _, _ in allowed_bindings}
-        _check_scalar_grounding(
-            case.goal, case.source_quote, allowed_numbers, allowed_periods
-        )
-        _check_scalar_grounding(
-            case.actual, case.source_quote, allowed_numbers, allowed_periods
+        _check_quantity_grounding(
+            case.goal,
+            case.actual,
+            case.unit,
+            case.source_quote,
+            allowed_numbers,
+            allowed_periods,
         )
         for val in (
             case.title,

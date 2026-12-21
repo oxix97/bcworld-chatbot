@@ -43,6 +43,7 @@ class SplitCase(BaseModel):
     result: str = ""
     goal: str = ""
     actual: str = ""
+    unit: str = ""
     source_quote: str = ""
 
 
