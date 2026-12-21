@@ -134,7 +134,7 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
   - 하향 단계(`하향 1차`, `하향 2차`)의 질문과 초안은 피평가자 관찰 기준입니다. 초안은 "피평가자는 ~했습니다."로 쓰며, `chat`·`edit`·`import` 입력이나 생성 문안에 성격·태도 단정 표현, 셀프 문체("제가"·"저는"), 1차 의견 문장 그대로 옮기기가 있으면 `400`으로 거절합니다(`detail`에 사유).
 - `text`는 최대 3,000자입니다. `source`는 `link`(역량에 성과 연결), `assign`, `merge`에서 사용합니다.
 - 응답 최상위 `stage`는 현재 평가 단계입니다(`review.user.evaluation_type`과 같은 값). 단계 잠금은 역할 잠금과 같은 `role_change_allowed`로 확인합니다. 하향 단계도 항목은 성과 2, 역량 7, 종합 1로 같고 등급은 평가자가 직접 선택합니다.
-- 응답 최상위 `imports` 배열은 일괄 입력으로 분류된 업무 목록(`id`, `title`, `slot`, `confirmed_fields`, `missing_fields`, `source_quote`, `expected_questions`, `is_shortfall`)을 반환합니다. `import`는 다중 업무 분할을 허용하며, 기존 `chat` 경로의 `multiple=true` 거절 동작은 유지됩니다.
+- 응답 최상위 `imports` 배열은 일괄 입력으로 분류된 업무 목록(`id`, `title`, `slot`, `confirmed_fields`, `missing_fields`, `source_quote`, `expected_questions`, `is_shortfall`)을 반환합니다. `import`는 다중 업무 분할을 허용하며, 기존 `chat` 경로의 `multiple=true` 거절 동작은 유지됩니다. 목표 미달 업무는 메모에 적힌 원인·대응·계획 문장을 `confirmed_fields`의 `cause`·`response`·`plan`으로 옮기고(`evidence_sources` 출처 `memo`), `missing_fields`·`expected_questions`에는 메모에 없는 항목만 남깁니다.
 - 세션은 `bc_review` 쿠키로 구분하고 서버 메모리에 최대 100개까지 둡니다. 같은 세션의 요청이 처리 중이면 `409`를 반환합니다.
 - 목표와 실적이 유효한 항목의 달성률(`actual / goal`, 소수 첫째 자리 반올림)은 서버가 계산해 응답 최상위 `achievement_rates` 필드로만 반환하며, 생성 문안에는 계산된 `%`를 넣지 않습니다.
 - 목표 미달 사례(`실적 < 목표`)의 성과 초안은 `목표·실적 → 원인 → 대응 → 계획` 순서로 만들고, 실적(`achievement`)에는 목표·실적 문장을 둡니다. 별도 대응이 없다고 답하면(`empty_response=true`) 대응 문장을 만들지 않습니다. 응답 최상위 `draft_segments`는 성과 항목 본문의 문장별 구간 라벨(`label`: `목표·실적`, `원인`, `대응`, `계획`, 근거와 다른 문장은 `null`)과 문장(`text`)을 반환하며, 미달 사례가 아니거나 본문이 없으면 `null`입니다.
