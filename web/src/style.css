@@ -797,13 +797,6 @@ nav .entry {
   padding: 0 14px 14px 38px;
   font-size: 12px;
 }
-.handoffActions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 20px;
-}
 .modeBadge {
   display: inline-flex;
   align-items: center;
@@ -1301,43 +1294,229 @@ nav .entry {
 .guideCard li + li {
   margin-top: 4px;
 }
-.classifyPreviewList {
+.classifyScreen {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.classifyHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.classifyHeader h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+.classifyHeader p {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+}
+.classifyWorkspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 16px;
+  align-items: start;
+}
+.classifyCards {
   list-style: none;
-  margin: 18px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  text-align: left;
+  gap: 12px;
 }
-.classifyPreviewItem {
+.classifyCard {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: white;
 }
-.classifyPreviewItem strong {
+.classifyCard[data-slot="사용 안 함"] {
+  background: var(--soft);
+}
+.classifyCardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.classifyCardHead strong {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
-.classifyPreviewItem small {
-  color: #64748b;
-}
-.slotBadge {
-  flex: none;
+.shortfallBadge {
   padding: 1px 8px;
+  border: 1px solid #fed7aa;
   border-radius: 999px;
-  background: #eef4ff;
-  color: #244394;
+  background: #fff4e5;
+  color: #9a3412;
   font-size: 11px;
   font-weight: 600;
+}
+.slotPicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.slotPickerLabel {
+  margin-right: 4px;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+.slotPicker button {
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+.slotPicker button[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: #eef4ff;
+  color: #1e3a8a;
+  font-weight: 600;
+}
+.factTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.factTable th,
+.factTable td {
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.factTable thead th {
+  border-top: 0;
+  color: #64748b;
+  font-weight: 500;
+}
+.factTable tbody th {
+  width: 84px;
+  color: #475569;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.factStatus {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.factStatus[data-status="확인됨"] {
+  background: #dcfce7;
+  color: #16704a;
+}
+.factStatus[data-status="추가 확인 필요"] {
+  background: #fff4e5;
+  color: #9a3412;
+}
+.factStatus[data-status="선택 사항"] {
+  background: var(--soft);
+  color: #64748b;
+}
+.sourceQuote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid #cbd5e1;
+  background: var(--soft);
+  color: #334155;
+  font-size: 12px;
+  white-space: pre-line;
+}
+.sourceQuote b {
+  display: block;
+  margin-bottom: 2px;
+  color: #64748b;
+  font-size: 11px;
+}
+.classifyCardActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.classifyCardActions button {
+  font-size: 12px;
+}
+.mergePanel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.mergePanel p {
+  flex-basis: 100%;
+  margin: 0;
+  color: #475569;
+}
+.classifySummary {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.slotSummary,
+.summaryCounts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.slotSummary div,
+.summaryCounts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.slotSummary dt,
+.summaryCounts dt {
+  color: #475569;
+}
+.slotSummary dd,
+.summaryCounts dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+.slotRule {
+  margin: 0;
+  color: #475569;
+  font-size: 12px;
+}
+.classifySummary small {
+  color: #64748b;
+}
+.classifyNext {
+  width: 100%;
+  justify-content: center;
 }
 @media (max-width: 1050px) {
   .pasteWorkspace {
     grid-template-columns: 1fr;
+  }
+  .classifyWorkspace {
+    grid-template-columns: 1fr;
+  }
+  .classifySummary {
+    position: static;
   }
 }
