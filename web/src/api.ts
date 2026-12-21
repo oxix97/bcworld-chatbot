@@ -8,7 +8,7 @@ export type Entry = {
   proposal: string;
   grade: string | null;
   feedback: { suggestion: string };
-  turns: { message: string; reply: string }[];
+  turns: { message: string; reply: string; action: string }[];
   title?: string;
   achievement?: string;
 };

@@ -390,6 +390,96 @@ header button {
   background: var(--soft);
   color: #11172b;
 }
+.guide {
+  padding: 10px 24px 12px;
+  border-bottom: 1px solid var(--line);
+  background: white;
+  flex-shrink: 0;
+}
+.steps {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  flex: 1;
+  min-width: 0;
+}
+.steps button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: #61728b;
+  background: var(--soft);
+  border-color: transparent;
+  white-space: nowrap;
+}
+.steps b {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #dfe5ee;
+  color: #475569;
+  font-size: 11px;
+  flex: none;
+}
+.steps b svg {
+  width: 12px;
+  height: 12px;
+}
+.steps .finished button {
+  color: #04754b;
+}
+.steps .finished b {
+  background: #d9f2e7;
+  color: #04754b;
+}
+.steps .current button {
+  color: #11172b;
+  font-weight: 600;
+  background: #eef4ff;
+  border-color: #759ff9;
+}
+.steps .current b {
+  background: var(--blue);
+  color: white;
+}
+.hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #244394;
+}
+.hint svg {
+  margin-top: 3px;
+}
+.cardActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.cardActions .primary {
+  padding: 7px 16px;
+}
+.more {
+  flex: 1 1 100%;
+}
+.more summary {
+  margin: 4px 0 0;
+}
+.more .actions {
+  margin: 6px 0 0;
+}
 .compare {
   display: grid;
   grid-template-columns: 1fr 1fr;
