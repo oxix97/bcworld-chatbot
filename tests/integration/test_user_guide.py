@@ -170,6 +170,14 @@ def test_user_guide_notes_downward_paste_example():
     assert "가상 종이공방 하반기 관찰 메모" not in example_lines()
 
 
+def test_user_guide_notes_downward_classify_label():
+    """#112 가이드는 셀프 흐름이지만 하향 단계 분류 카드의 행동 행이 피평가자 기준으로 바뀐다는 점을 알린다."""
+    section = GUIDE[GUIDE.index("## 3. 업무별 분류 확인") : GUIDE.index("## 4. 부족한 내용 답하기")]
+    assert "피평가자 행동" in section
+    # 대조표는 main.tsx 원문만 싣는다. 치환으로 만든 표시 문구는 코드 글꼴로 쓰지 않는다.
+    assert "`피평가자 행동`" not in GUIDE
+
+
 def test_user_guide_states_scope_and_grade_principle():
     for phrase in (
         GRADE_NOTE,

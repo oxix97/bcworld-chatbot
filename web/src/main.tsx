@@ -54,6 +54,10 @@ const evaluationStages: EvaluationStage[] = ["셀프 평가", "하향 1차", "�
 const DOWNWARD_GRADE_NOTE = "등급은 평가자가 선택합니다. AI는 추천하지 않습니다.";
 const stageTitle = (stage: EvaluationStage) =>
   stage === SELF_STAGE ? stage : `${stage} 평가`;
+// 하향 단계 표시 라벨: '본인'을 '피평가자'로 바꿉니다(#64, #112).
+// 원본 라벨(evidenceFields·classifyFactRows)은 셀프 기준 그대로 둡니다.
+const evaluateeLabel = (label: string, downward: boolean) =>
+  downward ? label.replace("본인", "피평가자") : label;
 export type StartMethod = "paste" | "chat";
 export type AppMode =
   | "home"
@@ -107,6 +111,7 @@ export type PasteScreenProps = {
 export type ClassifyHandoffProps = {
   imports: ImportItem[];
   role: string;
+  downward: boolean;
   busy: boolean;
   disabled: boolean;
   achievementRates?: Record<string, AchievementRate | null>;
@@ -503,6 +508,7 @@ function PasteScreen({
 function ClassifyHandoff({
   imports,
   role,
+  downward,
   busy,
   disabled,
   achievementRates,
@@ -621,7 +627,9 @@ function ClassifyHandoff({
                   <tbody>
                     {facts.map((fact) => (
                       <tr key={fact.label}>
-                        <th scope="row">{fact.label}</th>
+                        <th scope="row">
+                          {evaluateeLabel(fact.label, downward)}
+                        </th>
                         <td>{fact.value || "—"}</td>
                         <td>
                           <span
@@ -1378,8 +1386,7 @@ function App() {
   const commentLabel = downward ? "평가자 코멘트" : "셀프 코멘트";
   const reference = data.review.reference ?? "";
   // 근거 라벨은 표시만 피평가자 기준으로 바꾸고 evidenceFields 원본은 그대로 둡니다.
-  const actor = (label: string) =>
-    downward ? label.replace("본인", "피평가자") : label;
+  const actor = (label: string) => evaluateeLabel(label, downward);
   const preview = import.meta.env.MODE === "preview";
   const writingPaused = busy || expired || preview;
   const active = Object.keys(criteria.active);
@@ -2069,6 +2076,7 @@ function App() {
           <ClassifyHandoff
             imports={importItems}
             role={role}
+            downward={downward}
             busy={busy}
             disabled={writingPaused}
             achievementRates={data.achievement_rates}
