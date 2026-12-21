@@ -341,10 +341,10 @@ def test_preview_json_matches_api_contract():
     preview = json.loads(preview_path.read_text())
     initial = TestClient(app).get(URL).json()
 
-    # achievement_rates는 #48 프런트엔드 연동 시 api.ts·preview.json에 함께 추가
-    assert set(preview) == set(initial) - {"achievement_rates"}
+    assert set(preview) == set(initial)
     assert preview["evidence_sources"] == initial["evidence_sources"]
     assert preview["remaining_questions"] == initial["remaining_questions"]
+    assert preview["achievement_rates"] == initial["achievement_rates"]
     assert preview["examples"] == {}
 
 
