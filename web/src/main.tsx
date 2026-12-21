@@ -18,13 +18,17 @@ import {
   Copy,
   Menu,
   Check,
+  Target,
+  ShieldCheck,
 } from "lucide-react";
 import {
   request,
   SessionExpired,
+  type AchievementRate,
   type Data,
   type Entry,
   type EvidenceSource,
+  type Experience,
 } from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
@@ -235,7 +239,14 @@ function PasteHandoff({
     </section>
   );
 }
-type EvidenceFieldKey = "situation" | "action" | "team_action" | "result";
+type EvidenceFieldKey =
+  | "situation"
+  | "action"
+  | "team_action"
+  | "result"
+  | "cause"
+  | "response"
+  | "plan";
 type ConfirmedEvidenceItem = {
   field: EvidenceFieldKey;
   label: string;
@@ -324,32 +335,44 @@ const answerChips: Record<string, readonly { label: string; text: string }[]> =
     ],
     원인: [
       {
-        label: "사전 안내 시점 지연",
-        text: "사전 안내와 준비 시점이 늦어 참여 조율이 어려웠습니다.",
+        label: "사전 안내 지연",
+        text: "사전 안내 시점이 늦어 참여가 부족했습니다.",
       },
       {
-        label: "현장 변수 발생",
-        text: "진행 중 예상치 못한 현장 변수가 생겨 목표에 못 미쳤습니다.",
+        label: "일정 겹침·시간 부족",
+        text: "일정이 겹쳐 작업 시간을 확보하기 어려웠습니다.",
+      },
+      {
+        label: "외부 일정·자재 지연",
+        text: "외부 일정이나 자재 준비가 지연됐습니다.",
       },
     ],
     대응: [
       {
-        label: "추가 안내·보완 시도",
-        text: "미달을 확인한 뒤 개별 연락과 안내 보완을 진행했습니다.",
+        label: "개별 안내 재발송",
+        text: "대상자에게 개별 안내를 재발송했습니다.",
       },
       {
-        label: "추가 대응 없음",
-        text: "당시에는 추가 대응을 진행하지 못했습니다.",
+        label: "우선순위 조정",
+        text: "작업 우선순위를 조정해 핵심 항목부터 처리했습니다.",
+      },
+      {
+        label: "따로 시도한 일 없음",
+        text: "따로 시도한 일은 없어요.",
       },
     ],
     계획: [
       {
-        label: "사전 준비 앞당기기",
-        text: "다음에는 사전 안내와 준비 시점을 앞당겨 진행할 계획입니다.",
+        label: "사전 안내 앞당기기",
+        text: "다음에는 사전 안내 시점을 앞당기겠습니다.",
       },
       {
-        label: "중간 점검 도입",
-        text: "다음 주기에는 중간 점검 일정을 넣어 진행 상황을 확인할 계획입니다.",
+        label: "중간 점검 배정",
+        text: "중간 점검 일정을 미리 배정하겠습니다.",
+      },
+      {
+        label: "사전 준비 확인표 적용",
+        text: "사전 준비 확인표를 적용하겠습니다.",
       },
     ],
     default: [
@@ -386,6 +409,258 @@ function ConfirmedEvidenceBox({ items }: { items: ConfirmedEvidenceItem[] }) {
         ))}
       </dl>
     </div>
+  );
+}
+type ShortfallGap = "원인" | "대응" | "계획";
+type ShortfallStepKey = "cause" | "response" | "plan";
+type ShortfallStepState = "done" | "current" | "pending";
+const shortfallSteps: readonly {
+  key: ShortfallStepKey;
+  gap: ShortfallGap;
+  label: string;
+  question: string;
+}[] = [
+  {
+    key: "cause",
+    gap: "원인",
+    label: "미달 원인",
+    question: "목표에 미치지 못한 원인은 무엇이었나요?",
+  },
+  {
+    key: "response",
+    gap: "대응",
+    label: "대응 노력",
+    question: "목표 미달 상황에서 직접 시도한 대응이나 보완 조치는 무엇이었나요?",
+  },
+  {
+    key: "plan",
+    gap: "계획",
+    label: "개선 계획",
+    question: "다음에 같은 목표를 보완하기 위해 계획한 개선 방안은 무엇인가요?",
+  },
+];
+const shortfallWritingTips: readonly string[] = [
+  "목표와 실제 수치는 확인된 사실 그대로 적습니다.",
+  "미달 원인은 추측보다 시점·절차·외부 제약 등 확인된 사유 중심으로 정리합니다.",
+  "시도한 대응이 없다면 지어내지 말고 '따로 시도한 일은 없어요.'를 선택하세요.",
+  "개선 계획은 다음 주기에 실행할 구체적 조치를 '~하겠습니다' 형태로 적습니다.",
+];
+const shortfallAiPrinciples: readonly string[] = [
+  "미달 사실을 숨기거나 '성공적', '달성'처럼 부풀리지 않습니다.",
+  "달성률(%)은 화면 참고용으로만 보여 주고 생성 문안에는 넣지 않습니다.",
+  "입력하지 않은 대응을 지어내지 않으며, 평가 등급을 추천하거나 판정하지 않습니다.",
+];
+const emptyResponseNote = "별도 대응 없음으로 확인";
+const shortfallHints: Record<ShortfallGap, string> = {
+  원인: "목표 미달 원인을 사실 중심으로 답해 주세요. 아래 답변 칩을 누르거나 '이 질문 건너뛰기'를 쓸 수 있습니다.",
+  대응: "미달 상황에서 시도한 대응을 답해 주세요. 따로 시도한 일이 없다면 '따로 시도한 일 없음' 칩을 선택하세요.",
+  계획: "다음에 보완할 개선 계획을 답해 주세요. 답하기 어려우면 '이 질문 건너뛰기'를 누르세요.",
+};
+const isShortfallGap = (v: string): v is ShortfallGap =>
+  v === "원인" || v === "대응" || v === "계획";
+// 표시 형식만 바꿉니다. 달성률은 서버가 계산한 값을 그대로 씁니다.
+const formatNumber = (value: number) =>
+  value.toLocaleString("ko-KR", { maximumFractionDigits: 1 });
+const formatQuantity = (value: number, unit: string) =>
+  `${formatNumber(value)}${unit}`;
+function isShortfallStepDone(
+  x: Experience | undefined,
+  stepKey: ShortfallStepKey,
+): boolean {
+  if (!x) return false;
+  if (stepKey === "response") return Boolean(x.response || x.empty_response);
+  return Boolean(x[stepKey]);
+}
+function nextShortfallGap(x: Experience | undefined): ShortfallGap | "" {
+  if (!x) return "";
+  for (const step of shortfallSteps)
+    if (!isShortfallStepDone(x, step.key)) return step.gap;
+  return "";
+}
+function AchievementCard({ rateInfo }: { rateInfo: AchievementRate }) {
+  const barWidth = Math.min(100, Math.max(0, rateInfo.rate));
+  return (
+    <div className="achievementCard" role="region" aria-label="목표 대비 실적">
+      <div className="achievementHead">
+        <span className="achievementTitle">
+          <Target aria-hidden="true" />
+          <b>목표 대비 실적</b>
+        </span>
+        <span className="calcBadge">입력한 수치로 계산</span>
+      </div>
+      <dl className="achievementMetrics">
+        <div>
+          <dt>목표</dt>
+          <dd>{formatQuantity(rateInfo.goal, rateInfo.unit)}</dd>
+        </div>
+        <div>
+          <dt>실제</dt>
+          <dd>{formatQuantity(rateInfo.actual, rateInfo.unit)}</dd>
+        </div>
+        <div className="metricRate">
+          <dt>달성률</dt>
+          <dd>{formatNumber(rateInfo.rate)}%</dd>
+        </div>
+      </dl>
+      <div
+        className="achievementBar"
+        role="progressbar"
+        aria-label="목표 대비 달성률"
+        aria-valuenow={rateInfo.rate}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <span style={{ width: `${barWidth}%` }} />
+      </div>
+      <small className="achievementNote">
+        달성률은 화면 참고용이며 생성 문안에는 포함하지 않습니다.
+      </small>
+    </div>
+  );
+}
+function ShortfallStepper({
+  experience,
+  activeGap,
+}: {
+  experience: Experience | undefined;
+  activeGap: ShortfallGap | "";
+}) {
+  return (
+    <ol className="shortfallSteps" aria-label="목표 미달성 작성 단계">
+      {shortfallSteps.map((step, index) => {
+        const done = isShortfallStepDone(experience, step.key);
+        const state: ShortfallStepState = done
+          ? "done"
+          : step.gap === activeGap
+            ? "current"
+            : "pending";
+        return (
+          <li
+            key={step.key}
+            className={`shortfallStep ${state}`}
+            data-step={step.gap}
+            data-state={state}
+            aria-current={state === "current" ? "step" : undefined}
+          >
+            <span className="stepDot" aria-hidden="true">
+              {done ? <Check /> : index + 1}
+            </span>
+            <span className="stepLabel">{step.label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+function ShortfallAside({
+  rateInfo,
+  experience,
+  sources,
+}: {
+  rateInfo: AchievementRate;
+  experience: Experience | undefined;
+  sources: Record<string, EvidenceSource>;
+}) {
+  const emptyResponse = !experience?.response && experience?.empty_response;
+  const items: {
+    label: string;
+    checked: boolean;
+    value: string;
+    source?: EvidenceSource;
+  }[] = [
+    {
+      label: "목표·실적",
+      checked: true,
+      value: `${formatQuantity(rateInfo.goal, rateInfo.unit)} → ${formatQuantity(rateInfo.actual, rateInfo.unit)}`,
+      source: sources.goal ?? sources.actual ?? "answer",
+    },
+    {
+      label: "미달 원인",
+      checked: Boolean(experience?.cause),
+      value: experience?.cause ?? "",
+      source: sources.cause,
+    },
+    {
+      label: "대응 노력",
+      checked: Boolean(experience?.response || experience?.empty_response),
+      value: experience?.response || (emptyResponse ? emptyResponseNote : ""),
+      source: experience?.response ? sources.response : "answer",
+    },
+    {
+      label: "개선 계획",
+      checked: Boolean(experience?.plan),
+      value: experience?.plan ?? "",
+      source: sources.plan,
+    },
+  ];
+  const checkedCount = items.filter((i) => i.checked).length;
+  return (
+    <>
+      <article className="shortfallChecklist">
+        <h5 className="checklistHead">
+          <span className="blue">미달성 작성 체크리스트</span>
+          <span
+            className={
+              "remainingBadge" + (checkedCount === items.length ? " done" : "")
+            }
+          >
+            {checkedCount === items.length
+              ? "작성 완료"
+              : `${checkedCount}/${items.length}`}
+          </span>
+        </h5>
+        <ul className="checkList">
+          {items.map(({ label, checked, value, source }) => (
+            <li
+              key={label}
+              className={"checkItem" + (checked ? " checked" : "")}
+              data-checked={checked ? "true" : "false"}
+            >
+              <span className="checkIcon" aria-hidden="true">
+                {checked ? <Check /> : null}
+              </span>
+              <div className="checkBody">
+                <div className="checkTop">
+                  <b>{label}</b>
+                  {checked ? (
+                    <span
+                      className={
+                        "sourceBadge " + (source === "memo" ? "memo" : "answer")
+                      }
+                    >
+                      {sourceLabel(source)}
+                    </span>
+                  ) : (
+                    <small className="checkStatus">추가 확인 필요</small>
+                  )}
+                </div>
+                {checked && <p className="checkValue">{value}</p>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </article>
+      <article className="shortfallGuide">
+        <h5 className="guideHead">
+          <Lightbulb aria-hidden="true" /> 미달성 작성 요령
+        </h5>
+        <ul className="guideList">
+          {shortfallWritingTips.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+      </article>
+      <article className="shortfallPrinciples">
+        <h5 className="guideHead">
+          <ShieldCheck aria-hidden="true" /> AI가 지키는 원칙
+        </h5>
+        <ul className="guideList">
+          {shortfallAiPrinciples.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+      </article>
+    </>
   );
 }
 function App() {
@@ -572,17 +847,66 @@ function App() {
   const remaining = data.remaining_questions?.[key] ?? 0;
   const entrySources: Record<string, EvidenceSource> =
     data.evidence_sources?.[key] ?? x?.evidence_sources ?? {};
+  // 달성률은 서버가 계산한 값만 씁니다. 화면에서 다시 계산하지 않습니다.
+  const rateInfo =
+    key !== overall ? (data.achievement_rates?.[key] ?? null) : null;
+  const isShortfall = Boolean(rateInfo?.shortfall);
+  const pendingShortfallGap = isShortfall ? nextShortfallGap(x) : "";
+  const latestAsked = x?.asked[x.asked.length - 1] ?? "";
+  const activeShortfallGap: ShortfallGap | "" =
+    isShortfall && !ready
+      ? asking && isShortfallGap(latestAsked)
+        ? latestAsked
+        : !e.body
+          ? pendingShortfallGap
+          : ""
+      : "";
   const confirmedEvidence: ConfirmedEvidenceItem[] = x
     ? evidenceFields
         .filter(({ field }) => Boolean(x[field]))
         .map(({ field, label }) => ({
           field,
           label,
-          value: x[field],
+          value: x[field] ?? "",
           source: entrySources[field],
         }))
     : [];
-  const currentGap = x?.asked[x.asked.length - 1] ?? "";
+  if (isShortfall && x) {
+    if (x.cause)
+      confirmedEvidence.push({
+        field: "cause",
+        label: "미달 원인",
+        value: x.cause,
+        source: entrySources.cause,
+      });
+    if (x.response)
+      confirmedEvidence.push({
+        field: "response",
+        label: "대응 노력",
+        value: x.response,
+        source: entrySources.response,
+      });
+    else if (x.empty_response)
+      confirmedEvidence.push({
+        field: "response",
+        label: "대응 노력",
+        value: emptyResponseNote,
+        source: "answer",
+      });
+    if (x.plan)
+      confirmedEvidence.push({
+        field: "plan",
+        label: "개선 계획",
+        value: x.plan,
+        source: entrySources.plan,
+      });
+  }
+  // 메모 일괄 입력 직후처럼 대화 턴이 없어도 미달 단계 질문과 칩을 바로 보여 줍니다.
+  const startShortfallStep =
+    isShortfall && e.turns.length === 0 && remaining > 0 && pendingShortfallGap
+      ? shortfallSteps.find((s) => s.gap === pendingShortfallGap)
+      : undefined;
+  const currentGap = latestAsked || pendingShortfallGap;
   const chips = answerChips[currentGap] ?? answerChips.default;
   function pickChip(text: string) {
     type(text);
@@ -603,7 +927,9 @@ function App() {
         : e.proposal
           ? "AI 수정 제안이 있습니다. 문안 아래 '수정 제안 검토'에서 적용 여부를 정하세요."
           : asking
-            ? "AI 질문에 답해 주세요. 답하기 어려우면 '이 질문 건너뛰기'를 누르세요."
+            ? isShortfall && isShortfallGap(latestAsked)
+              ? shortfallHints[latestAsked]
+              : "AI 질문에 답해 주세요. 답하기 어려우면 '이 질문 건너뛰기'를 누르세요."
             : e.status === "NEEDS_REVIEW" && e.body
               ? key === overall
                 ? "근거가 바뀌었습니다. '종합 생성'을 다시 눌러 주세요."
@@ -1001,6 +1327,12 @@ function App() {
           </section>
         ) : (
           <section className="history" key={key}>
+            {isShortfall && rateInfo && (
+              <div className="shortfallGuidePanel">
+                <AchievementCard rateInfo={rateInfo} />
+                <ShortfallStepper experience={x} activeGap={activeShortfallGap} />
+              </div>
+            )}
             <div className="bot">
               <i>
                 <Bot />
@@ -1020,14 +1352,34 @@ function App() {
                   <ConfirmedEvidenceBox items={confirmedEvidence} />
                 )}
                 <p className="questionText">
-                  {key === overall
-                    ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
-                    : skill
-                      ? key + "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
-                      : lead
-                        ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
-                        : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                  {startShortfallStep
+                    ? startShortfallStep.question
+                    : key === overall
+                      ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
+                      : skill
+                        ? key + "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
+                        : lead
+                          ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
+                          : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
                 </p>
+                {startShortfallStep && (
+                  <div
+                    className="actions chipRow"
+                    aria-label="답변 보기 및 건너뛰기"
+                  >
+                    {chips.map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        className="chip"
+                        disabled={writingPaused}
+                        onClick={() => pickChip(chip.text)}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
             {examples[key] && (
@@ -1354,6 +1706,13 @@ function App() {
                 <h5>행동평가기준 · 예시</h5>
                 {criteria.active[key]}
               </article>
+            )}
+            {isShortfall && rateInfo && (
+              <ShortfallAside
+                rateInfo={rateInfo}
+                experience={x}
+                sources={entrySources}
+              />
             )}
             {key !== overall && (
               <article className="evidenceChecklist">
