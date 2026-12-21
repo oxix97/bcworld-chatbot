@@ -8,6 +8,14 @@ from ..policies.questions import SHORTFALL_GAPS, is_shortfall
 from ..policies.writing import formal, observed, polite_sentence, unique_sentences
 from .schemas import Draft, SplitResult
 from .splitter import extract_goal_actual, split_memo_text
+from .titles import (
+    ACTION_CORE,
+    CONTEXT_PREFIX,
+    FORBIDDEN_TITLE,
+    MAKE_ACTION,
+    clean_title_target,
+    fit_title,
+)
 
 # 역량 이름 → 본인 행동(action)에서 찾는 근거 키워드. data/competencies.json의 active와 같은 키를 유지합니다.
 COMPETENCY_EVIDENCE: dict[str, str] = {
@@ -21,36 +29,8 @@ COMPETENCY_EVIDENCE: dict[str, str] = {
 }
 _SKILL_ANSWER = "제안|파악|분석|대조|확인|전달|공유"
 
-_CONTEXT_PREFIX = re.compile(
-    r"^(?:가상\s+)?(?:[가-힣A-Za-z0-9]+\s+){0,4}"
-    r"(?:실습|모의\s*운영|현장|자료실|수리소|공방|가게|도서관|부서|팀)에서\s+"
-)
-_ACTOR_PREFIX = re.compile(r"^(?:제가|저는|직접|가상|피평가자(?:가|는|도))\s+")
-# 제목 대상 앞의 '맡은'·'담당한'·'진행한'·'수행한' 같은 꾸밈말(#123). 뒤에 띄어쓰기가 올 때만 떼므로
-# '맡은바'·'진행 상황'·'담당자'·'수행평가'처럼 업무 이름에 붙은 말은 그대로 둔다.
-_ROLE_MODIFIER = re.compile(
-    r"^(?:맡(?:은|던|았던|고\s+있는)|(?:담당|진행|수행)(?:한|하는|하던|했던))\s+"
-)
-_NUM_OR_PERIOD = re.compile(
-    r"\d{4}\s*년|\d{1,2}\s*(?:월|분기|주차)|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
-    r"|지난\s*(?:달|주|분기|해)|이번\s*(?:달|주|분기|해)|올해|작년"
-    r"|[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
-    r"(?:\s*(?:퍼센트|%p|%|만원|억원|시간|개월|원|건|분|초|명|회|개|일))?"
-)
 _SITUATION_ISSUE = re.compile(
     r"(.+?)(?:의\s+)?(누락|반려|오류|중복|지연)(?:이|가|\s|을|를|$)"
-)
-_ACTION_CORE = re.compile(
-    r"(.+?)(?:을|를)\s*(?:직접\s+)?(?:다시\s+)?"
-    r"(대조|분류|분석|정리|점검|검토|확인|적용|작성|개선|수정|정정|조정|관리|수립|구축|전달|공유|운영|코칭|배치)"
-    r"(?:했|하였|해|하고|함|한|하)"
-)
-_MAKE_ACTION = re.compile(
-    r"(.+?)(?:을|를)\s*(?:직접\s+)?(?:만들|제작)(?:었|했|하였|해|하고|함)"
-)
-_FORBIDDEN_TITLE = re.compile(
-    r"감소|줄었|줄어들|줄어든|줄였|단축|비용\s*절감|정정\s*완료|재발\s*방지\s*완료"
-    r"|총괄|등급|확인표를?\s*(?:만들|제작)"
 )
 _CHECKLIST_FILLER = {"사실", "원래", "실제로", "해당", "그", "기존"}
 _EMPTY_RESPONSE_RE = re.compile(
@@ -143,32 +123,6 @@ def _apply_shortfall_correction(x, raw: str) -> bool:
     return updated
 
 
-def _clean_title_target(text: str) -> str:
-    cleaned = _CONTEXT_PREFIX.sub("", text.strip())
-    while True:
-        updated = _ROLE_MODIFIER.sub("", _ACTOR_PREFIX.sub("", cleaned))
-        if updated == cleaned:
-            break
-        cleaned = updated
-    cleaned = _NUM_OR_PERIOD.sub(" ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return re.sub(r"(?:의|을|를|이|가|은|는|에서|에|으로|로)$", "", cleaned).strip()
-
-
-def _fit_title(target: str, suffix: str, limit: int = 30) -> str:
-    full = f"{target} {suffix}".strip()
-    if len(full) <= limit or not target:
-        return full[:limit].strip()
-    words = target.split()
-    kept: list[str] = []
-    for word in reversed(words):
-        candidate = " ".join([word, *kept])
-        if len(f"{candidate} {suffix}".strip()) > limit:
-            break
-        kept.insert(0, word)
-    return f"{' '.join(kept)} {suffix}".strip() if kept else suffix[:limit].strip()
-
-
 def _derive_title(x) -> str:
     sit = x.situation.strip().split(". ")[0]
     act = x.action.strip().split(". ")[0]
@@ -176,34 +130,34 @@ def _derive_title(x) -> str:
     if (
         sit
         and not re.search(r"제가|저는", sit)
-        and (m := _SITUATION_ISSUE.search(_CONTEXT_PREFIX.sub("", sit)))
+        and (m := _SITUATION_ISSUE.search(CONTEXT_PREFIX.sub("", sit)))
     ):
-        target = _clean_title_target(m[1])
-        candidate = _fit_title(target, f"{m[2]} 개선")
+        target = clean_title_target(m[1])
+        candidate = fit_title(target, f"{m[2]} 개선")
     if not candidate and act:
-        if m := _ACTION_CORE.search(act):
-            target = _clean_title_target(m[1])
-            candidate = _fit_title(target, m[2])
-        elif "팀이 만든" not in x.facts and (m := _MAKE_ACTION.search(act)):
-            target = _clean_title_target(m[1])
-            candidate = _fit_title(target, "작성")
+        if m := ACTION_CORE.search(act):
+            target = clean_title_target(m[1])
+            candidate = fit_title(target, m[2])
+        elif "팀이 만든" not in x.facts and (m := MAKE_ACTION.search(act)):
+            target = clean_title_target(m[1])
+            candidate = fit_title(target, "작성")
     if (
         len(candidate) < 2
         or safety.guard(candidate)
-        or _FORBIDDEN_TITLE.search(candidate)
+        or FORBIDDEN_TITLE.search(candidate)
     ):
         return "업무 수행 내역"
     return candidate
 
 
 def _shortfall_title(x) -> str:
-    target = _clean_title_target(shortfall_policy.subject(x))
+    target = clean_title_target(shortfall_policy.subject(x))
     target = re.sub(r"\s*(?:완료|달성)$", "", target)
-    candidate = _fit_title(target, "")
+    candidate = fit_title(target, "")
     if (
         len(candidate) < 2
         or safety.guard(candidate)
-        or _FORBIDDEN_TITLE.search(candidate)
+        or FORBIDDEN_TITLE.search(candidate)
     ):
         return "업무 수행 내역"
     return candidate
