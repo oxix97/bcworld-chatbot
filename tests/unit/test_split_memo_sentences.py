@@ -163,7 +163,7 @@ def test_non_connective_hae_is_not_split(line, action, result):
     assert (case.action, case.result) == (action, result)
 
 
-# 목표 미달 줄: 미달 문장은 결과, 떼어 낸 행동은 문장으로 끝맺고 원인 설명은 결과 뒤에 둔다.
+# 목표 미달 줄: 미달 문장은 목표·실적으로만 두고(#151), 떼어 낸 행동은 문장으로 끝맺고 원인 설명은 결과 뒤에 둔다.
 # 원인·대응·계획 칸은 나누기 전 문장(shortfall_texts)에서 채우므로 #136 전과 같다.
 def test_shortfall_line_closes_action_and_keeps_cause_fields():
     case = only_case(
@@ -171,8 +171,6 @@ def test_shortfall_line_closes_action_and_keeps_cause_fields():
         "제가 지연 건을 분류해 원인을 찾았습니다. 원인은 서류 누락이었습니다."
     )
     assert case.action == "제가 지연 건을 분류했습니다."
-    assert case.result == (
-        "반품 처리 목표 30건 중 실제 22건만 처리해 미달했으나 원인을 찾았습니다. 원인은 서류 누락이었습니다."
-    )
+    assert case.result == "원인을 찾았습니다. 원인은 서류 누락이었습니다."
     assert (case.goal, case.actual, case.unit) == ("30", "22", "건")
     assert (case.cause, case.response, case.plan) == ("제가 지연 건을 분류해 원인을 찾았습니다", "", "")
