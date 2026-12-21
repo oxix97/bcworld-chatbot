@@ -17,7 +17,7 @@ URL = "/api/review"
 ROOT = Path(__file__).resolve().parents[2]
 GROUNDING_DETAIL = "수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요."
 CONFLICT_REPLY = "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
-ACTION = "신청서와 증빙 40건을 대조"
+ACTION = "신청서와 증빙 40건을 대조했습니다."
 RESULT = "누락 3건을 사전에 찾음"
 SINGLE_COUNT_MEMO = (
     "가상 노을 수리소 메모\n"
@@ -82,7 +82,7 @@ def test_missing_count_correction_keeps_the_other_count(memo, text):
 def test_compared_count_correction_keeps_the_missing_count(memo):
     client, _ = imported(memo)
     entry, x = first(send(client, "chat", "40건이 아니라 50건으로 정정합니다."))
-    assert (x["action"], x["result"]) == ("신청서와 증빙 50건을 대조", RESULT)
+    assert (x["action"], x["result"]) == ("신청서와 증빙 50건을 대조했습니다.", RESULT)
     assert "50건" in entry["body"] and "40건" not in entry["body"]
 
 
