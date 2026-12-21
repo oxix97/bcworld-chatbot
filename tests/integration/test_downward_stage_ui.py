@@ -289,3 +289,57 @@ def test_downward_paste_example_imports_without_self_voice(stage):
         for p in P:
             body = data["review"]["entries"][p]["body"]
             assert "피평가자는" in body and not SELF_VOICE.search(body), body
+
+
+def classify_fact_labels(kind: str) -> list[str]:
+    """main.tsx classifyFactRows의 normal/shortfall 행 라벨을 순서대로 읽는다."""
+    rows = block(MAIN_TSX, "const classifyFactRows", "};\n")
+    part = rows[rows.index(f"{kind}: [") :]
+    # fields 배열의 '"],'에서 자르지 않도록 행 목록을 닫는 줄('\n  ],')까지만 본다.
+    return re.findall(r'label: "([^"]+)"', part[: part.index("\n  ],")])
+
+
+def test_classify_card_fact_labels_follow_stage():
+    """#112 하향 단계 분류 카드는 '본인 행동' 행을 질문 화면처럼 '피평가자 행동'으로 표시하고 셀프는 그대로 둔다."""
+    # 분류 카드와 질문 화면이 같은 치환 함수를 쓴다.
+    assert "const evaluateeLabel = (label: string, downward: boolean) =>" in MAIN_TSX
+    helper = flat(block(MAIN_TSX, "const evaluateeLabel", ";\n"))
+    assert 'downward ? label.replace("본인", "피평가자") : label' in helper
+    assert "const actor = (label: string) => evaluateeLabel(label, downward);" in flat(app_source())
+    props = block(MAIN_TSX, "export type ClassifyHandoffProps = {", "};")
+    assert "downward: boolean;" in props
+    card = flat(block(MAIN_TSX, "function ClassifyHandoff(", "const UNUSED_IMPORT_SLOT"))
+    assert "{evaluateeLabel(fact.label, downward)}" in card
+    assert not re.search(r'<th scope="row">\s*\{fact\.label\}', card)
+    assert "<tr key={fact.label}>" in card  # 키는 원본 라벨 그대로
+    handoff = flat(block(app_source(), "<ClassifyHandoff", "/>"))
+    assert "downward={downward}" in handoff
+    # 데이터 라벨은 셀프 원문 그대로 두고 표시만 바꾼다.
+    normal = classify_fact_labels("normal")
+    assert normal == ["업무 상황", "본인 행동", "팀 행동", "결과"]
+    assert all("본인" not in label for label in classify_fact_labels("shortfall"))
+
+    # JS String.replace(문자열 패턴)는 첫 일치만 바꾸므로 str.replace(..., 1)과 같다.
+    def shown(downward: bool) -> list[str]:
+        return [label.replace("본인", "피평가자", 1) if downward else label for label in normal]
+
+    assert shown(True) == ["업무 상황", "피평가자 행동", "팀 행동", "결과"]
+    assert shown(False) == ["업무 상황", "본인 행동", "팀 행동", "결과"]
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+def test_downward_classify_cards_fill_evaluatee_action_row(stage):
+    """#112 재현: 하향 예시의 일반 업무 카드는 action이 채워져 '피평가자 행동 | … | 확인됨' 행이 된다."""
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", "직책자")
+        send(client, P[0], "stage", stage)
+        data = send(client, P[0], "import", paste_example("PASTE_DOWNWARD_DEMO_EXAMPLE"))
+    imports = {item["title"]: item for item in data["imports"]}
+    assert list(imports) == PASTE_TITLES
+    for title in ("재료 대여 신청서 점검", "공방 안내문 보관"):
+        item = imports[title]
+        assert item["is_shortfall"] is False
+        assert item["confirmed_fields"]["action"].startswith("피평가자가"), item
+    # 목표 미달 카드는 shortfall 행을 쓰므로 행동 행이 없다.
+    assert imports["실습 안내 설명회 모집"]["is_shortfall"] is True
