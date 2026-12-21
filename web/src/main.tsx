@@ -1020,7 +1020,7 @@ const downwardAnswerChips: Record<
     },
     {
       label: "우선순위·일정 조율",
-      text: "팀 업무와 구분해 피평가자가 우선순위를 정리하고 일정을 조율했습니다.",
+      text: "팀 업무와 구분해 피평가자가 우선순위를 정하고 일정을 조율했습니다.",
     },
   ],
   default: [
