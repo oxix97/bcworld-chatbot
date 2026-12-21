@@ -678,3 +678,66 @@ def test_gemini_split_memo_returns_shortfall_goal_actual_unit():
     assert len(result.cases) == 1
     case = result.cases[0]
     assert (case.goal, case.actual, case.unit) == ("30", "22", "명")
+
+
+def test_gemini_import_allows_multiple_tasks_while_chat_still_rejects():
+    memo = (
+        "가상 하늘빛 우체국 상반기 업무 메모\n"
+        "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+        "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+        "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+    )
+    split_payload = {
+        "cases": [
+            {
+                "title": "증빙 목록 대조",
+                "situation": "증빙 목록 대조",
+                "task": "",
+                "team_action": "",
+                "action": "신청서와 증빙 40건을 대조",
+                "result": "누락 3건을 사전에 찾음",
+                "goal": "",
+                "actual": "",
+                "unit": "",
+                "source_quote": "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음",
+            },
+            {
+                "title": "반품 표식 정비",
+                "situation": "반품 표식 정비",
+                "task": "",
+                "team_action": "",
+                "action": "회수 기록과 보관 표식을 통일",
+                "result": "오배송을 줄임",
+                "goal": "",
+                "actual": "",
+                "unit": "",
+                "source_quote": "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임",
+            },
+            {
+                "title": "비품 위치 확인",
+                "situation": "비품 위치 확인",
+                "task": "",
+                "team_action": "",
+                "action": "창고 선반 라벨 위치만 메모함",
+                "result": "",
+                "goal": "",
+                "actual": "",
+                "unit": "",
+                "source_quote": "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함",
+            },
+        ],
+        "reject": False,
+    }
+    s_import = ReviewService(client=client_for(split_payload))
+    assert s_import.run(P[0], "import", memo) == "IMPORT"
+    imports = s_import.imports_view()
+    assert len(imports) == 3
+    assert [item["slot"] for item in imports] == [P[0], P[1], "사용 안 함"]
+    assert s_import.r.entries[P[0]].title == "증빙 목록 대조"
+    assert s_import.r.entries[P[0]].body
+    assert s_import.r.entries[P[1]].title == "반품 표식 정비"
+    assert s_import.r.entries[P[1]].body
+
+    s_chat = ReviewService(client=client_for(analysis(multiple=True)))
+    with pytest.raises(ValueError, match="먼저 작성"):
+        s_chat.run(P[0], text="자산 실사와 채용 면접을 진행했습니다.")

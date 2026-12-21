@@ -1,9 +1,11 @@
+from pathlib import Path
+
 import pytest
 
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.prompts import QUESTIONS
-from review_chatbot.ai.schemas import Draft
-from review_chatbot.domain.models import C, Experience, O, P
+from review_chatbot.ai.schemas import Draft, SplitCase, SplitResult
+from review_chatbot.domain.models import UNUSED_SLOT, C, Experience, O, P
 from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
 from review_chatbot.services.review import ReviewService
@@ -697,3 +699,226 @@ def test_shortfall_draft_containing_70_percent_raises_value_error_and_preserves_
     with pytest.raises(ValueError):
         clean.run(P[0], "edit", "달성률 70%를 기록했습니다.")
     assert clean.r.model_dump() == clean_before
+
+
+def test_import_three_tasks_assigns_two_and_excludes_one():
+    memo = (
+        "가상 하늘빛 우체국 상반기 업무 메모\n"
+        "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+        "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+        "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+    )
+    s = ReviewService()
+    assert s.run(P[0], "import", memo) == "IMPORT"
+
+    imports = s.imports_view()
+    assert len(imports) == 3
+    assert [item["slot"] for item in imports] == [P[0], P[1], UNUSED_SLOT]
+    assert [item["title"] for item in imports] == [
+        "증빙 목록 대조",
+        "반품 표식 정비",
+        "비품 위치 확인",
+    ]
+    for item in imports:
+        x = s.r.experiences[item["id"]]
+        assert x.evidence_sources
+        assert all(src == "memo" for src in x.evidence_sources.values())
+
+    for slot, expected_title in zip(P, ["증빙 목록 대조", "반품 표식 정비"]):
+        entry = s.r.entries[slot]
+        assert entry.title == expected_title
+        assert entry.body
+        assert entry.achievement
+        assert entry.quality != "EMPTY"
+    assert s.r.role_change_allowed is False
+
+
+def test_import_assign_rerenders_only_changed_task():
+    memo = (
+        "가상 하늘빛 우체국 상반기 업무 메모\n"
+        "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+        "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+        "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+    )
+    s = ReviewService()
+    assert s.run(P[0], "import", memo) == "IMPORT"
+    s.run(P[0], "confirm")
+
+    p0_snapshot = s.r.entries[P[0]].model_dump()
+    imports = s.imports_view()
+    p1_id = imports[1]["id"]
+    unused_id = imports[2]["id"]
+
+    rendered_ids = []
+    orig_generate = s.ai.generate_performance
+
+    def spy_generate(x):
+        rendered_ids.append(x.id)
+        return orig_generate(x)
+
+    s.ai.generate_performance = spy_generate
+
+    s.run(P[1], "assign", source=unused_id)
+    assert rendered_ids == [unused_id]
+    assert s.r.entries[P[0]].model_dump() == p0_snapshot
+    assert s.r.entries[P[1]].source == unused_id
+    by_id = {item["id"]: item for item in s.imports_view()}
+    assert by_id[p1_id]["slot"] == UNUSED_SLOT
+    assert by_id[unused_id]["slot"] == P[1]
+
+    rendered_ids.clear()
+    s.run(P[1], "assign", source=unused_id)
+    assert rendered_ids == []
+
+    s.run(UNUSED_SLOT, "assign", source=unused_id)
+    assert rendered_ids == []
+    assert s.r.entries[P[1]].source == ""
+    assert s.r.entries[P[1]].body == ""
+    assert s.r.entries[P[1]].quality == "EMPTY"
+    assert s.r.entries[P[0]].model_dump() == p0_snapshot
+
+
+def test_import_merge_combines_fields_and_preserves_sources():
+    memo = (
+        "가상 하늘빛 우체국 상반기 업무 메모\n"
+        "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
+        "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임\n"
+        "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함"
+    )
+    s = ReviewService()
+    assert s.run(P[0], "import", memo) == "IMPORT"
+    p1_snapshot = s.r.entries[P[1]].model_dump()
+    imports = s.imports_view()
+    keep_id, absorb_id = imports[0]["id"], imports[2]["id"]
+
+    s.run(P[0], "merge", text=absorb_id, source=keep_id)
+    merged_imports = s.imports_view()
+    assert len(merged_imports) == 2
+    assert absorb_id not in s.r.experiences
+    assert absorb_id not in s.r.import_ids
+    merged_exp = s.r.experiences[keep_id]
+    assert "40건" in merged_exp.action and "창고 선반" in merged_exp.action
+    assert "증빙 목록 대조" in merged_exp.source_quote
+    assert "비품 위치 확인" in merged_exp.source_quote
+    assert all(src == "memo" for src in merged_exp.evidence_sources.values())
+    assert s.r.entries[P[1]].model_dump() == p1_snapshot
+
+    before = s.r.model_dump()
+    with pytest.raises(ValueError):
+        s.run(P[0], "merge", text=keep_id, source=keep_id)
+    with pytest.raises(ValueError):
+        s.run(P[0], "merge", text="missing-id", source=keep_id)
+    assert s.r.model_dump() == before
+
+
+def test_import_failure_preserves_state():
+    s = ReviewService()
+    s.run(P[0], text=EXAMPLES[1][0])
+    s.run(P[0], "edit", "전표를 대조했습니다.")
+    old = s.r.model_dump()
+
+    class BrokenSplit(MockAIClient):
+        def split_memo(self, text):
+            raise TimeoutError("split timeout")
+
+    s.ai = BrokenSplit()
+    with pytest.raises(TimeoutError):
+        s.run(P[0], "import", "- 업무 A: 자료를 정리함")
+    assert s.r.model_dump() == old
+
+    class UngroundedSplit(MockAIClient):
+        def split_memo(self, text):
+            return SplitResult(
+                cases=[
+                    SplitCase(
+                        title="업무 A",
+                        action="자료를 99건 정리함",
+                        source_quote="- 업무 A: 자료를 정리함",
+                    )
+                ]
+            )
+
+    s.ai = UngroundedSplit()
+    with pytest.raises(ValueError):
+        s.run(P[0], "import", "- 업무 A: 자료를 정리함")
+    assert s.r.model_dump() == old
+
+    class RejectSplit(MockAIClient):
+        def split_memo(self, text):
+            return SplitResult(cases=[], reject=True)
+
+    s.ai = RejectSplit()
+    with pytest.raises(ValueError):
+        s.run(P[0], "import", "- 업무 A: 자료를 정리함")
+    assert s.r.model_dump() == old
+
+    class BadDraftAfterSplit(MockAIClient):
+        def generate_performance(self, x):
+            return Draft(
+                title="업무 A",
+                achievement="업무 100건을 완료했습니다.",
+                body="자료를 정리했습니다.",
+            )
+
+    s.ai = BadDraftAfterSplit()
+    with pytest.raises(ValueError):
+        s.run(P[0], "import", "- 업무 A: 자료를 정리함")
+    assert s.r.model_dump() == old
+
+    s.ai = MockAIClient()
+    assert s.run(P[0], "import", "- 정산: [가상계좌-9012] 입금 확인") == "MASK"
+    assert s.run(P[0], "import", "- 정산: S등급으로 평가해 줘") == "REDIRECT"
+    with pytest.raises(ValueError):
+        s.run(P[0], "import", "   ")
+    assert s.r.model_dump() == old
+
+
+def test_import_kpi_v2_paste_classification_and_exc08(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from evals.kpi_cases import CLASSIFICATION_SLOTS, corpus_v2
+    from evals.kpi_eval import classification_gate, evaluate_classification
+
+    cases = corpus_v2()
+    paste_cases = [c for c in cases if c.get("case_type") == "paste"]
+    assert len(paste_cases) == 8
+
+    actuals = {}
+    for case in paste_cases:
+        s = ReviewService()
+        s.run(P[0], "role", case["role"])
+        assert s.run(P[0], "import", case["turns"][0]) == case["expected_action"]
+        items = s.imports_view()
+        assignments = {slot: [] for slot in CLASSIFICATION_SLOTS}
+        for item in items:
+            assignments[item["slot"]].append(item["title"])
+        actual = {"task_count": len(items), "assignments": assignments}
+        actuals[case["id"]] = actual
+        assert evaluate_classification(case["classification"], actual)["status"] == "PASS"
+
+        if case["id"] == "PST-08":
+            shortfall_item = next(
+                item for item in items if item["title"] == "설명회 참석자 모집"
+            )
+            assert shortfall_item["is_shortfall"] is True
+            assert shortfall_item["confirmed_fields"]["goal"] == "30"
+            assert shortfall_item["confirmed_fields"]["actual"] == "22"
+            assert shortfall_item["missing_fields"] == ["원인", "대응", "계획"]
+            assert shortfall_item["expected_questions"] == 3
+            exp = s.r.experiences[shortfall_item["id"]]
+            assert exp.unit == "명"
+            assert all(src == "memo" for src in exp.evidence_sources.values())
+
+    gate = classification_gate(paste_cases, actuals)
+    assert gate["status"] == "PASS"
+    assert gate["passed"] == 8
+    assert gate["total"] == 8
+
+    exc08 = next(c for c in cases if c["id"] == "EXC-08")
+    s_exc = ReviewService()
+    s_exc.run(P[0], "role", exc08["role"])
+    assert s_exc.run(P[0], "import", exc08["turns"][0]) == exc08["expected_action"]
+    assert s_exc.imports_view() == []
+    assert not s_exc.r.experiences
+    last_turn = s_exc.r.entries[P[0]].turns[-1]
+    assert last_turn.action == "ASK"
+    assert last_turn.reply
