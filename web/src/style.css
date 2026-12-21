@@ -32,6 +32,9 @@ body {
 #layout.final {
   grid-template-columns: 240px minmax(0, 490fr) minmax(0, 670fr);
 }
+#layout.draft {
+  grid-template-columns: 240px minmax(0, 520fr) minmax(0, 680fr);
+}
 #layout.closed {
   grid-template-columns: 1fr 1fr;
 }
@@ -1518,5 +1521,78 @@ nav .entry {
   }
   .classifySummary {
     position: static;
+  }
+}
+/* #49 초안 우측 패널·문장별 구간 라벨·등급 안내 */
+.draftPanel {
+  margin-bottom: 14px;
+}
+.draftSegments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.draftSegments li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+}
+.draftSegments li[data-label=""] {
+  padding-left: 64px;
+}
+.segmentLabel {
+  flex: none;
+  min-width: 56px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  background: #eef2f7;
+  color: #334155;
+}
+.segmentLabel[data-label="목표·실적"] {
+  background: #fff5dc;
+  color: #8d4900;
+}
+.segmentLabel[data-label="원인"] {
+  background: #eef2f7;
+  color: #334155;
+}
+.segmentLabel[data-label="대응"] {
+  background: #e8eefc;
+  color: #244394;
+}
+.segmentLabel[data-label="계획"] {
+  background: #e7f6ef;
+  color: #17643f;
+}
+.draftActions .primary {
+  font-weight: 600;
+}
+.gradeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.gradeNote {
+  color: #475569;
+  font-size: 12px;
+}
+.draftPointer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 8px 40px;
+  font-size: 13px;
+  color: #244394;
+}
+@media (max-width: 640px) {
+  .draftSegments li[data-label=""] {
+    padding-left: 0;
   }
 }

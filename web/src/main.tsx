@@ -27,6 +27,7 @@ import {
   SessionExpired,
   type AchievementRate,
   type Data,
+  type DraftSegment,
   type Entry,
   type EvidenceSource,
   type Experience,
@@ -36,6 +37,7 @@ import {
 import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
+const GRADE_NOTE = "등급은 본인이 선택합니다. AI는 추천하지 않습니다.";
 const writingRoles = ["팀원", "직책자"] as const;
 export type StartMethod = "paste" | "chat";
 export type AppMode =
@@ -111,6 +113,44 @@ function ReviewText({ item }: { item: Entry }) {
       )}
       <h5>셀프 코멘트</h5>
       <p>{item.body || "아직 작성하지 않았습니다."}</p>
+    </div>
+  );
+}
+// 미달 초안의 문장별 구간 라벨은 서버 draft_segments를 그대로 씁니다.
+// 화면에서 문장을 다시 나누거나 라벨을 추측하지 않고, label이 null인 문장은 라벨 없이 보여 줍니다.
+function DraftText({
+  item,
+  segments,
+}: {
+  item: Entry;
+  segments: DraftSegment[] | null;
+}) {
+  return (
+    <div className="reviewText draftText">
+      {item.title && <strong>{item.title}</strong>}
+      {item.achievement && (
+        <>
+          <h5>주요 성과 및 실적</h5>
+          <p>{item.achievement}</p>
+        </>
+      )}
+      <h5>셀프 코멘트</h5>
+      {segments?.length ? (
+        <ol className="draftSegments" aria-label="셀프 코멘트 문장별 구간">
+          {segments.map((segment, index) => (
+            <li key={index} data-label={segment.label ?? ""}>
+              {segment.label && (
+                <span className="segmentLabel" data-label={segment.label}>
+                  {segment.label}
+                </span>
+              )}
+              <span className="segmentText">{segment.text}</span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p>{item.body || "아직 작성하지 않았습니다."}</p>
+      )}
     </div>
   );
 }
@@ -1408,6 +1448,9 @@ function App() {
     }
   }
   const hasReview = hasWork(data);
+  // 초안이 생기면 3단(draft) 레이아웃으로 바꾸고 초안을 우측 패널에 둡니다.
+  const drafting = mode === "chat" && Boolean(e.body);
+  const segments = data.draft_segments?.[key] ?? null;
   const layout = home
     ? "home"
     : pasting
@@ -1418,7 +1461,9 @@ function App() {
         ? "edit"
         : final
           ? "final"
-          : "chat";
+          : drafting
+            ? "chat draft"
+            : "chat";
   const mockBadgeLabel =
     data.provider === "mock"
       ? preview
@@ -1430,6 +1475,11 @@ function App() {
     (k) => entries[k].status !== "CONFIRMED" || entries[k].proposal,
   );
   const ready = e.status === "CONFIRMED" && !e.proposal;
+  const draftHeading = ready
+    ? "확정 문안"
+    : e.status === "NEEDS_REVIEW"
+      ? "재검토 문안"
+      : "초안";
   const asking = e.turns[e.turns.length - 1]?.action === "ASK";
   const remaining = data.remaining_questions?.[key] ?? 0;
   const entrySources: Record<string, EvidenceSource> =
@@ -1507,12 +1557,12 @@ function App() {
       ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
       : ready
         ? suggested.length
-          ? "이 경험을 역량 코멘트에도 쓸 수 있습니다. 문안 아래에서 선택하세요."
+          ? "이 경험을 역량 코멘트에도 쓸 수 있습니다. 대화 아래 목록에서 선택하세요."
           : next
             ? `확정한 문안입니다. 다음은 ${next} 차례입니다.`
             : "모든 항목을 확정했습니다. 최종 검토로 이동하세요."
         : e.proposal
-          ? "AI 수정 제안이 있습니다. 문안 아래 '수정 제안 검토'에서 적용 여부를 정하세요."
+          ? "AI 수정 제안이 있습니다. 초안 패널의 '수정 제안 검토'에서 적용 여부를 정하세요."
           : asking
             ? isShortfall && isShortfallGap(latestAsked)
               ? shortfallHints[latestAsked]
@@ -1525,10 +1575,10 @@ function App() {
                 ? key === overall
                   ? e.quality === "PARTIAL"
                     ? "확정한 항목 범위로 만든 임시 요약입니다. 항목을 더 확정한 뒤 다시 생성하거나 '현재 내용으로 완료'를 누르세요."
-                    : "종합 코멘트를 확인하고 '문안 확정'을 누르세요. 고칠 점은 '더보기'의 '직접 수정'을 쓰세요."
+                    : "초안 패널의 종합 코멘트를 확인하고 '확정하고 다음으로'를 누르세요. 고칠 점은 '직접 수정'을 쓰세요."
                   : e.quality === "PARTIAL"
                     ? "일부 근거로 만든 초안입니다. 아래 입력창에 내용을 보완하거나 '현재 내용으로 완료'를 누르세요."
-                    : "초안을 확인하고 '문안 확정'을 누르세요. 고칠 점은 아래 입력창에 적으면 됩니다."
+                    : "초안 패널의 문안을 확인하고 '확정하고 다음으로'를 누르세요. 고칠 점은 아래 입력창에 적어도 됩니다."
                 : key === overall
                   ? canSummarize
                     ? "'종합 생성'을 누르면 확정한 성과와 역량으로 종합 코멘트를 만듭니다."
@@ -1536,6 +1586,29 @@ function App() {
                   : skill && !e.source
                     ? "확정한 성과 경험을 골라 이 역량의 근거로 쓰거나, 새 사례를 입력하세요."
                     : "업무 경험을 자유롭게 입력하세요. 부족한 내용은 AI가 질문합니다.";
+  const gradePicker = (
+    <article className="gradePicker">
+      <h5>작성자 선택 등급</h5>
+      <div className="gradeRow">
+        <select
+          value={e.grade || ""}
+          aria-label="등급"
+          aria-describedby="grade-note"
+          onChange={(ev) => act("grade", ev.target.value)}
+        >
+          <option value="">미선택</option>
+          {Object.keys(grades).map((code) => (
+            <option key={code} value={code}>
+              {gradeLabel(key, code)}
+            </option>
+          ))}
+        </select>
+        <small id="grade-note" className="gradeNote">
+          {GRADE_NOTE}
+        </small>
+      </div>
+    </article>
+  );
   return (
     <div
       className={layout + (closed ? " closed" : "")}
@@ -2091,82 +2164,10 @@ function App() {
               );
             })}
             {e.body && (
-              <div className="bot">
-                <i className="pen">
-                  <FilePenLine />
-                </i>
-                <article className={ready ? "confirmedCard" : "light"}>
-                  <em className="right">{status(e)}</em>
-                  <h5 className="blue">
-                    {key} ·{" "}
-                    {ready
-                      ? "확정 문안"
-                      : e.status === "NEEDS_REVIEW"
-                        ? "재검토 문안"
-                        : "작성 중인 문안"}
-                  </h5>
-                  <ReviewText item={e} />
-                  <div className="cardActions">
-                    {e.proposal ? (
-                      <button
-                        className="primary"
-                        onClick={() => go(key, "edit")}
-                      >
-                        수정 제안 검토
-                      </button>
-                    ) : ready ? (
-                      !suggested.length && (
-                        <button
-                          className="primary"
-                          onClick={() => (next ? go(next) : go(key, "final"))}
-                        >
-                          {next ? next + " 작성하기" : "최종 검토로 이동"}{" "}
-                          <ArrowRight />
-                        </button>
-                      )
-                    ) : (
-                      <button
-                        disabled={
-                          x?.conflict ||
-                          (key === overall && e.status === "NEEDS_REVIEW")
-                        }
-                        className="primary"
-                        onClick={() =>
-                          act(e.quality === "PARTIAL" ? "accept" : "confirm")
-                        }
-                      >
-                        {e.quality === "PARTIAL"
-                          ? "현재 내용으로 완료"
-                          : "문안 확정"}
-                      </button>
-                    )}
-                    <details className="more">
-                      <summary>더보기</summary>
-                      <div className="actions">
-                        <button onClick={() => copy(e.body)}>
-                          <Copy /> 코멘트 복사
-                        </button>
-                        {e.achievement && (
-                          <button onClick={() => copy(formatted(e))}>
-                            성과 전체 복사
-                          </button>
-                        )}
-                        <button onClick={() => go(key, "edit")}>
-                          직접 수정
-                        </button>
-                        <button onClick={() => act("revise")}>
-                          AI 개선 요청
-                        </button>
-                        {x && (
-                          <button onClick={() => act("feedback")}>
-                            AI 피드백 받기
-                          </button>
-                        )}
-                      </div>
-                    </details>
-                  </div>
-                </article>
-              </div>
+              <p className="draftPointer" role="note">
+                <FilePenLine aria-hidden="true" /> {key} {draftHeading}은 초안
+                패널에서 확인하세요.
+              </p>
             )}
             {ready && suggested.length > 0 && (
               <article className="links">
@@ -2307,9 +2308,79 @@ function App() {
         ) : (
           <>
             <strong>
-              {key} · {ready ? "확정 근거" : "수집 정보"}
-              <em className="right">셀프 평가</em>
+              {key} ·{" "}
+              {drafting ? draftHeading : ready ? "확정 근거" : "수집 정보"}
+              <em className="right">{drafting ? status(e) : "셀프 평가"}</em>
             </strong>
+            {drafting && (
+              <article
+                className={"draftPanel" + (ready ? " confirmedCard" : "")}
+                aria-label={`${key} ${draftHeading}`}
+              >
+                <DraftText item={e} segments={segments} />
+                <div className="cardActions draftActions">
+                  {e.proposal ? (
+                    <button
+                      className="primary"
+                      onClick={() => go(key, "edit")}
+                    >
+                      수정 제안 검토
+                    </button>
+                  ) : ready ? (
+                    !suggested.length && (
+                      <button
+                        className="primary"
+                        onClick={() => (next ? go(next) : go(key, "final"))}
+                      >
+                        {next ? next + " 작성하기" : "최종 검토로 이동"}{" "}
+                        <ArrowRight />
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      disabled={
+                        x?.conflict ||
+                        (key === overall && e.status === "NEEDS_REVIEW")
+                      }
+                      className="primary"
+                      onClick={() =>
+                        act(e.quality === "PARTIAL" ? "accept" : "confirm")
+                      }
+                    >
+                      {e.quality === "PARTIAL"
+                        ? "현재 내용으로 완료"
+                        : "확정하고 다음으로"}{" "}
+                      <ArrowRight />
+                    </button>
+                  )}
+                  <button onClick={() => go(key, "edit")}>
+                    <FilePenLine /> 직접 수정
+                  </button>
+                  <button onClick={() => act("revise")}>
+                    <Sparkles /> AI에게 수정 요청
+                  </button>
+                  <details className="more">
+                    <summary>더보기</summary>
+                    <div className="actions">
+                      <button onClick={() => copy(e.body)}>
+                        <Copy /> 코멘트 복사
+                      </button>
+                      {e.achievement && (
+                        <button onClick={() => copy(formatted(e))}>
+                          성과 전체 복사
+                        </button>
+                      )}
+                      {x && (
+                        <button onClick={() => act("feedback")}>
+                          AI 피드백 받기
+                        </button>
+                      )}
+                    </div>
+                  </details>
+                </div>
+              </article>
+            )}
+            {drafting && gradePicker}
             {skill && (
               <article>
                 <h5>행동평가기준 · 예시</h5>
@@ -2384,22 +2455,7 @@ function App() {
                 </ul>
               </article>
             )}
-            <article>
-              <h5>작성자 선택 등급</h5>
-              <select
-                value={e.grade || ""}
-                aria-label="등급"
-                onChange={(ev) => act("grade", ev.target.value)}
-              >
-                <option value="">미선택</option>
-                {Object.keys(grades).map((code) => (
-                  <option key={code} value={code}>
-                    {gradeLabel(key, code)}
-                  </option>
-                ))}
-              </select>
-              　본인 선택
-            </article>
+            {!drafting && gradePicker}
             {performances.includes(key) && linked(key).length > 0 && (
               <article>
                 <h5>이 경험으로 작성한 역량</h5>
