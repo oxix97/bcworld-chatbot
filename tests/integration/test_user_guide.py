@@ -196,6 +196,20 @@ def test_user_guide_notes_downward_paste_guide_copy():
     assert "`피평가자가 직접 한 일과 결과`" not in GUIDE
 
 
+def test_user_guide_shows_five_stages_and_progress_count():
+    """#43 가이드의 단계 이름 순서와 진행 문구의 항목 수가 화면·API와 맞는다."""
+    section = GUIDE[GUIDE.index("## 4. 부족한 내용 답하기") : GUIDE.index("## 5. 목표 미달성 가이드")]
+    labels = ("경험 입력", "성과 정리", "역량 정리", "종합평가", "최종 검토")
+    positions = [section.index(f"`{label}`") for label in labels]
+    assert positions == sorted(positions)
+    for old in ("`성과 작성`", "`역량 작성`", "`종합 작성`", "`전체 작성 현황`", "네 단계"):
+        assert old not in GUIDE, old
+    client = TestClient(app)
+    total = len(client.get(URL).json()["review"]["entries"])
+    assert f"`작성할 평가 항목 {total}개`" in GUIDE
+    assert f"`평가 항목 {total}개 중 1개 완료`" in GUIDE
+
+
 def test_user_guide_states_scope_and_grade_principle():
     for phrase in (
         GRADE_NOTE,
