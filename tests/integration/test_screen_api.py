@@ -346,6 +346,7 @@ def test_preview_json_matches_api_contract():
     assert preview["evidence_sources"] == initial["evidence_sources"]
     assert preview["remaining_questions"] == initial["remaining_questions"]
     assert preview["achievement_rates"] == initial["achievement_rates"]
+    assert preview["draft_segments"] == initial["draft_segments"]
     assert preview["examples"] == {}
 
 
@@ -602,3 +603,51 @@ def test_paste_demo_example_imports_cleanly_via_api():
     after = client.get(URL).json()
     assert after["imports"] == before["imports"]
     assert after["review"] == before["review"]
+
+
+SHF_TURNS = (
+    "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다.",
+    "원인은 행사 일주일 전에만 공지를 올려 일정 조율이 어려웠던 점이었습니다.",
+    "제가 참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락을 했습니다.",
+    "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다.",
+)
+
+
+def test_api_returns_shortfall_draft_segments_in_order():
+    client = TestClient(app)
+    initial = client.get(URL).json()
+    assert initial["draft_segments"] == {k: None for k in P + C}
+    for text in SHF_TURNS:
+        data = client.post(URL, json={"key": P[0], "op": "chat", "text": text}).json()
+    segments = data["draft_segments"][P[0]]
+    assert [s["label"] for s in segments] == ["목표·실적", "원인", "대응", "계획"]
+    body = data["review"]["entries"][P[0]]["body"]
+    assert " ".join(s["text"] for s in segments) == body
+    assert data["draft_segments"][P[1]] is None
+    assert all(data["draft_segments"][k] is None for k in C)
+    assert data["achievement_rates"][P[0]]["rate"] == 70.0
+    assert "70" not in body
+
+
+def test_api_segments_mark_user_sentence_unlabeled_after_edit():
+    client = TestClient(app)
+    client.get(URL)
+    for text in SHF_TURNS:
+        data = client.post(URL, json={"key": P[0], "op": "chat", "text": text}).json()
+    body = data["review"]["entries"][P[0]]["body"]
+    edited = body + " 참여 현황을 매주 공유했습니다."
+    data = client.post(URL, json={"key": P[0], "op": "edit", "text": edited}).json()
+    labels = [s["label"] for s in data["draft_segments"][P[0]]]
+    assert labels == ["목표·실적", "원인", "대응", "계획", None]
+
+
+def test_api_rejects_shortfall_edit_without_goal_actual_sentence():
+    client = TestClient(app)
+    client.get(URL)
+    for text in SHF_TURNS:
+        client.post(URL, json={"key": P[0], "op": "chat", "text": text})
+    res = client.post(
+        URL, json={"key": P[0], "op": "edit", "text": " ".join(SHF_TURNS[1:])}
+    )
+    assert res.status_code == 400
+    assert "목표와 실적" in res.json()["detail"]
