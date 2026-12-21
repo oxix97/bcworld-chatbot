@@ -133,6 +133,21 @@ const status = (e: Entry) =>
       : e.body || e.turns.length
         ? "작성 중"
         : "작성 전";
+// 평가 항목 진행(#43). 평가 항목은 리뷰 entries의 키 전부이고, 확정했고 남은 수정 제안이
+// 없는 항목을 완료로 셉니다. 항목 수를 코드에 고정하지 않습니다. 최종 검토 진행 링(#52)도 이 값을 씁니다.
+export const isSettled = (item: Entry) =>
+  item.status === "CONFIRMED" && !item.proposal;
+export type ReviewProgress = { done: number; total: number };
+export function reviewProgress(
+  entries: Record<string, Entry>,
+): ReviewProgress {
+  const items = Object.values(entries);
+  return { done: items.filter(isSettled).length, total: items.length };
+}
+export const progressLabel = ({ done, total }: ReviewProgress) =>
+  done === 0
+    ? `작성할 평가 항목 ${total}개`
+    : `평가 항목 ${total}개 중 ${done}개 완료`;
 export type OverallScopeRow = {
   key: string;
   evidence: string;
@@ -1480,7 +1495,7 @@ function App() {
       ? "개선필요"
       : (grades[code as keyof typeof grades] ?? "미선택");
   const performances = keys.filter((k) => k !== overall && !active.includes(k));
-  const total = keys.filter((k) => entries[k].status === "CONFIRMED").length;
+  const progress = reviewProgress(entries);
   const sourceOf = (k: string) =>
     performances.find(
       (p) => entries[p].source && entries[p].source === entries[k].source,
@@ -1489,15 +1504,22 @@ function App() {
   const complete = keys.every(
     (k) => entries[k].status === "CONFIRMED" && !entries[k].proposal,
   );
-  const settled = (k: string) =>
-    entries[k].status === "CONFIRMED" && !entries[k].proposal;
+  const settled = (k: string) => isSettled(entries[k]);
+  // 작성 단계 5개(#43). 경험 입력은 성과 슬롯에 경험이 연결됐는지(source), 나머지는 확정(settled)으로 봅니다.
+  const entered = (k: string) => Boolean(entries[k].source);
   const stages = [
-    { label: "성과 작성", list: performances },
-    { label: "역량 작성", list: active },
-    { label: "종합 작성", list: [overall] },
-    { label: "최종 검토", list: [] as string[] },
+    { label: "경험 입력", list: performances, isDone: entered },
+    { label: "성과 정리", list: performances, isDone: settled },
+    { label: "역량 정리", list: active, isDone: settled },
+    { label: overall, list: [overall], isDone: settled },
+    { label: "최종 검토", list: [] as string[], isDone: settled },
   ];
-  const stage = final ? 3 : stages.findIndex(({ list }) => list.includes(key));
+  const reviewStage = stages.length - 1;
+  const stage = final
+    ? reviewStage
+    : pasting || classifying || (performances.includes(key) && !entered(key))
+      ? 0
+      : stages.findIndex(({ list }, i) => i > 0 && list.includes(key));
   // 확정한 성과에서 추천된 역량 중 아직 사례가 연결되지 않은 것
   const suggested = (recommendations[key] || []).filter(
     (s) => !entries[s].source,
@@ -1715,7 +1737,7 @@ function App() {
   const historyStatus = (option: EvaluationStage) =>
     option === evaluationStage
       ? hasReview
-        ? `현재 세션에서 작성 중 · ${total}/${keys.length} 확정`
+        ? `현재 세션에서 작성 중 · ${progressLabel(progress)}`
         : "선택한 단계 · 아직 작성 이력이 없습니다."
       : option !== SELF_STAGE && !lead
         ? "직책자 역할에서 고를 수 있습니다."
@@ -1953,34 +1975,32 @@ function App() {
         ) : (
           <>
             <div className="tracker" aria-live="polite">
-              <b>{done ? "검토 완료" : "전체 작성 현황"}</b>
-              <b className="right">
-                {total}/{keys.length}
-              </b>
+              <b>{progressLabel(progress)}</b>
               <progress
-                max={keys.length}
-                value={total}
-                aria-label="전체 작성 현황"
+                max={progress.total}
+                value={progress.done}
+                aria-label={progressLabel(progress)}
               />
-              <small>문안을 확정하면 완료로 바뀝니다.</small>
+              <small>
+                {done ? "검토 완료" : "문안을 확정하면 완료로 바뀝니다."}
+              </small>
             </div>
             {[
-              { label: "성과평가", list: performances },
-              { label: "역량평가", list: active },
+              { label: "성과 정리", list: performances },
+              { label: "역량 정리", list: active },
               { label: "종합평가", list: [overall] },
-            ].map(({ label, list }) => (
-              <div key={label} className="group">
+            ].map(({ label, list }) => {
+              const skills = list === active;
+              const heading = (
                 <h5>
+                  {skills && <ChevronDown className="groupToggle" />}
                   {label}
                   <span className="right">
-                    {
-                      list.filter((k) => entries[k].status === "CONFIRMED")
-                        .length
-                    }
-                    /{list.length}
+                    {list.filter(settled).length}/{list.length}
                   </span>
                 </h5>
-                {list.map((k) => {
+              );
+              const rows = list.map((k) => {
                   const item = entries[k],
                     source = sourceOf(k);
                   const note = performances.includes(k)
@@ -2001,12 +2021,33 @@ function App() {
                     >
                       <span>{k}</span>
                       <small data-state={item.status}>{status(item)}</small>
-                      {note && <small className="itemNote">{note}</small>}
+                      {note && (
+                        <small
+                          className={
+                            "itemNote" +
+                            (performances.includes(k) ? " workTitle" : "")
+                          }
+                          title={note}
+                        >
+                          {note}
+                        </small>
+                      )}
                     </button>
                   );
-                })}
-              </div>
-            ))}
+                });
+              // 역량 정리는 역량 수가 늘어도 메뉴가 길어지지 않게 접을 수 있습니다(#43).
+              return skills ? (
+                <details key={label} className="group skillGroup" open>
+                  <summary>{heading}</summary>
+                  {rows}
+                </details>
+              ) : (
+                <div key={label} className="group">
+                  {heading}
+                  {rows}
+                </div>
+              );
+            })}
             <button
               className={"row " + (final ? "active" : "")}
               onClick={() => go(key, "final")}
@@ -2068,12 +2109,14 @@ function App() {
             </small>
           )}
         </header>
-        {!startScreen && (
+        {!home && (
           <div className="guide">
             <ol className="steps" aria-label="작성 단계">
-              {stages.map(({ label, list }, i) => {
-                const finished = i === 3 ? done : list.every((k) => settled(k));
-                const target = list.find((k) => !settled(k)) ?? list[0];
+              {stages.map(({ label, list, isDone }, i) => {
+                const finished =
+                  i === reviewStage ? done : list.every((k) => isDone(k));
+                // 단계의 첫 미완료 항목. 모두 끝났으면 첫 항목으로 이동합니다.
+                const target = list.find((k) => !isDone(k)) ?? list[0];
                 return (
                   <li
                     key={label}
@@ -2085,18 +2128,26 @@ function App() {
                   >
                     <button
                       disabled={busy}
-                      onClick={() => (i === 3 ? go(key, "final") : go(target))}
+                      onClick={() =>
+                        i === reviewStage
+                          ? go(key, "final")
+                          : i === 0 && (pasting || classifying)
+                            ? undefined
+                            : go(target)
+                      }
                     >
                       <b>{finished ? <Check /> : i + 1}</b>
-                      {label}
+                      <span className="stepLabel">{label}</span>
                     </button>
                   </li>
                 );
               })}
             </ol>
-            <p className="hint" aria-live="polite">
-              <Info /> {hint}
-            </p>
+            {!pasting && !classifying && (
+              <p className="hint" aria-live="polite">
+                <Info /> {hint}
+              </p>
+            )}
           </div>
         )}
         {import.meta.env.MODE === "preview" && (
