@@ -2,6 +2,9 @@
 
 from fastapi.testclient import TestClient
 
+from review_chatbot import api
+from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.ai.schemas import Draft
 from review_chatbot.api import app
 from review_chatbot.domain.models import C, O, P
 from review_chatbot.examples import EXAMPLES
@@ -216,3 +219,114 @@ def test_evidence_sources_and_remaining_questions_api():
     reset = client.delete(URL).json()
     assert all(v == {} for v in reset["evidence_sources"].values())
     assert all(v == 0 for v in reset["remaining_questions"].values())
+
+
+def test_achievement_rates_api_response_and_grounding_rejection():
+    client = TestClient(app)
+    initial = client.get(URL).json()
+    expected_keys = set(P + C)
+    assert set(initial["achievement_rates"]) == expected_keys
+    assert all(v is None for v in initial["achievement_rates"].values())
+
+    t1 = "가상 하늘빛 우체국 안내 설명회 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다."
+    t2 = "행사 일주일 전에만 공지를 올려 일정 조율이 어려웠습니다."
+    t3 = "참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락했습니다."
+    t4 = "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다."
+    t5 = "실적을 45명으로 정정합니다."
+    t6 = "목표를 0명으로 정정합니다."
+
+    class ApiShortfallStub(MockAIClient):
+        def __init__(self):
+            self.inject_percent = False
+            self.steps = {
+                t1: {
+                    "situation": t1,
+                    "action": "지연 원인을 분석해 사전 안내를 보완했습니다.",
+                    "goal": "40",
+                    "actual": "28",
+                    "unit": "명",
+                },
+                t2: {"cause": t2},
+                t3: {"response": t3, "empty_response": False},
+                t4: {"plan": t4},
+                t5: {"actual": "45"},
+                t6: {"goal": "0"},
+            }
+
+        def extract_evidence(self, x, text):
+            if updates := self.steps.get(text):
+                for field, value in updates.items():
+                    setattr(x, field, value)
+                return x
+            return super().extract_evidence(x, text)
+
+        def generate_performance(self, x):
+            if self.inject_percent:
+                return Draft(
+                    title="안내 설명회 모집 개선",
+                    achievement="목표 40명 대비 실제 28명이 참석했습니다.",
+                    body="목표 40명 대비 실제 28명으로 달성률 70%를 기록했습니다.",
+                )
+            return super().generate_performance(x)
+
+    stub = ApiShortfallStub()
+    api.sessions[client.cookies["bc_review"]][1].ai = stub
+
+    turn1 = send(client, P[0], "chat", t1)
+    assert turn1["achievement_rates"][P[0]] == {
+        "goal": 40.0,
+        "actual": 28.0,
+        "unit": "명",
+        "rate": 70.0,
+        "shortfall": True,
+    }
+    assert all(
+        turn1["achievement_rates"][k] is None for k in expected_keys - {P[0]}
+    )
+
+    send(client, P[0], "chat", t2)
+    send(client, P[0], "chat", t3)
+    draft_res = send(client, P[0], "chat", t4)
+    draft_entry = draft_res["review"]["entries"][P[0]]
+    assert draft_entry["turns"][-1]["action"] == "DRAFT"
+    for field_text in (
+        draft_entry["title"],
+        draft_entry["achievement"],
+        draft_entry["body"],
+    ):
+        assert "70%" not in field_text
+        assert "%" not in field_text
+
+    confirmed = send(client, P[0], "confirm")
+    assert confirmed["achievement_rates"][P[0]] == {
+        "goal": 40.0,
+        "actual": 28.0,
+        "unit": "명",
+        "rate": 70.0,
+        "shortfall": True,
+    }
+
+    linked = send(client, C[0], "link", source=P[0])
+    assert linked["achievement_rates"][C[0]] == linked["achievement_rates"][P[0]]
+
+    revised = send(client, P[0], "chat", t5)
+    expected_exceeded = {
+        "goal": 40.0,
+        "actual": 45.0,
+        "unit": "명",
+        "rate": 112.5,
+        "shortfall": False,
+    }
+    assert revised["achievement_rates"][P[0]] == expected_exceeded
+    assert revised["achievement_rates"][C[0]] == expected_exceeded
+
+    stub.inject_percent = True
+    send(client, P[0], "chat", t6, expected=400)
+    assert client.get(URL).json()["achievement_rates"][P[0]] == expected_exceeded
+
+    stub.inject_percent = False
+    zero_goal = send(client, P[0], "chat", t6)
+    assert zero_goal["achievement_rates"][P[0]] is None
+
+    reset = client.delete(URL).json()
+    assert all(v is None for v in reset["achievement_rates"].values())

@@ -82,3 +82,48 @@ def test_rejected_feedback_or_revision_reason_keeps_prior_draft_and_grade(op, ba
     with pytest.raises(ValueError):
         service.run(P[0], op)
     assert service.r.model_dump() == before
+
+
+@pytest.mark.parametrize("op", ["feedback", "revise"])
+def test_shortfall_draft_with_calculated_70_percent_is_rejected(op):
+    situation = "가상 안내 설명회 목표 40명 대비 실제 28명이 참석했습니다."
+    cause = "공지가 늦었습니다."
+    response = "개별 안내를 보냈습니다."
+    plan = "다음 행사에서는 사전에 미리 공지하겠습니다."
+
+    class ShortfallCopyProvider(CopyProvider):
+        def extract_evidence(self, experience, text):
+            super().extract_evidence(experience, text)
+            experience.situation = situation
+            experience.goal = "40"
+            experience.actual = "28"
+            experience.unit = "명"
+            experience.cause = cause
+            experience.response = response
+            experience.plan = plan
+            return experience
+
+    rejected = ReviewService(
+        client=ShortfallCopyProvider(
+            "안내 설명회 목표 40명 대비 실제 28명(70%)을 달성했습니다."
+        )
+    )
+    before = rejected.r.model_dump()
+    with pytest.raises(ValueError):
+        rejected.run(P[0], text=situation)
+    assert rejected.r.model_dump() == before
+
+    service = ReviewService(
+        client=ShortfallCopyProvider("안내 설명회 목표 40명 대비 실제 28명이 참석했습니다.")
+    )
+    service.run(P[0], text=situation)
+    meta_before = service.r.model_dump()
+
+    class InvalidShortfallMeta(ShortfallCopyProvider):
+        def revise_draft(self, body, facts="", instruction=""):
+            return Draft(body=body, reason=self.output)
+
+    service.ai = InvalidShortfallMeta("달성률 70%를 본문에 추가하세요.")
+    with pytest.raises(ValueError):
+        service.run(P[0], op)
+    assert service.r.model_dump() == meta_before

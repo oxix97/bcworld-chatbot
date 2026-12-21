@@ -3,6 +3,7 @@ import pytest
 from review_chatbot.domain.models import Experience
 from review_chatbot.policies.questions import (
     SHORTFALL_GAPS,
+    achievement_rate,
     is_shortfall,
     missing,
     parse_quantity,
@@ -125,3 +126,158 @@ def test_missing_shortfall_with_skill():
     )
     assert missing(x, "문제해결능력", []) == "문제해결능력"
     assert missing(x, "문제해결능력", ["문제해결능력"]) is None
+
+
+@pytest.mark.parametrize(
+    ("goal", "actual", "unit", "expected"),
+    [
+        (
+            "40",
+            "28",
+            "명",
+            {"goal": 40.0, "actual": 28.0, "unit": "명", "rate": 70.0, "shortfall": True},
+        ),
+        (
+            "40명",
+            "28명",
+            "",
+            {"goal": 40.0, "actual": 28.0, "unit": "명", "rate": 70.0, "shortfall": True},
+        ),
+        (
+            "40",
+            "28",
+            "",
+            {"goal": 40.0, "actual": 28.0, "unit": "", "rate": 70.0, "shortfall": True},
+        ),
+        (
+            "1,000건",
+            "850건",
+            "건",
+            {
+                "goal": 1000.0,
+                "actual": 850.0,
+                "unit": "건",
+                "rate": 85.0,
+                "shortfall": True,
+            },
+        ),
+        (
+            "30",
+            "22",
+            "명",
+            {"goal": 30.0, "actual": 22.0, "unit": "명", "rate": 73.3, "shortfall": True},
+        ),
+        (
+            "3",
+            "2",
+            "건",
+            {"goal": 3.0, "actual": 2.0, "unit": "건", "rate": 66.7, "shortfall": True},
+        ),
+        (
+            "95.5%",
+            "82.3%",
+            "%",
+            {"goal": 95.5, "actual": 82.3, "unit": "%", "rate": 86.2, "shortfall": True},
+        ),
+        (
+            "100퍼센트",
+            "70퍼센트",
+            "",
+            {
+                "goal": 100.0,
+                "actual": 70.0,
+                "unit": "%",
+                "rate": 70.0,
+                "shortfall": True,
+            },
+        ),
+        (
+            "400",
+            "1",
+            "건",
+            {"goal": 400.0, "actual": 1.0, "unit": "건", "rate": 0.3, "shortfall": True},
+        ),
+        (
+            "2000",
+            "3",
+            "건",
+            {"goal": 2000.0, "actual": 3.0, "unit": "건", "rate": 0.2, "shortfall": True},
+        ),
+        (
+            "800",
+            "1",
+            "건",
+            {"goal": 800.0, "actual": 1.0, "unit": "건", "rate": 0.1, "shortfall": True},
+        ),
+        (
+            "800",
+            "3",
+            "건",
+            {"goal": 800.0, "actual": 3.0, "unit": "건", "rate": 0.4, "shortfall": True},
+        ),
+        (
+            "40",
+            "0",
+            "명",
+            {"goal": 40.0, "actual": 0.0, "unit": "명", "rate": 0.0, "shortfall": True},
+        ),
+        (
+            "40",
+            "40",
+            "명",
+            {
+                "goal": 40.0,
+                "actual": 40.0,
+                "unit": "명",
+                "rate": 100.0,
+                "shortfall": False,
+            },
+        ),
+        (
+            "40",
+            "45",
+            "명",
+            {
+                "goal": 40.0,
+                "actual": 45.0,
+                "unit": "명",
+                "rate": 112.5,
+                "shortfall": False,
+            },
+        ),
+        (
+            "10000",
+            "9999",
+            "건",
+            {
+                "goal": 10000.0,
+                "actual": 9999.0,
+                "unit": "건",
+                "rate": 100.0,
+                "shortfall": True,
+            },
+        ),
+    ],
+)
+def test_achievement_rate_valid_and_rounding(goal, actual, unit, expected):
+    assert achievement_rate(Experience(goal=goal, actual=actual, unit=unit)) == expected
+
+
+@pytest.mark.parametrize(
+    ("goal", "actual", "unit"),
+    [
+        ("", "", ""),
+        ("40", "", "명"),
+        ("", "28", "명"),
+        ("0", "0", "명"),
+        ("0", "10", "명"),
+        ("-10", "5", "명"),
+        ("40", "-5", "명"),
+        ("40명", "28건", ""),
+        ("40명", "28명", "건"),
+        ("상반기 목표", "진행 중", ""),
+        ("40명 중 28명", "28명", ""),
+    ],
+)
+def test_achievement_rate_returns_none_for_invalid_inputs(goal, actual, unit):
+    assert achievement_rate(Experience(goal=goal, actual=actual, unit=unit)) is None
