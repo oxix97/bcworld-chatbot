@@ -343,3 +343,156 @@ def test_downward_classify_cards_fill_evaluatee_action_row(stage):
         assert item["confirmed_fields"]["action"].startswith("피평가자가"), item
     # 목표 미달 카드는 shortfall 행을 쓰므로 행동 행이 없다.
     assert imports["실습 안내 설명회 모집"]["is_shortfall"] is True
+
+
+# #114 답변 칩 회귀 검증에 쓰는 가상 입력입니다. 칩 문장의 '…' 자리는 라벨별로 순서대로 채웁니다.
+CHIP_FILLS = {
+    "담당 배경·과제": ("가상 종이공방 재료 대여 신청서 점검", "반복되는 반려를 줄이는 것"),
+    "협업 상황·역할": ("가상 실습 신청서 반려가 반복되던 때", "신청서 확인 기준 정리"),
+    "확인된 결과 적기": ("참여자 문의가 줄어든 것",),
+    "직접 수행한 행동 적기": ("변경 내용을 참여자에게 설명하고 회의록으로 공유한 것",),
+}
+CHIP_SITUATION = "가상 종이공방 실습에서 재료 대여 신청서 반려가 반복됐습니다."
+CHIP_SHORTFALL = "가상 실습 안내 설명회 참여 목표는 20명이었고 실적은 14명이었습니다."
+CHIP_CAUSE = "일정이 겹쳐 작업 시간을 확보하기 어려웠습니다."
+# answerChips에 그룹이 없는 역량 질문은 default 칩을 쓴다.
+DEFAULT_CHIP_SKILL = "커뮤니케이션"
+# 하향 단계에서 문장을 바꾼 칩입니다. 나머지 칩은 셀프와 같은 문장을 씁니다.
+CHANGED_CHIPS = (
+    ("업무", "협업 상황·역할"),
+    ("행동", "원인 파악·기준 정리"),
+    ("행동", "항목 대조·공유"),
+    ("행동", "우선순위·일정 조율"),
+    ("default", "직접 수행한 행동 적기"),
+)
+
+
+def answer_chips(name: str) -> dict[str, list[tuple[str, str]]]:
+    """main.tsx 답변 칩 상수를 그룹별 (라벨, 문장) 목록으로 읽는다. '...answerChips' 펼침은 합친다."""
+    head = MAIN_TSX.index(f"const {name}:")
+    tail = re.compile(r"^(?:export )?(?:function|const|type) ", re.MULTILINE).search(
+        MAIN_TSX, head + 1
+    )
+    source = MAIN_TSX[head : tail.start()]
+    groups = dict(answer_chips("answerChips")) if "...answerChips," in source else {}
+    for key, body in re.findall(r"^\s+(\S+): \[\n(.*?)^\s+\],$", source, re.MULTILINE | re.DOTALL):
+        groups[key] = re.findall(r'label: "([^"]+)",\s*text: "([^"]+)"', body)
+    return groups
+
+
+def fill_chip(label: str, text: str) -> str:
+    for part in CHIP_FILLS.get(label, ()):
+        text = text.replace("…", part, 1)
+    assert "…" not in text, label
+    return text
+
+
+def reach_chip_question(client, group: str, downward: bool) -> str:
+    """칩 그룹이 나오는 질문까지 웹과 같은 순서로 대화하고 항목 키를 돌려준다."""
+    actor = "피평가자가" if downward else "제가"
+    performance = {
+        "업무": (P[0], ["가상 공방 업무를 맡았습니다."]),
+        "행동": (P[0], [CHIP_SITUATION]),
+        "결과": (P[0], [CHIP_SITUATION, f"{actor} 직접 반려 사유를 분류해 확인 기준을 정리했습니다."]),
+        "원인": (P[1], [CHIP_SHORTFALL]),
+        "대응": (P[1], [CHIP_SHORTFALL, CHIP_CAUSE]),
+        "계획": (P[1], [CHIP_SHORTFALL, CHIP_CAUSE, "따로 시도한 일은 없어요."]),
+    }
+    if group in performance:
+        key, turns = performance[group]
+        expected = group
+    else:
+        key = expected = DEFAULT_CHIP_SKILL if group == "default" else group
+        send(client, key, "new")
+        turns = [f"{actor} 직접 가상 자료실 서가 목록을 정리해 찾는 시간이 줄었습니다."]
+    for text in turns:
+        data = send(client, key, "chat", text)
+    asked = data["review"]["experiences"][data["review"]["entries"][key]["source"]]["asked"]
+    assert asked[-1] == expected, (group, asked)
+    return key
+
+
+def chip_sources(stage: str, group: str, label: str, text: str, role: str = "직책자") -> dict:
+    """칩 문장을 그대로 보낸 뒤 그 항목의 근거 출처(evidence_sources)를 돌려준다."""
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", role)
+        send(client, P[0], "stage", stage)
+        key = reach_chip_question(client, group, stage != STAGES[0])
+        data = send(client, key, "chat", fill_chip(label, text))
+    return data["evidence_sources"][key]
+
+
+def test_downward_answer_chips_use_evaluatee_voice():
+    """#114 하향 단계는 '제가 …' 칩 대신 피평가자 관찰 문체 칩을 고르고, 셀프 칩은 그대로 둔다."""
+    chip_select = flat(block(app_source(), "const currentGap", "function pickChip"))
+    assert "const chipSet = downward ? downwardAnswerChips : answerChips;" in chip_select
+    assert "const chips = chipSet[currentGap] ?? chipSet.default;" in chip_select
+    self_chips = answer_chips("answerChips")
+    down_chips = answer_chips("downwardAnswerChips")
+    # 셀프 칩 문장은 #114 이전 그대로다.
+    assert [text for _, text in self_chips["행동"]] == [
+        "제가 직접 원인을 파악해 확인 기준과 절차를 정리했습니다.",
+        "제가 항목을 대조해 오류를 확인하고 담당자에게 공유했습니다.",
+        "팀 업무와 구분해 제가 우선순위를 정하고 일정을 조율했습니다.",
+    ]
+    assert self_chips["업무"][1][1] == "당시 상황은 …였고, 제가 맡은 역할은 …입니다."
+    assert self_chips["default"][0][1] == "제가 직접 수행한 구체적인 행동은 …입니다."
+    # 하향 칩은 같은 그룹·라벨을 쓰고, 어느 칩에도 셀프 문체가 없다.
+    assert list(down_chips) == list(self_chips)
+    changed = set()
+    for group, chips in down_chips.items():
+        assert [label for label, _ in chips] == [label for label, _ in self_chips[group]], group
+        for (label, text), (_, self_text) in zip(chips, self_chips[group]):
+            assert not SELF_VOICE.search(text), (group, label, text)
+            if text != self_text:
+                changed.add((group, label))
+    assert changed == set(CHANGED_CHIPS)
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+@pytest.mark.parametrize(("group", "label"), CHANGED_CHIPS)
+def test_downward_answer_chips_record_evaluatee_action(stage, group, label):
+    """#114 재현: 하향 칩을 그대로 보내면 피평가자 행동(action)으로 기록되고 팀 행동으로 옮겨지지 않는다."""
+    text = dict(answer_chips("downwardAnswerChips")[group])[label]
+    sources = chip_sources(stage, group, label, text)
+    assert "action" in sources and "team_action" not in sources, sources
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+def test_self_chip_in_downward_still_moves_to_evaluator_support(stage):
+    """#106 서버 규칙은 그대로다: 셀프 칩 '제가 …'를 하향에 보내면 평가자 지원(팀 행동)으로 옮겨진다."""
+    text = dict(answer_chips("answerChips")["행동"])["원인 파악·기준 정리"]
+    sources = chip_sources(stage, "행동", "원인 파악·기준 정리", text)
+    assert sources == {"situation": "answer", "team_action": "answer"}
+
+
+# '우선순위·일정 조율' 셀프 칩은 Mock 추출이 '정하고·조율'을 행동 동사로 보지 않아 #114 이전에도
+# action이 비어 있다(별도 결함 후보). 셀프 동작은 바꾸지 않으므로 이 칩은 셀프 회귀에서 뺀다.
+@pytest.mark.parametrize("role", ["팀원", "직책자"])
+@pytest.mark.parametrize(
+    ("group", "label"), [chip for chip in CHANGED_CHIPS if chip[1] != "우선순위·일정 조율"]
+)
+def test_self_answer_chips_still_record_action(role, group, label):
+    """#114 셀프 단계 칩은 그대로 '제가 …' 문장이고, 보내면 본인 행동(action)으로 기록된다."""
+    text = dict(answer_chips("answerChips")[group])[label]
+    assert SELF_VOICE.search(text), text
+    sources = chip_sources(STAGES[0], group, label, text, role=role)
+    assert "action" in sources and "team_action" not in sources, sources
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+@pytest.mark.parametrize(
+    ("group", "label"),
+    [
+        (group, label)
+        for group, chips in answer_chips("answerChips").items()
+        for label, _ in chips
+        if (group, label) not in CHANGED_CHIPS
+    ],
+)
+def test_unchanged_answer_chips_record_same_evidence_as_self(stage, group, label):
+    """#114 '제가'가 없는 칩(결과·원인·대응·계획·역량 등)은 하향에서도 셀프와 같은 근거 항목으로 기록된다."""
+    text = dict(answer_chips("answerChips")[group])[label]
+    assert dict(answer_chips("downwardAnswerChips")[group])[label] == text
+    assert chip_sources(stage, group, label, text) == chip_sources(STAGES[0], group, label, text)
