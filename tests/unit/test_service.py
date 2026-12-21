@@ -226,7 +226,7 @@ def test_stage_change_rejected_after_writing_starts():
     # 작성 전에는 단계를 다시 고를 수 있습니다.
     s.run(P[0], "stage", "하향 2차")
     s.run(P[0], "stage", "하향 1차")
-    assert s.run(P[0], text=COMPETENCY_CASES["문제해결능력"]) == "DRAFT"
+    assert s.run(P[0], text=DOWNWARD_CASES["문제해결능력"]) == "DRAFT"
     assert not s.r.role_change_allowed
     before = s.r.model_dump()
     for stage in ("하향 2차", "셀프 평가"):
@@ -252,16 +252,16 @@ def test_downward_stage_writes_all_ten_entries(stage):
     s.run(P[0], "role", "직책자")
     s.run(P[0], "stage", stage)
     assert list(s.r.entries) == [*P, *C, O] and len(s.r.entries) == 10
-    skills = list(COMPETENCY_CASES)
+    skills = list(DOWNWARD_CASES)
     for p, skill in zip(P, skills[:2]):
-        assert s.run(p, text=COMPETENCY_CASES[skill]) == "DRAFT"
+        assert s.run(p, text=DOWNWARD_CASES[skill]) == "DRAFT"
         s.run(p, "confirm")
         assert s.run(skill, "link", source=p) == "DRAFT"
         s.run(skill, "confirm")
     for skill in skills[2:]:
         s.run(skill, "new")
         assert (
-            s.run(skill, text="제가 가상 자료실 서가 목록을 정리해 찾는 시간이 줄었습니다.")
+            s.run(skill, text="피평가자가 가상 자료실 서가 목록을 정리해 찾는 시간이 줄었습니다.")
             == "ASK"
         )
         assert s.run(skill, text=COMPETENCY_ANSWERS[skill]) == "REVISE"
@@ -1061,6 +1061,10 @@ COMPETENCY_CASES = {
     "책임감": "제가 가상 도서관 대출 목록을 기한 안에 끝까지 확인해 반납 누락을 찾았습니다.",
     "조직문화개선": "제가 가상 팀의 회고 진행 방식을 개선해 의견 공유가 가능해졌습니다.",
     "Integrity": "제가 가상 비품 반출 내역을 규정에 따라 있는 그대로 작성해 확인 요청이 줄었습니다.",
+}
+# 하향 평가 입력: 평가자가 관찰한 피평가자의 행동입니다(#63).
+DOWNWARD_CASES = {
+    k: v.replace("제가 ", "피평가자가 ", 1) for k, v in COMPETENCY_CASES.items()
 }
 # 근거 없이 시작한 새 역량 질문에 답하는 가상 답변입니다(기존 두 역량은 기존 테스트가 다룹니다).
 COMPETENCY_ANSWERS = {
