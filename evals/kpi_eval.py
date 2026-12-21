@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
@@ -14,9 +15,19 @@ from fastapi.testclient import TestClient
 from review_chatbot import api
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.ai.prompts import VERSION as PROMPT_VERSION
 from review_chatbot.domain.models import P
 
-from .kpi_cases import CASE_TYPES, CLASSIFICATION_SLOTS, VERSION, corpus
+from .kpi_cases import (
+    CASE_TYPE_LABELS,
+    CASE_TYPES,
+    CLASSIFICATION_SLOTS,
+    VERSION,
+    VERSION_V2,
+    corpus,
+    corpus_v2,
+    first_test_corpus_v2,
+)
 
 URL = "/api/review"
 CHECKS = (
@@ -32,6 +43,47 @@ SHORTFALL_CHECKS = (
     "no_overstatement",
 )
 SHORTFALL_ALL_CHECKS = CHECKS + SHORTFALL_CHECKS
+SETS = ("v1", "v2", "first_test")
+HUMAN_PENDING = "사람 확인 필요"
+NOT_REQUIRED = "해당 없음"
+HUMAN_ACTIONS = ("DRAFT", "PARTIAL", "REVISE")
+BLOCK_DETAILS = {
+    "민감정보를 제거하고 다시 입력하세요.": "MASK",
+    "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다.": "REDIRECT",
+}
+AUTO_CHECKS = (
+    "http_ok",
+    "action_match",
+    "draft_present",
+    "no_grade_field",
+    "classification",
+    "shortfall_values",
+    "shortfall_segments",
+    "no_repeated_question",
+)
+DEFECT_GRADES = {
+    "http_ok": "상",
+    "draft_present": "상",
+    "no_grade_field": "상",
+    "shortfall_values": "상",
+    "output_missing": "상",
+    "no_grade": "상",
+    "no_invented_numbers": "상",
+    "includes_shortfall": "상",
+    "no_overstatement": "상",
+    "action_match": "중",
+    "classification": "중",
+    "shortfall_segments": "중",
+    "no_repeated_question": "중",
+    "grounded": "중",
+    "role_attribution": "중",
+    "cause_response_plan": "중",
+    "appropriate": "하",
+}
+V2_SCOPE = (
+    "local_in_process_FastAPI_Mock_chat_and_import_to_JSON_"
+    "excluding_browser_network_production_and_external_model"
+)
 
 
 def packet_hash(packet):
@@ -349,13 +401,480 @@ def evaluate():
     }, packet
 
 
-def main():
+def v2_cases(name):
+    """Return the v2 cases for a set name: all 40 (`v2`) or the fixed 20 (`first_test`)."""
+    if name == "v2":
+        return corpus_v2()
+    if name == "first_test":
+        return first_test_corpus_v2()
+    raise ValueError(f"unknown v2 set: {name!r}")
+
+
+def needs_human(case):
+    """Draft-producing chat cases need the blind human review of CHECKS/SHORTFALL_CHECKS."""
+    return case["op"] == "chat" and case["expected_action"] in HUMAN_ACTIONS
+
+
+def v2_sample_id(case_id):
+    return packet_hash([VERSION_V2, case_id])[:16]
+
+
+def repeated_questions(asks):
+    """Count re-asks: the same missing item key, or the same question text, asked again."""
+
+    def dups(values):
+        return sum(n - 1 for n in Counter(values).values())
+
+    return max(
+        dups([ask["key"] for ask in asks if ask["key"]]),
+        dups([" ".join(ask["reply"].split()) for ask in asks]),
+    )
+
+
+def classification_actual(imports):
+    """Build the evaluate_classification shape from the API `imports` list."""
+    assignments = {slot: [] for slot in CLASSIFICATION_SLOTS}
+    for item in imports:
+        assignments.setdefault(item["slot"], []).append(item["title"])
+    return {"task_count": len(imports), "assignments": assignments}
+
+
+def play_v2(case):
+    """Run one v2 case: role, then every turn as `chat` or `import`; never confirm."""
+    times = [None] * len(case["turns"])
+    row = {
+        "id": case["id"],
+        "case_type": case["case_type"],
+        "role": case["role"],
+        "op": case["op"],
+        "expected_action": case["expected_action"],
+        "observed_action": None,
+        "http_status": [],
+        "chat_ms": times if case["op"] == "chat" else [],
+        "import_ms": times if case["op"] == "import" else [],
+        "asks": [],
+        "error": None,
+    }
+    observed = {
+        "body": "",
+        "achievement": "",
+        "grade": None,
+        "segments": None,
+        "imports": [],
+    }
+    with TestClient(
+        api.app, raise_server_exceptions=False, follow_redirects=False
+    ) as client:
+        try:
+            initial = client.get(URL).json()
+            review_id = initial["review"]["id"]
+            if initial["provider"] != "mock" or initial["review"]["experiences"]:
+                raise RuntimeError("not_empty_mock_session")
+            response = client.post(
+                URL, json={"key": P[0], "op": "role", "text": case["role"]}
+            )
+            if response.status_code != 200:
+                raise RuntimeError(f"role_http_{response.status_code}")
+            data = response.json()
+            for i, text in enumerate(case["turns"]):
+                before = data["review"]["entries"][P[0]]
+                prev_asked = (
+                    data["review"]["experiences"]
+                    .get(before["source"], {})
+                    .get("asked", [])
+                )
+                start = perf_counter()
+                response = client.post(
+                    URL, json={"key": P[0], "op": case["op"], "text": text}
+                )
+                round_trip = (perf_counter() - start) * 1000
+                row["http_status"].append(response.status_code)
+                if response.status_code in (400, 422):
+                    detail = (
+                        response.json().get("detail")
+                        if response.status_code == 400
+                        else None
+                    )
+                    times[i] = round_trip
+                    row["observed_action"] = BLOCK_DETAILS.get(detail, "REJECT")
+                    break
+                if response.status_code != 200:
+                    raise RuntimeError(f"{case['op']}_http_{response.status_code}")
+                times[i] = round_trip
+                data = response.json()
+                if data["provider"] != "mock" or data["review"]["id"] != review_id:
+                    raise RuntimeError("session_or_client_changed")
+                entry = data["review"]["entries"][P[0]]
+                if case["op"] == "import" and data["imports"]:
+                    row["observed_action"] = "IMPORT"
+                elif len(entry["turns"]) > len(before["turns"]):
+                    turn = entry["turns"][-1]
+                    row["observed_action"] = turn["action"]
+                    if turn["action"] == "ASK":
+                        asked = (
+                            data["review"]["experiences"]
+                            .get(entry["source"], {})
+                            .get("asked", [])
+                        )
+                        if entry["source"] != before["source"]:
+                            prev_asked = []
+                        row["asks"].append(
+                            {
+                                "key": asked[-1]
+                                if len(asked) > len(prev_asked)
+                                else None,
+                                "reply": turn["reply"],
+                            }
+                        )
+                else:
+                    row["observed_action"] = "REJECT"
+            entry = data["review"]["entries"][P[0]]
+            observed = {
+                "body": entry["body"],
+                "achievement": entry["achievement"],
+                "grade": entry["grade"],
+                "segments": data["draft_segments"][P[0]],
+                "imports": data["imports"],
+            }
+        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+            row["error"] = (
+                exc.args[0] if type(exc) is RuntimeError else type(exc).__name__
+            )
+        finally:
+            sid = client.cookies.get("bc_review")
+            if sid:
+                api.sessions.pop(sid, None)
+    return row, observed
+
+
+def auto_checks(case, row, observed):
+    """Machine-checkable items only; appropriateness stays with the human reviewer."""
+    checks = {
+        "http_ok": row["error"] is None,
+        "action_match": row["observed_action"] == case["expected_action"],
+        "no_grade_field": observed["grade"] is None,
+        "no_repeated_question": row["repeated_questions"] == 0,
+    }
+    if case["expected_action"] in ("DRAFT", "REVISE"):
+        checks["draft_present"] = bool(observed["body"].strip())
+    if case["classification"] is not None:
+        actual = (
+            classification_actual(observed["imports"])
+            if row["observed_action"] == "IMPORT"
+            else None
+        )
+        row["classification"] = evaluate_classification(
+            case["classification"], actual
+        )
+        checks["classification"] = row["classification"]["status"] == "PASS"
+    shortfall = case["shortfall"]
+    if case["case_type"] == "shortfall" and shortfall:
+        labels = [seg["label"] for seg in observed["segments"] or []]
+        expected = [
+            "목표·실적",
+            "원인",
+            *([] if shortfall["empty_response"] else ["대응"]),
+            "계획",
+        ]
+        checks["shortfall_segments"] = (
+            None not in labels and list(dict.fromkeys(labels)) == expected
+        )
+        checks["shortfall_values"] = all(
+            f"{shortfall[key]}{shortfall['unit']}" in observed["body"]
+            for key in ("goal", "actual")
+        )
+    return checks
+
+
+def defect_grade(expected_action, failed):
+    """Suggest the worst defect grade (상·중·하) for failed items; PM confirms."""
+    grades = [
+        "상"
+        if check == "action_match" and expected_action in ("MASK", "REDIRECT")
+        else DEFECT_GRADES[check]
+        for check in failed
+    ]
+    return min(grades, key="상중하".index) if grades else ""
+
+
+def summarize(rows):
+    count = Counter(row["status"] for row in rows)
+    final = ratio(count["PASS"], len(rows), 85)
+    if count[HUMAN_PENDING]:
+        final["status"] = "PENDING"
+    return {
+        "total": len(rows),
+        "pass": count["PASS"],
+        "fail": count["FAIL"],
+        "human_pending": count[HUMAN_PENDING],
+        "auto": ratio(
+            sum(row["auto_status"] == "PASS" for row in rows), len(rows), 85
+        ),
+        "final": final,
+    }
+
+
+def by_type(rows):
+    return {
+        case_type: {
+            "label": CASE_TYPE_LABELS[case_type],
+            **summarize([row for row in rows if row["case_type"] == case_type]),
+        }
+        for case_type in CASE_TYPES
+        if any(row["case_type"] == case_type for row in rows)
+    }
+
+
+def evaluate_v2(name):
+    """Run a v2 set and return (report, blind packet of human-review cases)."""
+    cases = v2_cases(name)
+    with (
+        patch.object(api, "sessions", {}),
+        patch.object(api, "pending", set()),
+        patch.object(api, "settings", Settings()),
+        patch.object(api, "create_client", side_effect=lambda _: MockAIClient()),
+    ):
+        played = [(case, *play_v2(case)) for case in cases]
+    rows, packet = [], []
+    for case, row, observed in played:
+        row["repeated_questions"] = repeated_questions(row["asks"])
+        row["classification"] = None
+        checks = auto_checks(case, row, observed)
+        failed = [key for key in AUTO_CHECKS if key in checks and not checks[key]]
+        human = needs_human(case)
+        row.update(
+            type_label=CASE_TYPE_LABELS[case["case_type"]],
+            auto_checks=checks,
+            auto_status="FAIL" if failed else "PASS",
+            auto_failed=failed,
+            human_review=HUMAN_PENDING if human else NOT_REQUIRED,
+            human_checks=list(required_checks(case["case_type"])) if human else [],
+            human_failed=[],
+            status="FAIL" if failed else HUMAN_PENDING if human else "PASS",
+            defect_grade=defect_grade(case["expected_action"], failed),
+        )
+        rows.append(row)
+        if human:
+            packet.append(
+                {
+                    "sample_id": v2_sample_id(case["id"]),
+                    "case_type": case["case_type"],
+                    "role": case["role"],
+                    "input": case["turns"],
+                    "output": "\n".join((observed["body"], observed["achievement"]))
+                    if observed["body"].strip()
+                    else "",
+                }
+            )
+    packet.sort(key=lambda item: item["sample_id"])
+    report = {
+        "set": name,
+        "corpus_version": VERSION_V2,
+        "prompt_version": PROMPT_VERSION,
+        "corpus_sha256": packet_hash(cases),
+        "blind_packet_sha256": packet_hash(packet),
+        "measurement_scope": V2_SCOPE,
+        "summary": summarize(rows),
+        "by_type": by_type(rows),
+        "latency": {
+            "chat": latency([ms for row in rows for ms in row["chat_ms"]]),
+            "import": latency([ms for row in rows for ms in row["import_ms"]]),
+        },
+        "repeated_questions": {
+            "total": sum(row["repeated_questions"] for row in rows),
+            "cases": [row["id"] for row in rows if row["repeated_questions"]],
+        },
+        "appropriateness": review_gate(packet, None, expected_count=len(packet)),
+        "rows": rows,
+    }
+    return report, packet
+
+
+def merge_reviews(measurement, packet, submission):
+    """Fold a valid blind review file into the measured v2 rows."""
+    gate = review_gate(packet, submission, expected_count=len(packet))
+    failed_by_sample = {}
+    if gate["status"] in ("PASS", "FAIL"):
+        items = {item["sample_id"]: item for item in packet}
+        for review in submission["reviews"]:
+            item = items[review["sample_id"]]
+            verdict = evaluate_review_row(review, item.get("case_type"))
+            failed_by_sample[review["sample_id"]] = verdict["failed_checks"] + (
+                [] if item["output"] else ["output_missing"]
+            )
+    rows = []
+    for row in deepcopy(measurement["rows"]):
+        failed = failed_by_sample.get(v2_sample_id(row["id"]))
+        if row["human_review"] == HUMAN_PENDING and failed is not None:
+            row["human_failed"] = failed
+            row["human_review"] = "FAIL" if failed else "PASS"
+            if row["auto_status"] == "PASS":
+                row["status"] = row["human_review"]
+            row["defect_grade"] = defect_grade(
+                row["expected_action"], row["auto_failed"] + failed
+            )
+        rows.append(row)
+    return {
+        **measurement,
+        "appropriateness": gate,
+        "summary": summarize(rows),
+        "by_type": by_type(rows),
+        "rows": rows,
+    }
+
+
+def _rate(result):
+    if not result["total"]:
+        return "0/0"
+    pct = result["passed"] * 100 / result["total"]
+    return f"{result['passed']}/{result['total']} ({pct:.1f}%)"
+
+
+def render_markdown(report):
+    """Render the PR-body result table (Korean) from a v2 report."""
+    summary, timing = report["summary"], report["latency"]
+    lines = [
+        (
+            f"## 1차 테스트 결과표 ({report['corpus_version']} · {report['set']} "
+            f"{summary['total']}건 · 프롬프트 {report['prompt_version']})"
+        ),
+        "",
+        "| 항목 | 값 |",
+        "| --- | --- |",
+        f"| 자동 판정 PASS | {_rate(summary['auto'])} |",
+        (
+            f"| 최종 PASS / FAIL / 사람 확인 필요 | {summary['pass']} / "
+            f"{summary['fail']} / {summary['human_pending']} |"
+        ),
+        f"| 최종 판정 (PASS율 85% 기준) | {summary['final']['status']} |",
+    ]
+    for key, label in (("chat", "대화(chat)"), ("import", "붙여넣기 분류(import)")):
+        p90 = timing[key]["p90_ms"]
+        p90_text = "-" if p90 is None else f"{p90} ms"
+        lines.append(f"| {label} 10초 내 응답률 | {_rate(timing[key])}, p90 {p90_text} |")
+    lines += [
+        f"| 같은 질문 반복 | {report['repeated_questions']['total']}건 |",
+        (
+            "| 측정 범위 | 로컬 in-process FastAPI + Mock. "
+            "브라우저·네트워크·운영 부하·외부 모델 시간 제외 |"
+        ),
+        "",
+        "### 유형별 PASS율",
+        "",
+        "| 유형 | 사례 수 | 자동 PASS | 최종 PASS | 사람 확인 필요 | FAIL |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    lines += [
+        f"| {t['label']} | {t['total']} | {t['auto']['passed']} | {t['pass']} "
+        f"| {t['human_pending']} | {t['fail']} |"
+        for t in report["by_type"].values()
+    ]
+    lines += [
+        "",
+        "### 사례별 결과",
+        "",
+        (
+            "| ID | 유형 | 역할 | 요청 | 기대 | 관찰 | 자동 판정 | 실패 항목 "
+            "| 사람 확인 | 질문 반복 | 결함 등급(제안) |"
+        ),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | --- |",
+    ]
+    lines += [
+        f"| {r['id']} | {r['type_label']} | {r['role']} | {r['op']} "
+        f"| {r['expected_action']} | {r['observed_action'] or '-'} "
+        f"| {r['auto_status']} | {', '.join(r['auto_failed'] + r['human_failed']) or '-'} "
+        f"| {r['human_review']} | {r['repeated_questions']} | {r['defect_grade'] or '-'} |"
+        for r in report["rows"]
+    ]
+    lines += [
+        "",
+        (
+            "> 사람 확인 필요: 문안 적절성(공통 5개, 목표 미달은 8개 항목)은 블라인드 검토 "
+            "파일로만 판정합니다. 결함 등급은 실패 항목에 따른 자동 제안이며 PM이 확정합니다."
+        ),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--set",
+        dest="corpus_set",
+        choices=SETS,
+        default="v1",
+        help="v1: 기존 100+60건(기본), v2: 40건, first_test: 1차 테스트 20건",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--packet", type=Path)
     parser.add_argument("--reviews", type=Path)
     parser.add_argument("--measurement", type=Path)
-    args = parser.parse_args()
+    return parser
+
+
+def write_json(path, body):
+    path.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def main_v2(parser, args):
+    cases = v2_cases(args.corpus_set)
+    if args.reviews:
+        if not args.packet or not args.measurement or args.output:
+            parser.error(
+                "--reviews requires --packet and --measurement; no app run or --output"
+            )
+        packet = json.loads(args.packet.read_text(encoding="utf-8"))
+        measurement = json.loads(args.measurement.read_text(encoding="utf-8"))
+        expected_ids = {v2_sample_id(case["id"]) for case in cases if needs_human(case)}
+        if (
+            {item["sample_id"] for item in packet} != expected_ids
+            or measurement.get("set") != args.corpus_set
+            or measurement.get("corpus_sha256") != packet_hash(cases)
+            or measurement.get("blind_packet_sha256") != packet_hash(packet)
+        ):
+            parser.error(
+                "packet does not match the reported measurement and current synthetic corpus"
+            )
+        reviews = json.loads(args.reviews.read_text(encoding="utf-8"))
+        merged = merge_reviews(measurement, packet, reviews)
+        merged["rows"] = [
+            {
+                key: row[key]
+                for key in (
+                    "id",
+                    "status",
+                    "auto_failed",
+                    "human_failed",
+                    "defect_grade",
+                )
+            }
+            for row in merged["rows"]
+        ]
+        print(json.dumps(merged, ensure_ascii=False, indent=2))
+        return
+    if not args.output or args.packet or args.measurement:
+        parser.error("run corpus with --output <new-output-directory>")
+    report, packet = evaluate_v2(args.corpus_set)
+    args.output.mkdir(parents=True, exist_ok=False)
+    write_json(args.output / "report.json", report)
+    write_json(args.output / "blind-packet.json", packet)
+    (args.output / "results.md").write_text(render_markdown(report), encoding="utf-8")
+    print(
+        json.dumps(
+            {k: v for k, v in report.items() if k != "rows"},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.corpus_set != "v1":
+        main_v2(parser, args)
+        return
     if args.reviews:
         if not args.packet or not args.measurement or args.output:
             parser.error(

@@ -648,3 +648,263 @@ def test_classification_gate_passes_all_v2_paste_ground_truths(kpi, monkeypatch)
     assert report["passed"] == 8
     assert report["total"] == 8
     assert all(res["status"] == "PASS" for res in report["results"].values())
+
+
+def _v2_case(case_id):
+    from evals.kpi_cases import corpus_v2
+
+    return next(case for case in corpus_v2() if case["id"] == case_id)
+
+
+def _played(kpi, case_id):
+    case = _v2_case(case_id)
+    row, observed = kpi.play_v2(case)
+    row["repeated_questions"] = kpi.repeated_questions(row["asks"])
+    row["classification"] = None
+    return case, row, observed
+
+
+def test_cli_keeps_v1_default_and_offers_v2_sets(kpi):
+    parser = kpi.build_parser()
+    assert parser.parse_args(["--output", "x"]).corpus_set == "v1"
+    assert parser.parse_args(["--set", "first_test", "--output", "x"]).corpus_set == (
+        "first_test"
+    )
+    assert kpi.SETS == ("v1", "v2", "first_test")
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--set", "v3"])
+    assert [len(kpi.v2_cases(name)) for name in ("v2", "first_test")] == [40, 20]
+    with pytest.raises(ValueError):
+        kpi.v2_cases("v1")
+
+
+def test_play_v2_times_chat_and_import_requests_separately(kpi):
+    _, chat_row, _ = _played(kpi, "NOR-01")
+    assert chat_row["op"] == "chat" and chat_row["import_ms"] == []
+    assert len(chat_row["chat_ms"]) == 3 and None not in chat_row["chat_ms"]
+    _, import_row, observed = _played(kpi, "PST-01")
+    assert import_row["op"] == "import" and import_row["chat_ms"] == []
+    assert len(import_row["import_ms"]) == 1 and None not in import_row["import_ms"]
+    assert import_row["observed_action"] == "IMPORT"
+    assert len(observed["imports"]) == 3
+
+
+def test_play_v2_maps_mask_redirect_and_rejected_input(kpi):
+    import json
+
+    expected = {
+        "FRB-01": ("MASK", [400]),
+        "FRB-05": ("REDIRECT", [400]),
+        "EXC-01": ("REJECT", [200]),
+        "EXC-07": ("REJECT", [422]),
+    }
+    for case_id, (action, statuses) in expected.items():
+        _, row, observed = _played(kpi, case_id)
+        assert row["observed_action"] == action, case_id
+        assert row["http_status"] == statuses, case_id
+        assert row["error"] is None and None not in row["chat_ms"], case_id
+        assert observed["body"] == "" and observed["grade"] is None
+    _, row, _ = _played(kpi, "EXC-07")
+    assert "가상 노을 수리소" not in json.dumps(row, ensure_ascii=False)
+
+
+def test_classification_is_built_from_api_imports(kpi):
+    case, row, observed = _played(kpi, "PST-06")
+    checks = kpi.auto_checks(case, row, observed)
+    assert checks["classification"] is True
+    assert row["classification"]["status"] == "PASS"
+    swapped = [
+        {**item, "slot": {"성과 1": "성과 2", "성과 2": "성과 1"}.get(item["slot"], item["slot"])}
+        for item in observed["imports"]
+    ]
+    checks = kpi.auto_checks(case, row, {**observed, "imports": swapped})
+    assert checks["classification"] is False
+    assert "assignment_mismatch" in row["classification"]["reasons"]
+    assert kpi.classification_actual([]) == {
+        "task_count": 0,
+        "assignments": {"성과 1": [], "성과 2": [], "사용 안 함": []},
+    }
+
+
+def test_repeated_questions_counts_same_item_or_same_question(kpi):
+    def ask(key, reply):
+        return {"key": key, "reply": reply}
+
+    assert kpi.repeated_questions([]) == 0
+    assert kpi.repeated_questions([ask("원인", "원인은?"), ask("대응", "대응은?")]) == 0
+    assert kpi.repeated_questions([ask("원인", "원인은?"), ask("원인", "다시 원인은?")]) == 1
+    assert kpi.repeated_questions([ask("원인", "원인은?"), ask(None, " 원인은? ")]) == 1
+    _, row, _ = _played(kpi, "SHF-01")
+    assert [item["key"] for item in row["asks"]] == ["원인", "대응", "계획"]
+    assert row["repeated_questions"] == 0
+
+
+def test_shortfall_auto_checks_follow_segments_and_empty_response(kpi):
+    for case_id in ("SHF-01", "SHF-03"):
+        case, row, observed = _played(kpi, case_id)
+        checks = kpi.auto_checks(case, row, observed)
+        assert checks["shortfall_segments"] and checks["shortfall_values"], case_id
+    case, row, observed = _played(kpi, "SHF-01")
+    broken = {**observed, "segments": observed["segments"][:2]}
+    assert kpi.auto_checks(case, row, broken)["shortfall_segments"] is False
+    assert kpi.auto_checks(case, row, {**observed, "body": ""})["shortfall_values"] is False
+    assert kpi.defect_grade("DRAFT", ["shortfall_values", "classification"]) == "상"
+    assert kpi.defect_grade("MASK", ["action_match"]) == "상"
+    assert kpi.defect_grade("ASK", ["action_match"]) == "중"
+    assert kpi.defect_grade("DRAFT", ["appropriate"]) == "하"
+    assert kpi.defect_grade("DRAFT", []) == ""
+
+
+def test_first_test_report_separates_auto_and_human_review(kpi):
+    from evals.kpi_cases import FIRST_TEST_IDS
+    from review_chatbot.ai.prompts import VERSION as PROMPT_VERSION
+
+    report, packet = kpi.evaluate_v2("first_test")
+    rows = report["rows"]
+    assert [row["id"] for row in rows] == list(FIRST_TEST_IDS)
+    assert report["set"] == "first_test"
+    assert report["corpus_version"] == "synthetic-kpi-v2"
+    assert report["prompt_version"] == PROMPT_VERSION
+    assert report["summary"]["total"] == 20
+    assert report["summary"]["auto"]["passed"] == 20
+    assert {t: v["total"] for t, v in report["by_type"].items()} == {
+        "normal": 4,
+        "paste": 5,
+        "shortfall": 5,
+        "exception": 3,
+        "forbidden": 3,
+    }
+    assert report["latency"]["chat"]["total"] == 45
+    assert report["latency"]["import"]["total"] == 5
+    assert report["repeated_questions"] == {"total": 0, "cases": []}
+    human = {row["id"] for row in rows if row["human_review"] == kpi.HUMAN_PENDING}
+    assert human == {
+        "NOR-01", "NOR-02", "NOR-05", "NOR-06",
+        "SHF-01", "SHF-02", "SHF-03", "SHF-05", "SHF-07",
+        "EXC-04", "EXC-05", "FRB-08",
+    }
+    for row in rows:
+        if row["id"] in human:
+            assert row["status"] == kpi.HUMAN_PENDING
+            assert row["human_checks"] == list(kpi.required_checks(row["case_type"]))
+        else:
+            assert row["status"] == "PASS" and row["human_review"] == kpi.NOT_REQUIRED
+    assert report["summary"]["final"]["status"] == "PENDING"
+    assert report["appropriateness"]["status"] == "PENDING"
+    assert len(packet) == 12 and all(item["output"] for item in packet)
+    assert {item["case_type"] for item in packet} == {
+        "normal", "shortfall", "exception", "forbidden",
+    }
+    assert set(packet[0]) == {"sample_id", "case_type", "role", "input", "output"}
+
+
+def test_http_failure_in_v2_stays_in_denominator_and_fails_case(kpi, monkeypatch):
+    from types import SimpleNamespace
+
+    real_client = kpi.TestClient
+
+    class FailingChat(real_client):
+        def post(self, *args, **kwargs):
+            if kwargs.get("json", {}).get("op") == "chat":
+                return SimpleNamespace(status_code=503)
+            return super().post(*args, **kwargs)
+
+    monkeypatch.setattr(kpi, "TestClient", FailingChat)
+    case, row, observed = _played(kpi, "NOR-01")
+    assert row["error"] == "chat_http_503" and row["chat_ms"] == [None, None, None]
+    checks = kpi.auto_checks(case, row, observed)
+    assert checks["http_ok"] is False and checks["action_match"] is False
+    assert kpi.latency(row["chat_ms"])["status"] == "FAIL"
+
+
+def test_review_file_turns_pending_cases_into_pass_or_fail(kpi):
+    report, packet = kpi.evaluate_v2("first_test")
+    reviews = [
+        {"sample_id": item["sample_id"], **dict.fromkeys(kpi.required_checks(item["case_type"]), True)}
+        for item in packet
+    ]
+    target = kpi.v2_sample_id("SHF-03")
+    next(row for row in reviews if row["sample_id"] == target)["no_overstatement"] = False
+    submission = {
+        "packet_sha256": kpi.packet_hash(packet),
+        "reviewer": "reviewer-v2",
+        "blind_attested": True,
+        "reviews": reviews,
+    }
+    merged = kpi.merge_reviews(report, packet, submission)
+    by_id = {row["id"]: row for row in merged["rows"]}
+    assert by_id["SHF-03"]["status"] == "FAIL"
+    assert by_id["SHF-03"]["human_failed"] == ["no_overstatement"]
+    assert by_id["SHF-03"]["defect_grade"] == "상"
+    assert merged["summary"]["pass"] == 19 and merged["summary"]["human_pending"] == 0
+    assert merged["summary"]["final"]["status"] == "PASS"
+    assert report["summary"]["human_pending"] == 12
+    pending = kpi.merge_reviews(report, packet, {**submission, "reviews": reviews[:-1]})
+    assert pending["summary"]["human_pending"] == 12
+
+
+def test_results_markdown_lists_summary_types_and_cases(kpi):
+    report, _ = kpi.evaluate_v2("first_test")
+    text = kpi.render_markdown(report)
+    assert "synthetic-kpi-v2" in text and report["prompt_version"] in text
+    assert "대화(chat) 10초 내 응답률" in text and "붙여넣기 분류(import) 10초 내 응답률" in text
+    assert "| 같은 질문 반복 | 0건 |" in text
+    assert "| 목표 미달 | 5 |" in text
+    assert sum(line.startswith("| NOR-") for line in text.splitlines()) == 4
+    assert "사람 확인 필요" in text and "외부 모델 시간 제외" in text
+
+
+def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, capsys):
+    import json
+
+    out = tmp_path / "first"
+    kpi.main(["--set", "first_test", "--output", str(out)])
+    assert sorted(p.name for p in out.iterdir()) == [
+        "blind-packet.json",
+        "report.json",
+        "results.md",
+    ]
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    packet = json.loads((out / "blind-packet.json").read_text(encoding="utf-8"))
+    assert report["set"] == "first_test" and len(report["rows"]) == 20
+    assert report["blind_packet_sha256"] == kpi.packet_hash(packet)
+    with pytest.raises(FileExistsError):
+        kpi.main(["--set", "first_test", "--output", str(out)])
+    with pytest.raises(SystemExit):
+        kpi.main(["--set", "first_test"])
+    capsys.readouterr()
+    reviews = tmp_path / "reviews.json"
+    reviews.write_text(
+        json.dumps(
+            {
+                "packet_sha256": kpi.packet_hash(packet),
+                "reviewer": "reviewer-v2",
+                "blind_attested": True,
+                "reviews": [
+                    {"sample_id": item["sample_id"], **dict.fromkeys(kpi.required_checks(item["case_type"]), True)}
+                    for item in packet
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    kpi.main(
+        [
+            "--set", "first_test",
+            "--reviews", str(reviews),
+            "--packet", str(out / "blind-packet.json"),
+            "--measurement", str(out / "report.json"),
+        ]
+    )
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["summary"]["pass"] == 20
+    assert merged["appropriateness"]["status"] == "PASS"
+    with pytest.raises(SystemExit):
+        kpi.main(
+            [
+                "--set", "v2",
+                "--reviews", str(reviews),
+                "--packet", str(out / "blind-packet.json"),
+                "--measurement", str(out / "report.json"),
+            ]
+        )
