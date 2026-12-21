@@ -61,7 +61,7 @@ def test_split_memo_extracts_shortfall_cause_response_plan(memo, cause, response
 def test_shortfall_split_keeps_action_and_result_for_ranking():
     memo = "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, 일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용해 차기 회차 준비를 보완함"
     case = MockAIClient().split_memo(memo).cases[0]
-    assert case.action == "일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용"
+    assert case.action == "일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용했습니다."
     assert case.result == "목표 30명 중 22명만 참석해 미달했으나 차기 회차 준비를 보완함"
 
 

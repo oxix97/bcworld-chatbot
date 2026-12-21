@@ -435,7 +435,7 @@ def test_downward_import_moves_evaluator_support_to_team_action():
 
         data = send(start(stage), P[0], "import", MIXED_SUPPORT_MEMO)
         assert len(data["imports"]) == 2
-        assert experience(data)["action"] == "피평가자가 반납 기록과 대여 장부를 대조"
+        assert experience(data)["action"] == "피평가자가 반납 기록과 대여 장부를 대조했습니다."
         assert experience(data)["team_action"] == "평가자는 대조 기준표를 공유했습니다."
         assert entry(data)["body"] == MIXED_SUPPORT_BODY
         assert entry(data)["achievement"] == "누락 2건을 찾았습니다."
@@ -499,7 +499,7 @@ def test_downward_import_moves_named_evaluator_sentence_to_team_action():
         )
 
         data = send(start(stage), P[0], "import", NAMED_MIXED_MEMO)
-        assert experience(data)["action"] == "피평가자가 반납 기록과 대여 장부를 대조"
+        assert experience(data)["action"] == "피평가자가 반납 기록과 대여 장부를 대조했습니다."
         assert experience(data)["team_action"] == "평가자는 대조 기준표를 공유했습니다."
         assert entry(data)["body"] == MIXED_SUPPORT_BODY
         assert entry(data, P[1])["body"] == "피평가자는 서가 목록을 정리했습니다."

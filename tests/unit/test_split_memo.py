@@ -417,7 +417,7 @@ SUPPORT_MEMO = (
 def test_split_memo_downward_moves_evaluator_support_clause():
     client = MockAIClient()
     self_case = client.split_memo(SUPPORT_MEMO).cases[0]
-    assert self_case.action == "제가 대조 기준표를 공유함. 피평가자가 반납 기록과 대여 장부를 대조"
+    assert self_case.action == "제가 대조 기준표를 공유함. 피평가자가 반납 기록과 대여 장부를 대조했습니다."
     assert self_case.team_action == ""
     assert client.split_memo(SUPPORT_MEMO, stage=SELF_STAGE) == client.split_memo(SUPPORT_MEMO)
     for stage in DOWNWARD_STAGES:
@@ -425,7 +425,7 @@ def test_split_memo_downward_moves_evaluator_support_clause():
         validate_split_result(result, SUPPORT_MEMO)
         case = result.cases[0]
         assert case.team_action == "평가자는 대조 기준표를 공유했습니다."
-        assert case.action == "피평가자가 반납 기록과 대여 장부를 대조"
+        assert case.action == "피평가자가 반납 기록과 대여 장부를 대조했습니다."
         assert case.result == "누락 2건을 찾음"
 
 

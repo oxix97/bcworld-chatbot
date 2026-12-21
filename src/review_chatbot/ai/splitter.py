@@ -81,9 +81,23 @@ _RESULT_SIGNAL_RE = re.compile(
     r"줄임|줄였|줄었|감소|찾음|찾았|발견|삭제|차단|막았|해소|제거|교체|보완"
     r"|단축|없앴|정정|수정|됐|졌|가능|확인했|받았"
 )
+# 행동 절과 결과 절을 나누는 연결 어미입니다. 떼어 낸 행동 절을 '~했습니다.'로 끝맺으므로(#136) 연결 어미가
+# 아닌 '해'에서는 나누지 않습니다: '위해·통해·대해·관해·인해'(_SHORTFALL_CLAUSE_RE와 같은 기준)와
+# '해'로 끝나는 명사 '피해·손해·올해·매해·새해'('피했습니다' 같은 없는 말 방지).
 _CONNECTIVE_SPLIT_RE = re.compile(
-    r"(?<=[가-힣])(?:해|하고|하여|바꿔|고쳐|배포한 뒤|바꾸고)\s+"
+    r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
+    r"((?<!피)(?<!손)(?<!올)(?<!매)(?<!새)해|하고|하여|바꿔|고쳐|배포한 뒤|바꾸고)\s+"
 )
+# 떼어 낸 행동 절을 문장으로 끝맺는 과거 정중형입니다('대조해 ~' → '대조했습니다.', #136).
+_CONNECTIVE_PAST = {
+    "해": "했습니다",
+    "하고": "했습니다",
+    "하여": "했습니다",
+    "바꿔": "바꿨습니다",
+    "바꾸고": "바꿨습니다",
+    "고쳐": "고쳤습니다",
+    "배포한 뒤": "배포했습니다",
+}
 _VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
 _CONCRETE_VERB_RE = re.compile(
     r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
@@ -293,14 +307,31 @@ def memo_title(body: str) -> str:
 
 
 def _split_action_and_result(clause: str) -> tuple[str, str]:
+    """결과 신호가 있는 마지막 연결 어미에서 행동 절과 결과 절을 나눕니다.
+
+    행동 절은 연결 어미를 과거 정중형으로 바꿔 문장으로 끝맺습니다('제가 목록을 대조해 차이를 찾았습니다'
+    → '제가 목록을 대조했습니다.' + '차이를 찾았습니다'). 끝맺지 않으면 뒤에 붙는 문장과 한 문장으로
+    이어집니다(#136)."""
     split_points = list(_CONNECTIVE_SPLIT_RE.finditer(clause))
     for match in reversed(split_points):
         right = clause[match.end() :].strip()
         if right and _RESULT_SIGNAL_RE.search(right):
             left = clause[: match.start()].strip()
             if left:
-                return left, right
+                return f"{left}{_CONNECTIVE_PAST[match[1]]}.", right
     return clause.strip(), ""
+
+
+def _continues_result(clause: str) -> bool:
+    """결과 바로 뒤 문장이 행위자도 행동 동사도 없으면 결과를 이어 설명하는 문장으로 봅니다(#136).
+
+    예: '…차이를 찾았습니다. 차이는 입력 누락이었습니다.'의 둘째 문장. 행동으로 두면 초안에서
+    결과 앞으로 옮겨져 입력한 순서가 바뀝니다."""
+    return not (
+        _PERSONAL_ACTOR_RE.search(clause)
+        or EVALUEE_SUBJECT_RE.search(clause)
+        or _CONCRETE_VERB_RE.search(clause)
+    )
 
 
 def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
@@ -340,7 +371,9 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     result_parts: list[str] = []
     shortfall_texts: list[str] = []
 
+    after_result = False
     for clause in clauses:
+        follows_result, after_result = after_result, False
         if downward and (support := evaluator_support(clause)):
             team_parts.append(support)
             continue
@@ -381,21 +414,23 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         if extract_goal_actual(working) == ("", "", "") and "미달" not in working:
             shortfall_texts.append(working)
         act, res = _split_action_and_result(working)
-        if (
-            not res
-            and action_parts
-            and not has_personal
-            and _RESULT_SIGNAL_RE.search(act)
-            and not _CONCRETE_VERB_RE.search(
-                _RESULT_SIGNAL_RE.sub("", act)
+        if not res and (
+            (follows_result and _continues_result(act))
+            or (
+                action_parts
+                and not has_personal
+                and _RESULT_SIGNAL_RE.search(act)
+                and not _CONCRETE_VERB_RE.search(_RESULT_SIGNAL_RE.sub("", act))
             )
         ):
             result_parts.append(act)
+            after_result = True
         else:
             if act:
                 action_parts.append(act)
             if res:
                 result_parts.append(res)
+                after_result = True
 
     case = SplitCase(
         title=title,
