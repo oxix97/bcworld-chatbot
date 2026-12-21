@@ -23,6 +23,8 @@ SECOND_STAGE = STAGES[2]
 DOWNWARD_STAGES: tuple[str, ...] = STAGES[1:]
 UNUSED_SLOT = "사용 안 함"
 IMPORT_SLOTS = (*P, UNUSED_SLOT)
+# link_all 요청의 key입니다. 특정 항목이 아니라 활성 역량 전체를 대상으로 합니다(#39).
+ALL_COMPETENCIES = "역량 전체"
 
 
 def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:

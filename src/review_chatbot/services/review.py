@@ -29,6 +29,9 @@ from ..policies import shortfall as shortfall_policy
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import contains_result, formal, unique_sentences
 
+# 일괄 추천 상태(#39). 순서가 화면 정렬 순서입니다(바로 가능 → 질문 필요 → 근거 없음).
+RECOMMENDATION_STATUS = {"ready": "바로 가능", "ask": "질문 필요", "none": "근거 없음"}
+
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
 _ACTIVITY_SHORT = re.compile(
     r"(?:[가-힣A-Za-z]+\s+){0,3}"
@@ -162,6 +165,103 @@ class ReviewService:
             "pending": pending,
             "partial": bool(pending),
         }
+
+    def competency_recommendations(self) -> dict | None:
+        """성과를 모두 확정하면 활성 역량 전체의 연결 추천과 상태를 한 번에 계산합니다(#39).
+
+        역량마다 그 역량을 추천한 확정 성과 중 근거 필드가 가장 많은 사례 하나를 고릅니다(같으면 성과 순서).
+        질문 한도(사례당 3번)는 같은 사례를 고른 역량끼리 공유하므로, `link_all`과 같은 순서(C)로
+        질문을 배정하고 한도를 넘는 역량은 질문 없이 부분 초안(`partial`)으로 둡니다.
+        """
+        if len(self.confirmed(P)) < len(P):
+            return None
+        cases = [(p, self.r.experiences[self.r.entries[p].source]) for p in P]
+        recs = {x.id: self.ai.recommend_competencies(x) for _, x in cases}
+        planned = {x.id: list(x.asked) for _, x in cases}
+        items = []
+        for k in C:
+            found = [(p, x) for p, x in cases if k in recs[x.id]]
+            if not found:
+                items.append(
+                    {
+                        "competency": k,
+                        "status": "none",
+                        "label": RECOMMENDATION_STATUS["none"],
+                        "source": None,
+                        "experience_id": None,
+                        "title": "",
+                        "evidence": "",
+                        "evidence_count": 0,
+                        "gap": None,
+                        "partial": False,
+                        "remaining_questions": 0,
+                        "linked": False,
+                        "next_op": "new",
+                    }
+                )
+                continue
+            p, x = max(found, key=lambda c: len(evidence_policy.field_sources(c[1])))
+            e = self.r.entries[k]
+            gap = questions.missing(x, k, recs[x.id])
+            linked = e.source == x.id
+            waiting = bool(e.turns) and e.turns[-1].action == "ASK"
+            asked = planned[x.id]
+            if linked and (e.body or waiting):
+                status = "ask" if waiting else "ready"
+            elif (
+                gap
+                and not x.conflict
+                and gap not in asked
+                and len(asked) < evidence_policy.MAX_QUESTIONS
+            ):
+                asked.append(gap)
+                status = "ask"
+            else:
+                status = "ready"
+            items.append(
+                {
+                    "competency": k,
+                    "status": status,
+                    "label": RECOMMENDATION_STATUS[status],
+                    "source": p,
+                    "experience_id": x.id,
+                    "title": self.r.entries[p].title or x.title,
+                    "evidence": x.action,
+                    "evidence_count": len(evidence_policy.field_sources(x)),
+                    "gap": gap,
+                    "partial": status == "ready" and gap is not None,
+                    "remaining_questions": 0,
+                    "linked": linked,
+                    "next_op": "link",
+                }
+            )
+        for item in items:
+            if item["experience_id"]:
+                item["remaining_questions"] = max(
+                    0, evidence_policy.MAX_QUESTIONS - len(planned[item["experience_id"]])
+                )
+        order = list(RECOMMENDATION_STATUS)
+        items.sort(key=lambda item: order.index(item["status"]))
+        return {
+            "items": items,
+            "counts": {s: sum(i["status"] == s for i in items) for s in order},
+        }
+
+    def _link_all(self, text: str) -> None:
+        plan = self.competency_recommendations()
+        if plan is None:
+            raise ValueError("성과를 모두 확정한 뒤 역량을 한 번에 연결하세요.")
+        chosen = set(filter(None, (line.strip() for line in text.splitlines())))
+        if not chosen:
+            raise ValueError("연결할 역량을 고르세요.")
+        rows = {item["competency"]: item for item in plan["items"]}
+        if not chosen <= set(rows):
+            raise ValueError("활성 역량 중에서 고르세요.")
+        if any(rows[k]["status"] == "none" for k in chosen):
+            raise ValueError("근거가 없는 역량은 새 경험 입력으로 작성하세요.")
+        for k in C:
+            if k in chosen:
+                self.change(k, "link", "", rows[k]["source"])
 
     def run(self, k, op="chat", text="", source=""):
         if op == "role":
@@ -458,6 +558,8 @@ class ReviewService:
             return self._select_stage(t)
         if op == "reference":
             return self._set_reference(t)
+        if op == "link_all":
+            return self._link_all(t)
         r = self.r
         e = r.entries[k]
         x = r.experiences.get(e.source)
