@@ -637,3 +637,123 @@ def test_paste_import_fallback_message_follows_stage():
         'reply || (downward ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."'
         ' : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요.")'
     ) in memo
+
+
+def test_downward_chat_examples_api_and_web_match_stage():
+    """#143 하향 단계 대화 예시(가상 예시 · 순서대로 클릭)는 API·웹 모두 피평가자 관찰 문체를 반환한다."""
+    api_flat = flat(API_TS)
+    for snippet in (
+        "const downwardDemoExamples: Record<string, string[]> =",
+        'turn.replace(/제가/g, "피평가자가")',
+        "export function demoExamplesFor(",
+        "stage && stage !== SELF_STAGE ? downwardDemoExamples : demoExamples",
+        "examples: demoExamplesFor(previewStage)",
+        "data.stage ?? data.review.user?.evaluation_type",
+        "examples: demoExamplesFor(stage)",
+    ):
+        assert snippet in api_flat, snippet
+    assert "return { ...data, examples: demoExamples };" not in api_flat
+
+    fixture = json.loads(
+        (Path(__file__).resolve().parents[2] / "data" / "demo_examples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected_downward = {
+        key: [turn.replace("제가", "피평가자가") for turn in turns]
+        for key, turns in fixture.items()
+    }
+    with TestClient(app) as client:
+        assert client.get(URL).json()["examples"] == fixture
+        send(client, P[0], "role", "직책자")
+        for stage in DOWNWARD:
+            changed = send(client, P[0], "stage", stage)
+            assert changed["examples"] == expected_downward
+            fetched = client.get(URL).json()
+            assert fetched["examples"] == expected_downward
+            assert list(fetched["examples"]) == list(P)
+            for turns in fetched["examples"].values():
+                assert "가상" in turns[0]
+                assert not any(SELF_VOICE.search(turn) for turn in turns)
+        restored = send(client, P[0], "stage", STAGES[0])
+        assert restored["examples"] == fixture
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+def test_downward_chat_examples_complete_both_performances_without_self_voice(stage):
+    """#143 재현: 하향 단계에서 API가 주는 예시 문장을 순서대로 보내면 중복·400 없이 두 성과 초안이 확정된다."""
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", "직책자")
+        examples = send(client, P[0], "stage", stage)["examples"]
+
+        actions_p0 = []
+        for turn in examples[P[0]]:
+            data = send(client, P[0], "chat", turn)
+            actions_p0.append(data["review"]["entries"][P[0]]["turns"][-1]["action"])
+            assert experience(data, P[0])["team_action"] == ""
+        assert actions_p0 == ["ASK", "ASK", "DRAFT", "REVISE"]
+        p0_body = data["review"]["entries"][P[0]]["body"]
+        assert p0_body.startswith("피평가자는")
+        assert "반려 사유를 분류" in p0_body and "팀이 만든 종이공방 확인표" in p0_body
+        assert not SELF_VOICE.search(p0_body)
+        confirmed_p0 = send(client, P[0], "confirm")["review"]["entries"][P[0]]
+        assert confirmed_p0["status"] == "CONFIRMED" and confirmed_p0["grade"] is None
+
+        actions_p1 = []
+        for turn in examples[P[1]]:
+            data = send(client, P[1], "chat", turn)
+            actions_p1.append(data["review"]["entries"][P[1]]["turns"][-1]["action"])
+            assert experience(data, P[1])["team_action"] == ""
+        assert actions_p1 == ["DRAFT", "REVISE"]
+        p1_body = data["review"]["entries"][P[1]]["body"]
+        assert p1_body.startswith("피평가자는")
+        assert "중복 등록 1건" in p1_body and "2건" not in p1_body
+        assert not SELF_VOICE.search(p1_body)
+        confirmed_p1 = send(client, P[1], "confirm")["review"]["entries"][P[1]]
+        assert confirmed_p1["status"] == "CONFIRMED" and confirmed_p1["grade"] is None
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+def test_self_chat_examples_in_downward_still_move_to_evaluator_support(stage):
+    """#106 서버 규칙 회귀: 하향 단계에 셀프 예시 '제가 …'를 직접 보내면 기존처럼 평가자 지원으로 옮겨진다."""
+    fixture = json.loads(
+        (Path(__file__).resolve().parents[2] / "data" / "demo_examples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", "직책자")
+        send(client, P[0], "stage", stage)
+        send(client, P[0], "chat", fixture[P[0]][0])
+        data = send(client, P[0], "chat", fixture[P[0]][1])
+    exp = experience(data, P[0])
+    assert exp["action"] == "" and exp["team_action"].startswith("평가자는")
+    assert data["review"]["entries"][P[0]]["turns"][-1]["action"] == "PARTIAL"
+
+
+@pytest.mark.parametrize("role", ["팀원", "직책자"])
+def test_self_chat_examples_unchanged_for_member_and_leader(role):
+    """#143 셀프 평가 단계의 대화 예시는 팀원·직책자 모두 기존 셀프 문체를 유지하고 정상 동작한다."""
+    fixture = json.loads(
+        (Path(__file__).resolve().parents[2] / "data" / "demo_examples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    with TestClient(app) as client:
+        client.get(URL)
+        if role != "팀원":
+            send(client, P[0], "role", role)
+        examples = client.get(URL).json()["examples"]
+        assert examples == fixture
+        p0_actions = [
+            send(client, P[0], "chat", turn)["review"]["entries"][P[0]]["turns"][-1]["action"]
+            for turn in examples[P[0]]
+        ]
+        p1_actions = [
+            send(client, P[1], "chat", turn)["review"]["entries"][P[1]]["turns"][-1]["action"]
+            for turn in examples[P[1]]
+        ]
+    assert p0_actions == ["ASK", "ASK", "DRAFT", "REVISE"]
+    assert p1_actions == ["DRAFT", "REVISE"]
