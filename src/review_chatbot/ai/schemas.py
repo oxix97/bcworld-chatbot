@@ -51,6 +51,9 @@ class SplitCase(BaseModel):
     goal: str = ""
     actual: str = ""
     unit: str = ""
+    cause: str = ""
+    response: str = ""
+    plan: str = ""
     source_quote: str = ""
 
 

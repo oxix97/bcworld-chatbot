@@ -2,7 +2,9 @@ import re
 
 from ..policies.grounding import bindings, normalized, token
 from ..policies.grounding import unit as grounding_unit
+from ..policies.questions import is_shortfall
 from ..policies.safety import guard
+from ..policies.shortfall import CAUSE_RE, PLAN_RE, RESPONSE_RE
 from .schemas import SplitCase, SplitResult
 
 _BULLET_RE = re.compile(r"^\s*(?:[-*•·]\s+|\d+[.)]\s+)")
@@ -73,6 +75,41 @@ _OBSERVED_REDUCTION_RE = re.compile(
     r"감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
 )
 _FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
+# 미달 문장 뒤 절을 '~하고/~해/~하여'에서 나눕니다. '위해·통해·대해·관해·인해'는 연결 어미가 아니라 제외합니다.
+_SHORTFALL_CLAUSE_RE = re.compile(
+    r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
+    r"(?:하고|해|하여)\s+"
+)
+
+
+def _shortfall_fields(text: str) -> tuple[str, str, str]:
+    """미달 업무의 나머지 절을 원인·대응·계획으로 나눕니다.
+
+    대화 경로(Mock _fill_shortfall_sentence)와 같은 키워드(CAUSE_RE·PLAN_RE·RESPONSE_RE)를 씁니다.
+    앞쪽 원인 절, 뒤쪽 계획 절을 떼고 남은 가운데를 대응으로 봅니다. 연결 어미에서 끊은 절은 '함'으로 맺습니다."""
+    text = text.strip().rstrip(".")
+    cuts = list(_SHORTFALL_CLAUSE_RE.finditer(text))
+    starts = [0, *(m.end() for m in cuts)]
+    ends = [*(m.start() for m in cuts), len(text)]
+    pieces = [text[s:e] for s, e in zip(starts, ends)]
+    n = len(pieces)
+    c = 0
+    while c < n and CAUSE_RE.search(pieces[c]):
+        c += 1
+    p = n
+    while p > c and PLAN_RE.search(pieces[p - 1]):
+        p -= 1
+
+    def span(i: int, j: int) -> str:
+        if i >= j:
+            return ""
+        part = text[starts[i] : ends[j - 1]].strip()
+        return part if j == n else part + "함"
+
+    cause, response, plan = span(0, c), span(c, p), span(p, n)
+    if response and not RESPONSE_RE.search(response):
+        response = ""
+    return cause, response, plan
 
 
 def _collapse_ws(text: str) -> str:
@@ -243,6 +280,7 @@ def _parse_case(raw_block: str) -> SplitCase:
     team_parts: list[str] = []
     action_parts: list[str] = []
     result_parts: list[str] = []
+    shortfall_texts: list[str] = []
 
     for clause in split_actor_clauses(content):
         has_team = bool(_TEAM_ACTOR_RE.search(clause))
@@ -279,6 +317,8 @@ def _parse_case(raw_block: str) -> SplitCase:
                 result_parts.append(prefix)
                 working = rest
 
+        if extract_goal_actual(working) == ("", "", "") and "미달" not in working:
+            shortfall_texts.append(working)
         act, res = _split_action_and_result(working)
         if (
             not res
@@ -296,7 +336,7 @@ def _parse_case(raw_block: str) -> SplitCase:
             if res:
                 result_parts.append(res)
 
-    return SplitCase(
+    case = SplitCase(
         title=title,
         situation=situation,
         task=" ".join(task_parts),
@@ -308,6 +348,12 @@ def _parse_case(raw_block: str) -> SplitCase:
         unit=unit,
         source_quote=source_quote,
     )
+    if is_shortfall(case):
+        for text in shortfall_texts:
+            for field, value in zip(("cause", "response", "plan"), _shortfall_fields(text)):
+                if value and not getattr(case, field):
+                    setattr(case, field, value)
+    return case
 
 
 def split_memo_text(text: str) -> SplitResult:
@@ -431,6 +477,9 @@ def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
             case.goal,
             case.actual,
             case.unit,
+            case.cause,
+            case.response,
+            case.plan,
             case.source_quote,
         )
         for val in fields:
@@ -446,6 +495,9 @@ def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
                 case.team_action,
                 case.action,
                 case.result,
+                case.cause,
+                case.response,
+                case.plan,
             )
             if part
         )
@@ -485,6 +537,9 @@ def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
             case.team_action,
             case.action,
             case.result,
+            case.cause,
+            case.response,
+            case.plan,
         ):
             _check_field_grounding(val, allowed_bindings, allowed_periods)
 

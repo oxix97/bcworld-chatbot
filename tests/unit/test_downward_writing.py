@@ -54,7 +54,7 @@ def texts(s):
 
 
 def test_downward_questions_cover_every_gap_and_ask_observation():
-    assert VERSION == "v10"
+    assert VERSION == "v11"
     assert set(DOWNWARD_QUESTIONS) == set(QUESTIONS)
     for q in DOWNWARD_QUESTIONS.values():
         validate(q, "", downward=True)

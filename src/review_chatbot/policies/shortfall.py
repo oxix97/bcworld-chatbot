@@ -8,6 +8,14 @@ from .questions import is_shortfall, shortfall_values
 from .writing import formal, observed_sentences, sentence_key, strip_actor
 
 SEGMENT_LABELS = ("목표·실적", "원인", "대응", "계획")
+# 미달 문장을 원인·계획·대응으로 나누는 키워드. 대화(Mock extract_evidence)와 메모 분할(splitter)이 함께 씁니다.
+CAUSE_RE = re.compile(r"원인|때문|부족|지연|겹쳐|몰려|어려웠|늦어|못해")
+PLAN_RE = re.compile(
+    r"하겠습니다|하겠어요|계획|예정|다음\s*(?:분기|달|번|행사|에는)|앞으로는"
+)
+RESPONSE_RE = re.compile(
+    r"제가|저는|피평가자가|피평가자는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
+)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")

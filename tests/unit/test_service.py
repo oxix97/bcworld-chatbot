@@ -1030,8 +1030,8 @@ def test_import_kpi_v2_paste_classification_and_exc08(monkeypatch):
             assert shortfall_item["is_shortfall"] is True
             assert shortfall_item["confirmed_fields"]["goal"] == "30"
             assert shortfall_item["confirmed_fields"]["actual"] == "22"
-            assert shortfall_item["missing_fields"] == ["원인", "대응", "계획"]
-            assert shortfall_item["expected_questions"] == 3
+            assert shortfall_item["missing_fields"] == ["계획"]
+            assert shortfall_item["expected_questions"] == 1
             exp = s.r.experiences[shortfall_item["id"]]
             assert exp.unit == "명"
             assert all(src == "memo" for src in exp.evidence_sources.values())

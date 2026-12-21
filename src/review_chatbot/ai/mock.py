@@ -57,15 +57,9 @@ _EMPTY_RESPONSE_RE = re.compile(
     r"|없(?:어요|습니다|었습니다|음)?)[.]?$"
 )
 _UNKNOWN_ANSWER_RE = re.compile(r"모르겠|잘\s*모르")
-_SHORTFALL_CAUSE_RE = re.compile(
-    r"원인|때문|부족|지연|겹쳐|몰려|어려웠|늦어|못해"
-)
-_SHORTFALL_PLAN_RE = re.compile(
-    r"하겠습니다|하겠어요|계획|예정|다음\s*(?:분기|달|번|행사|에는)|앞으로는"
-)
-_SHORTFALL_RESPONSE_RE = re.compile(
-    r"제가|저는|피평가자가|피평가자는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
-)
+_SHORTFALL_CAUSE_RE = shortfall_policy.CAUSE_RE
+_SHORTFALL_PLAN_RE = shortfall_policy.PLAN_RE
+_SHORTFALL_RESPONSE_RE = shortfall_policy.RESPONSE_RE
 _SELF_ACTOR = "제가|저는"
 _EVALUEE_ACTOR = "피평가자가|피평가자는|피평가자도"
 _EVALUEE_SUBJECT = re.compile(r"피평가자(?:가|는|도)\s")
