@@ -1147,3 +1147,10 @@ def test_gemini_split_memo_rejects_ungrounded_shortfall_fields():
     ai = client_for({"cases": [case], "reject": False})
     with pytest.raises((ValueError, ProviderError)):
         ai.split_memo(memo)
+
+
+def test_gemini_split_memo_accepts_stage_like_other_calls():
+    """하향 단계 붙여넣기도 같은 호출 형태(stage 키워드)를 받습니다(#106). 분할 프롬프트는 그대로입니다."""
+    ai = client_for({"cases": [], "reject": False})
+    assert ai.split_memo("   \n  ", stage="하향 1차").cases == []
+    assert ai.usage["attempts"] == 0

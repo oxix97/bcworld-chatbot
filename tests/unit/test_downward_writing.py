@@ -271,3 +271,20 @@ def test_downward_import_numeric_memo_drafts_polite_sentences(stage):
     assert first.achievement == "누락 2건을 찾았습니다."
     assert second.body == "피평가자는 서가 목록을 정리했습니다."
     assert not any(w in t for t in texts(s) for w in SELF_VOICE)
+
+
+def test_import_passes_stage_to_split_memo_only_in_downward():
+    """붙여넣기 분할 호출은 하향 단계에서만 stage를 넘기고 셀프 호출 형태는 그대로 둡니다(#106)."""
+    calls = []
+
+    class Recording(MockAIClient):
+        def split_memo(self, text, **kw):
+            calls.append(kw)
+            return super().split_memo(text, **kw)
+
+    memo = "가상 대여소 관찰 메모\n- 반납 장부 대조: 피평가자가 반납 기록과 대여 장부를 대조해 누락 2건을 찾음"
+    ReviewService(client=Recording()).run(P[0], "import", memo)
+    s = lead("하향 2차")
+    s.ai = Recording()
+    s.run(P[0], "import", memo)
+    assert calls == [{}, {"stage": "하향 2차"}]

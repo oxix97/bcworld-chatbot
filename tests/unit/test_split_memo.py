@@ -5,8 +5,8 @@ import pytest
 from review_chatbot.ai import prompts
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.schemas import SplitCase, SplitResult
-from review_chatbot.ai.splitter import validate_split_result
-from review_chatbot.domain.models import Experience
+from review_chatbot.ai.splitter import evaluator_support, validate_split_result
+from review_chatbot.domain.models import DOWNWARD_STAGES, SELF_STAGE, Experience
 from review_chatbot.policies.questions import is_shortfall
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -404,3 +404,42 @@ def test_split_memo_kpi_v2_exc_08_no_task_memo(monkeypatch):
 def test_validate_split_result_rejects_invented_content(source, bad_result):
     with pytest.raises(ValueError):
         validate_split_result(bad_result, source)
+
+
+# 하향 붙여넣기의 평가자 지원 절 분리(#106). 셀프 분할 결과는 그대로입니다.
+SUPPORT_MEMO = (
+    "- 반납 장부 대조: 제가 대조 기준표를 공유함. "
+    "피평가자가 반납 기록과 대여 장부를 대조해 누락 2건을 찾음"
+)
+
+
+def test_split_memo_downward_moves_evaluator_support_clause():
+    client = MockAIClient()
+    self_case = client.split_memo(SUPPORT_MEMO).cases[0]
+    assert self_case.action == "제가 대조 기준표를 공유함. 피평가자가 반납 기록과 대여 장부를 대조"
+    assert self_case.team_action == ""
+    assert client.split_memo(SUPPORT_MEMO, stage=SELF_STAGE) == client.split_memo(SUPPORT_MEMO)
+    for stage in DOWNWARD_STAGES:
+        result = client.split_memo(SUPPORT_MEMO, stage=stage)
+        validate_split_result(result, SUPPORT_MEMO)
+        case = result.cases[0]
+        assert case.team_action == "평가자는 대조 기준표를 공유했습니다."
+        assert case.action == "피평가자가 반납 기록과 대여 장부를 대조"
+        assert case.result == "누락 2건을 찾음"
+
+
+@pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("제가 대조 기준표를 공유함", "평가자는 대조 기준표를 공유했습니다."),
+        ("제가 대조 기준표를 공유함.", "평가자는 대조 기준표를 공유했습니다."),
+        ("저는 대조 기준표를 만들어 공유했습니다.", "평가자는 대조 기준표를 만들어 공유했습니다."),
+        # 피평가자 주어가 함께 있거나 '제가'로 시작하지 않으면 옮기지 않습니다(대화 경로와 같은 기준).
+        ("제가 기준표를 주자 피평가자가 반납 장부를 대조함", ""),
+        ("가상 대여소에서 제가 대조 기준표를 공유함", ""),
+        ("팀이 대조 기준표를 만듦", ""),
+        ("피평가자가 반납 장부를 대조함", ""),
+    ],
+)
+def test_evaluator_support_matches_chat_rule(clause, expected):
+    assert evaluator_support(clause) == expected

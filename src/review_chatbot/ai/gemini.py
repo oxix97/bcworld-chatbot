@@ -154,7 +154,7 @@ class GeminiAIClient:
         )
         return schema.model_validate_json(raw, strict=True)
 
-    def split_memo(self, text):
+    def split_memo(self, text, *, stage=SELF_STAGE):
         if not text.strip():
             return SplitResult(cases=[])
         result = self.ask(SPLIT, {"input": text}, SplitResult, purpose="split")

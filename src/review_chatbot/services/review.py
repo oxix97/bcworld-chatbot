@@ -268,7 +268,9 @@ class ReviewService:
     def _import_memo(self, k: str, text: str) -> str:
         if k not in P:
             raise ValueError("성과 항목에서 실적 메모를 정리하세요.")
-        split_result = SplitResult.model_validate(self.ai.split_memo(text))
+        split_result = SplitResult.model_validate(
+            self.ai.split_memo(text, **self.stage_kw())
+        )
         validate_split_result(split_result, text)
         if not split_result.cases:
             reply = (
