@@ -358,3 +358,58 @@ def test_downward_import_numeric_memo_returns_200_like_self():
         # 결과 어미 '줄임'은 바꾸지 않아 감소 근거 검사에 걸리지 않습니다(develop에서도 200).
         data = send(start(stage), P[0], "import", reduced)
         assert entry(data)["body"].startswith("피평가자는 회수 기록과 보관 표식을 통일했습니다.")
+
+
+# 평가자 지원 문장이 든 붙여넣기 메모(가상, #106): 이슈 재현 메모와, 한 줄에 평가자 지원과 피평가자 관찰이 함께 있는 메모
+SUPPORT_MEMO = "가상 대여소 관찰 메모\n- 기준표 공유: 제가 대조 기준표를 만들어 공유함"
+SUPPORT_TEAM = "평가자는 대조 기준표를 만들어 공유했습니다."
+MIXED_SUPPORT_MEMO = (
+    "가상 대여소 관찰 메모\n"
+    "- 반납 장부 대조: 제가 대조 기준표를 공유함. "
+    "피평가자가 반납 기록과 대여 장부를 대조해 누락 2건을 찾음\n"
+    "- 서가 정리: 피평가자가 서가 목록을 정리함"
+)
+MIXED_SUPPORT_BODY = (
+    "피평가자는 반납 기록과 대여 장부를 대조했습니다. 누락 2건을 찾았습니다. "
+    "평가자는 대조 기준표를 공유했습니다."
+)
+
+
+def test_downward_import_moves_evaluator_support_to_team_action():
+    """하향 붙여넣기도 대화처럼 '제가 ~' 평가자 지원 절을 '평가자는 ~'(팀 행동)으로 옮겨 200으로 분류합니다(#106)."""
+    for stage in ("하향 1차", "하향 2차"):
+        data = send(start(stage), P[0], "import", SUPPORT_MEMO)
+        assert len(data["imports"]) == 1
+        card = data["imports"][0]
+        assert card["confirmed_fields"]["team_action"] == SUPPORT_TEAM
+        assert "action" not in card["confirmed_fields"]
+        assert "행동" in card["missing_fields"]
+        x = experience(data)
+        assert x["team_action"] == SUPPORT_TEAM and x["action"] == ""
+        # 피평가자 행동이 없으므로 초안은 비워 두고 대화에서 행동을 묻습니다.
+        assert entry(data)["body"] == "" and entry(data)["quality"] == "EMPTY"
+        assert not any(SELF_VOICE.search(t) for t in texts(data))
+
+        data = send(start(stage), P[0], "import", MIXED_SUPPORT_MEMO)
+        assert len(data["imports"]) == 2
+        assert experience(data)["action"] == "피평가자가 반납 기록과 대여 장부를 대조"
+        assert experience(data)["team_action"] == "평가자는 대조 기준표를 공유했습니다."
+        assert entry(data)["body"] == MIXED_SUPPORT_BODY
+        assert entry(data)["achievement"] == "누락 2건을 찾았습니다."
+        assert entry(data, P[1])["body"] == "피평가자는 서가 목록을 정리했습니다."
+        assert not any(SELF_VOICE.search(t) for t in texts(data))
+
+
+def test_self_import_keeps_self_voice_and_mid_clause_self_voice_still_rejected():
+    """셀프 붙여넣기는 '제가 ~'를 본인 행동으로 그대로 두고(#106 회귀 방지), 하향에서 절 중간의 '제가'는
+    대화 경로와 같이 셀프 문체 400으로 남습니다."""
+    data = send(start(), P[0], "import", SUPPORT_MEMO)
+    x = experience(data)
+    assert x["action"] == "제가 대조 기준표를 만들어 공유함" and x["team_action"] == ""
+    assert entry(data)["body"] == (
+        "제가 맡은 부분은 다음과 같습니다. 제가 대조 기준표를 만들어 공유했습니다."
+    )
+    mid_clause = "가상 대여소 관찰 메모\n- 기준표 공유: 가상 대여소에서 제가 대조 기준표를 공유함"
+    for stage in ("하향 1차", "하향 2차"):
+        res = send(start(stage), P[0], "import", mid_clause, expected=400)
+        assert res["detail"] == safety.SELF_VOICE_MESSAGE
