@@ -319,3 +319,42 @@ def test_kpi_doc_records_each_downward_scenario():
     assert [name[5:7] for name in scenarios] == ["S1", "S2", "S3", "S4", "S5"]
     for name in scenarios:
         assert f"`{name}`" in part, name
+
+
+# 붙여넣기 메모(가상, #101): 행동과 수치 결과가 한 줄에 있고 마침표가 없습니다.
+IMPORT_MEMO = (
+    "가상 대여소 관찰 메모\n"
+    "- 반납 장부 대조: 피평가자가 반납 기록과 대여 장부를 대조해 누락 2건을 찾음\n"
+    "- 서가 정리: 피평가자가 서가 목록을 정리함"
+)
+IMPORT_BODY = "피평가자는 반납 기록과 대여 장부를 대조했습니다. 누락 2건을 찾았습니다."
+
+
+def test_downward_import_numeric_memo_returns_200_like_self():
+    """하향 붙여넣기도 셀프처럼 수치가 든 메모를 200으로 분류하고 문장 단위 서술형 초안을 만듭니다(#101)."""
+    data = send(start(), P[0], "import", IMPORT_MEMO)
+    assert len(data["imports"]) == 2
+    no_number = IMPORT_MEMO.replace("누락 2건을 찾음", "누락 항목을 찾음")
+    sentences = IMPORT_MEMO.replace(
+        "대조해 누락 2건을 찾음", "대조했습니다. 누락 2건을 찾았습니다."
+    )
+    reduced = IMPORT_MEMO.replace(
+        "반납 장부 대조: 피평가자가 반납 기록과 대여 장부를 대조해 누락 2건을 찾음",
+        "반품 표식 정비: 피평가자가 회수 기록과 보관 표식을 통일해 오배송을 줄임",
+    )
+    for stage in ("하향 1차", "하향 2차"):
+        data = send(start(stage), P[0], "import", IMPORT_MEMO)
+        assert len(data["imports"]) == 2
+        assert entry(data)["body"] == IMPORT_BODY
+        assert entry(data)["achievement"] == "누락 2건을 찾았습니다."
+        assert entry(data, P[1])["body"] == "피평가자는 서가 목록을 정리했습니다."
+        assert not any(SELF_VOICE.search(t) for t in texts(data))
+        data = send(start(stage), P[0], "import", no_number)
+        assert entry(data)["body"] == (
+            "피평가자는 반납 기록과 대여 장부를 대조했습니다. 누락 항목을 찾았습니다."
+        )
+        data = send(start(stage), P[0], "import", sentences)
+        assert entry(data)["body"] == IMPORT_BODY
+        # 결과 어미 '줄임'은 바꾸지 않아 감소 근거 검사에 걸리지 않습니다(develop에서도 200).
+        data = send(start(stage), P[0], "import", reduced)
+        assert entry(data)["body"].startswith("피평가자는 회수 기록과 보관 표식을 통일했습니다.")
