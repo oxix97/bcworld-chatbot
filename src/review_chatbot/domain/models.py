@@ -40,6 +40,13 @@ class Experience(Model):
     team_action: str = ""
     action: str = ""
     result: str = ""
+    goal: str = ""
+    actual: str = ""
+    unit: str = ""
+    cause: str = ""
+    response: str = ""
+    empty_response: bool = False
+    plan: str = ""
     asked: list[str] = Field(default_factory=list, max_length=3)
     revision: int = 0
     conflict: bool = False
@@ -47,7 +54,19 @@ class Experience(Model):
 
     @property
     def facts(self):
-        return " ".join(filter(None, [self.team_action, self.action, self.result]))
+        return " ".join(
+            filter(
+                None,
+                [
+                    self.team_action,
+                    self.action,
+                    self.result,
+                    self.cause,
+                    self.response,
+                    self.plan,
+                ],
+            )
+        )
 
 
 class Feedback(Model):

@@ -32,7 +32,21 @@ def checked_feedback(feedback, facts):
 
 
 def experience_facts(x):
-    return "\n".join(filter(None, (x.situation, x.task, x.team_action, x.action, x.result)))
+    return "\n".join(
+        filter(
+            None,
+            (
+                x.situation,
+                x.task,
+                x.team_action,
+                x.action,
+                x.result,
+                x.cause,
+                x.response,
+                x.plan,
+            ),
+        )
+    )
 
 
 def evidence(entry):
@@ -218,8 +232,20 @@ class ReviewService:
                 x.action = explicit_lead_action(t)
             previous = experience_facts(before)
             evidence_input = "\n".join(filter(None, (previous, t)))
-            for fact in (x.situation, x.task, x.team_action, x.action, x.result):
+            for fact in (
+                x.situation,
+                x.task,
+                x.team_action,
+                x.action,
+                x.result,
+                x.cause,
+                x.response,
+                x.plan,
+            ):
                 safety.validate(fact, evidence_input, previous=previous, correction=t)
+            for meta in (x.goal, x.actual, x.unit):
+                if meta and safety.guard(meta):
+                    raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
             if (
                 before.analysis
                 and x.model_dump(exclude={"analysis"})
@@ -268,6 +294,18 @@ class ReviewService:
         )
         action = "PARTIAL" if gap else "DRAFT"
         reply = "확인된 내용만 검토해 주세요."
+        revised_shortfall = any(
+            getattr(before, field) and getattr(before, field) != getattr(x, field)
+            for field in (
+                "goal",
+                "actual",
+                "unit",
+                "cause",
+                "response",
+                "plan",
+                "empty_response",
+            )
+        )
         if x.conflict:
             action, reply = (
                 "PARTIAL",
@@ -279,9 +317,15 @@ class ReviewService:
         elif (
             changed
             and gap not in C
-            and before.action
             and (
-                before.action != x.action or before.result and before.result != x.result
+                (
+                    before.action
+                    and (
+                        before.action != x.action
+                        or (before.result and before.result != x.result)
+                    )
+                )
+                or revised_shortfall
             )
         ):
             action, reply = "REVISE", "정정된 근거와 연결 문안을 확인하세요."
@@ -339,7 +383,12 @@ class ReviewService:
         gap = questions.missing(x, k if k in C else None, rec)
         e.feedback = checked_feedback(self.ai.generate_feedback(x, gap), experience_facts(x))
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
-        if not x.action or (k in C and k not in rec) or self.needs_question(k, x):
+        has_evidence = bool(x.action) or (
+            k in P
+            and questions.is_shortfall(x)
+            and bool(x.cause or x.response or x.plan)
+        )
+        if not has_evidence or (k in C and k not in rec) or self.needs_question(k, x):
             if e.edited:
                 e.quality = "EMPTY"
                 e.proposal = ""
