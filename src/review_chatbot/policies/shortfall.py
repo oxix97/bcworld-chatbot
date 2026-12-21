@@ -5,7 +5,7 @@ from typing import TypedDict
 
 from ..ai.schemas import Draft
 from .questions import is_shortfall, shortfall_values
-from .writing import formal, sentence_key
+from .writing import formal, observed_sentences, sentence_key, strip_actor
 
 SEGMENT_LABELS = ("목표·실적", "원인", "대응", "계획")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -26,6 +26,7 @@ _POLITE_ENDINGS = (
 )
 _RIEUL_STEMS = {"들", "열", "늘", "걸", "놀", "알", "밀", "풀"}
 _PLAN_PAST = re.compile(r"했(?:습니다|어요)?\.$")
+_WILL_END = re.compile(r"겠습니다\.$")
 
 
 class DraftSegment(TypedDict):
@@ -103,10 +104,29 @@ def goal_actual_sentence(x) -> str:
     )
 
 
-def draft_parts(x) -> list[tuple[str, str]]:
+def downward_plan(sentence: str) -> str:
+    """피평가자의 계획을 3인칭으로: '앞당기겠습니다.' → '앞당기기로 했습니다.'"""
+    return _WILL_END.sub("기로 했습니다.", sentence)
+
+
+def draft_parts(x, *, downward: bool = False) -> list[tuple[str, str]]:
     if not is_shortfall(x):
         return []
     parts = [("목표·실적", goal_actual_sentence(x))]
+    if downward:
+        parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
+        if not x.empty_response:
+            parts += [
+                ("대응", s)
+                for s in observed_sentences(polite(s) for s in _sentences(x.response))
+            ]
+        parts += [
+            ("계획", s)
+            for s in observed_sentences(
+                downward_plan(plan_sentence(s)) for s in _sentences(x.plan)
+            )
+        ]
+        return [(label, text) for label, text in parts if text]
     parts += [("원인", polite(s)) for s in _sentences(x.cause)]
     if not x.empty_response:
         parts += [("대응", polite(s)) for s in _sentences(x.response)]
@@ -114,9 +134,11 @@ def draft_parts(x) -> list[tuple[str, str]]:
     return [(label, text) for label, text in parts if text]
 
 
-def draft(x, title: str) -> Draft:
-    """미달 사례 초안: 실적에는 목표·실적 문장, 셀프 코멘트에는 네 구간을 순서대로 둡니다."""
-    parts = draft_parts(x)
+def draft(x, title: str, *, downward: bool = False) -> Draft:
+    """미달 사례 초안: 실적에는 목표·실적 문장, 셀프 코멘트에는 네 구간을 순서대로 둡니다.
+
+    하향 평가(downward=True)는 대응·계획 구간의 첫 문장을 '피평가자는'으로 시작합니다."""
+    parts = draft_parts(x, downward=downward)
     return Draft(
         title=title or "업무 수행 내역",
         achievement=parts[0][1],
@@ -124,8 +146,8 @@ def draft(x, title: str) -> Draft:
     )
 
 
-def segments(body: str, x) -> list[DraftSegment] | None:
-    parts = draft_parts(x)
+def segments(body: str, x, *, downward: bool = False) -> list[DraftSegment] | None:
+    parts = draft_parts(x, downward=downward)
     if not parts or not body.strip():
         return None
     labels = {sentence_key(text): label for label, text in parts}

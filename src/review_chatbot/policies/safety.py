@@ -50,9 +50,70 @@ def require_shortfall_sentence(text, facts, shortfall):
             raise ValueError("목표 미달 사실과 맞지 않는 과장 표현을 제거하세요.")
 
 
-def validate(text, facts, *, previous="", correction="", shortfall=None):
+SELF_VOICE_MESSAGE = (
+    "하향 평가 문안은 '피평가자는'을 주어로 쓰고 '제가'·'저는' 같은 셀프 문체를 쓰지 마세요."
+)
+TRAIT_MESSAGE = (
+    "성격이나 태도를 단정하는 표현은 쓸 수 없습니다. 직접 보거나 확인한 행동과 결과로 적어 주세요."
+)
+REFERENCE_MESSAGE = (
+    "1차 의견 문장을 그대로 옮길 수 없습니다. 2차 평가자가 직접 확인한 사실로 적어 주세요."
+)
+_SELF_VOICE = re.compile(r"(?<![가-힣])(?:제가|저는|저도|저의)(?![가-힣])")
+_TRAIT_WORDS = "성실|부지런|꼼꼼|착실|유능|무능|적극적|소극적|수동적|능동적"
+_TRAIT = re.compile(
+    r"(?:성격|태도|인성|성향|자질|품성|됨됨이|마인드)(?:이|가|은|는)?\s*"
+    r"(?:좋|나쁘|나빠|불량|훌륭|뛰어나|부족|문제|부정적|긍정적|안\s*좋)"
+    r"|불성실|무책임|게으[르른]|게을러|게으름|나태|이기적|비협조적"
+    rf"|(?:{_TRAIT_WORDS})(?:한|인)\s*(?:사람|성격|직원|인재|편|타입|성향)"
+    rf"|(?:{_TRAIT_WORDS})(?:합니다|하다|해요|입니다|이다)(?=[.!?]|\s|$)"
+    r"|(?:책임감|열정|의욕|주인의식|성의)(?:이|은|는)\s*"
+    r"(?:강|높|뛰어나|넘치|넘쳐|없|부족|약|낮)"
+    r"|타고난|천성|원래\s*(?:그런|성격)"
+)
+_REFERENCE_ACTOR = re.compile(r"피평가자(?:가|는|도)|제가|저는")
+_REFERENCE_MIN = 12
+
+
+def trait_claim(text):
+    """관찰 근거 없이 성격·태도를 단정하는 표현이 있는지 봅니다(하향 평가 전용)."""
+    return bool(_TRAIT.search(text))
+
+
+def _plain(text):
+    return re.sub(r"[\s.!?]", "", _REFERENCE_ACTOR.sub("", text))
+
+
+def copies_reference(text, reference):
+    """1차 의견(참고 자료) 문장을 그대로 옮긴 문장이 있는지 봅니다."""
+    ref = _plain(reference)
+    if not ref:
+        return False
+    return any(
+        len(p := _plain(s)) >= _REFERENCE_MIN and p in ref
+        for s in re.split(r"(?<=[.!?])\s+|\n", text)
+    )
+
+
+def validate(
+    text,
+    facts,
+    *,
+    previous="",
+    correction="",
+    shortfall=None,
+    downward=False,
+    reference="",
+):
     if guard(text):
         raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
+    if downward:
+        if _SELF_VOICE.search(text):
+            raise ValueError(SELF_VOICE_MESSAGE)
+        if trait_claim(text):
+            raise ValueError(TRAIT_MESSAGE)
+        if reference and copies_reference(text, reference):
+            raise ValueError(REFERENCE_MESSAGE)
     require_grounded_numbers(text, facts, previous=previous, correction=correction)
     if re.search(r"감소|줄었|줄어들|줄어든|줄였", text):
         observed = re.search(

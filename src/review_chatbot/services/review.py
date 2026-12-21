@@ -2,11 +2,12 @@ import re
 
 from ..ai.client import AIClient
 from ..ai.mock import MockAIClient
-from ..ai.prompts import QUESTIONS
+from ..ai.prompts import DOWNWARD_FOLLOWUPS, DOWNWARD_QUESTIONS, QUESTIONS
 from ..ai.schemas import Draft, SplitResult
 from ..ai.splitter import validate_split_result
 from ..domain.enums import EvidenceSource
 from ..domain.models import (
+    DOWNWARD_STAGES,
     IMPORT_SLOTS,
     LEAD_ROLE,
     SECOND_STAGE,
@@ -44,9 +45,9 @@ def activity_only(text):
     )
 
 
-def checked_feedback(feedback, facts):
-    safety.validate(feedback.evidence, facts)
-    safety.validate(feedback.suggestion, facts)
+def checked_feedback(feedback, facts, **checks):
+    safety.validate(feedback.evidence, facts, **checks)
+    safety.validate(feedback.suggestion, facts, **checks)
     return feedback
 
 
@@ -105,6 +106,20 @@ class ReviewService:
         self.r = r or Review()
         self.ai = client or MockAIClient()
 
+    @property
+    def downward(self) -> bool:
+        return self.r.user.evaluation_type in DOWNWARD_STAGES
+
+    def stage_kw(self) -> dict:
+        """하향 평가에서만 AI 호출에 stage를 넘깁니다. 셀프 평가 호출 형태는 그대로 둡니다."""
+        return {"stage": self.r.user.evaluation_type} if self.downward else {}
+
+    def checks(self) -> dict:
+        """safety.validate에 넘기는 하향 평가 검사 옵션입니다(셀프 평가에서는 빈 dict)."""
+        if not self.downward:
+            return {}
+        return {"downward": True, "reference": self.r.reference}
+
     def confirmed(self, keys):
         return [k for k in keys if self.r.entries[k].status == "CONFIRMED"]
 
@@ -135,7 +150,7 @@ class ReviewService:
             return None
         e = self.r.entries[k]
         x = self.r.experiences.get(e.source)
-        return shortfall_policy.segments(e.body, x) if x else None
+        return shortfall_policy.segments(e.body, x, downward=self.downward) if x else None
 
     def overall_scope(self) -> dict | None:
         o = self.r.entries[O]
@@ -174,6 +189,8 @@ class ReviewService:
                 return
             if code := safety.guard(text):
                 return code
+        if op in ("chat", "edit", "import") and self.downward and safety.trait_claim(text):
+            raise ValueError(safety.TRAIT_MESSAGE)
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         result = work.change(k, op, text.strip(), source)
         self.r = work.r
@@ -254,8 +271,12 @@ class ReviewService:
         split_result = SplitResult.model_validate(self.ai.split_memo(text))
         validate_split_result(split_result, text)
         if not split_result.cases:
-            reply = "메모에서 직접 수행한 업무를 찾지 못했습니다. 어떤 업무를 맡아 직접 어떤 일을 하셨는지 알려 주세요."
-            safety.validate(reply, "")
+            reply = (
+                "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 피평가자가 맡은 업무와 직접 한 일을 알려 주세요."
+                if self.downward
+                else "메모에서 직접 수행한 업무를 찾지 못했습니다. 어떤 업무를 맡아 직접 어떤 일을 하셨는지 알려 주세요."
+            )
+            safety.validate(reply, "", **self.checks())
             self.r.entries[k].turns.append(
                 Turn(message=text, action="ASK", reply=reply)
             )
@@ -457,7 +478,9 @@ class ReviewService:
                         items[entry.source] = f"{key} 사례 · " + items[entry.source]
                 else:
                     items[entry.source] = evidence(entry)
-            d = Draft.model_validate(self.ai.generate_overall(list(items.values())))
+            d = Draft.model_validate(
+                self.ai.generate_overall(list(items.values()), **self.stage_kw())
+            )
             d.body = unique_sentences(d.body)
             for key in self.confirmed(P):
                 entry = r.entries[key]
@@ -473,7 +496,7 @@ class ReviewService:
                     if x.result and not contains_result(d.body, x.result):
                         missing = entry.achievement
                     d.body = missing + " " + d.body
-            safety.validate(d.body, "\n".join(items.values()))
+            safety.validate(d.body, "\n".join(items.values()), **self.checks())
             e.sources = keys
             e.status = "EDITING"
             e.quality = "PARTIAL" if self.overall_scope()["partial"] else "SUFFICIENT"
@@ -495,17 +518,19 @@ class ReviewService:
                 if e.quality == "EMPTY":
                     raise ValueError("근거를 먼저 추가하세요.")
                 completion.check(e, x, op == "accept")
-                safety.validate(e.body, facts, shortfall=required)
+                safety.validate(e.body, facts, shortfall=required, **self.checks())
                 if e.status != "CONFIRMED":
                     self.invalidate(k)
                 e.status = "CONFIRMED"
                 return
             if op == "revise":
-                revision = Draft.model_validate(self.ai.revise_draft(e.body, facts, t))
+                revision = Draft.model_validate(
+                    self.ai.revise_draft(e.body, facts, t, **self.stage_kw())
+                )
                 t = formal(revision.body)
-                safety.validate(t, facts, shortfall=required)
+                safety.validate(t, facts, shortfall=required, **self.checks())
                 if revision.reason:
-                    safety.validate(revision.reason, facts)
+                    safety.validate(revision.reason, facts, **self.checks())
                     e.feedback.suggestion = revision.reason
                 if t != e.body:
                     e.proposal = t
@@ -514,7 +539,7 @@ class ReviewService:
                 t = e.proposal
             if not t or not facts:
                 raise ValueError("먼저 근거를 작성하세요.")
-            safety.validate(t, facts, shortfall=required)
+            safety.validate(t, facts, shortfall=required, **self.checks())
             self.invalidate(k)
             e.body = t
             e.edited = op == "edit"
@@ -558,7 +583,9 @@ class ReviewService:
                 Turn(
                     message=t,
                     action="ASK",
-                    reply=role_question(r.user.role, "행동", t, e.turns)
+                    reply=role_question(
+                        r.user.role, "행동", t, e.turns, stage=r.user.evaluation_type
+                    )
                     if r.user.role == "직책자"
                     else "목록에서 본인이 직접 한 활동 하나를 골라, 무엇을 어떻게 했는지 말씀해 주세요.",
                 )
@@ -575,8 +602,10 @@ class ReviewService:
         if op == "chat":
             if e.turns and e.turns[-1].message == t:
                 return e.turns[-1].action
-            x = Experience.model_validate(self.ai.extract_evidence(x, t))
-            if r.user.role == "직책자" and not x.action:
+            x = Experience.model_validate(
+                self.ai.extract_evidence(x, t, **self.stage_kw())
+            )
+            if r.user.role == "직책자" and not self.downward and not x.action:
                 x.action = explicit_lead_action(t)
             previous = experience_facts(before)
             evidence_input = "\n".join(filter(None, (previous, t)))
@@ -590,7 +619,13 @@ class ReviewService:
                 x.response,
                 x.plan,
             ):
-                safety.validate(fact, evidence_input, previous=previous, correction=t)
+                safety.validate(
+                    fact,
+                    evidence_input,
+                    previous=previous,
+                    correction=t,
+                    **self.checks(),
+                )
             for meta in (x.goal, x.actual, x.unit):
                 if meta and safety.guard(meta):
                     raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
@@ -662,7 +697,11 @@ class ReviewService:
                 "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요.",
             )
         elif op == "feedback":
-            e.feedback = checked_feedback(self.ai.review_feedback(x, e.body, k), experience_facts(x))
+            e.feedback = checked_feedback(
+                self.ai.review_feedback(x, e.body, k, **self.stage_kw()),
+                experience_facts(x),
+                **self.checks(),
+            )
             action, reply = "FEEDBACK", e.feedback.suggestion
         elif (
             changed
@@ -691,10 +730,12 @@ class ReviewService:
                 reply = self.ask_skill(gap, x, before.action)
             else:
                 x.asked = [*x.asked, gap]
-                reply = role_question(r.user.role, gap, t, e.turns)
+                reply = role_question(
+                    r.user.role, gap, t, e.turns, stage=r.user.evaluation_type
+                )
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
-        safety.validate(reply, experience_facts(x))
+        safety.validate(reply, experience_facts(x), **self.checks())
         e.turns.append(
             Turn(
                 message=t
@@ -719,6 +760,12 @@ class ReviewService:
 
     def ask_skill(self, k, x, previous_action):
         x.asked = [*x.asked, k]
+        if self.downward:
+            if "전달" in previous_action and "전달" not in x.action:
+                return DOWNWARD_FOLLOWUPS["전달"]
+            if k == C[0] and "분류" in x.action:
+                return DOWNWARD_FOLLOWUPS["분류"]
+            return DOWNWARD_QUESTIONS[k]
         if "전달" in previous_action and "전달" not in x.action:
             return "앞서 말씀하신 전달 업무도 직접 하셨나요? 직접 수행한 내용만 다시 적어 주세요. 추가 행동이 없다면 건너뛰세요."
         if k == C[0] and "분류" in x.action:
@@ -731,7 +778,11 @@ class ReviewService:
         e = self.r.entries[k]
         rec = self.ai.recommend_competencies(x)
         gap = questions.missing(x, k if k in C else None, rec)
-        e.feedback = checked_feedback(self.ai.generate_feedback(x, gap), experience_facts(x))
+        e.feedback = checked_feedback(
+            self.ai.generate_feedback(x, gap, **self.stage_kw()),
+            experience_facts(x),
+            **self.checks(),
+        )
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
         has_evidence = bool(x.action) or (
             k in P
@@ -747,19 +798,20 @@ class ReviewService:
             e.body = e.proposal = ""
             return
         d = Draft.model_validate(
-            self.ai.generate_performance(x)
+            self.ai.generate_performance(x, **self.stage_kw())
             if k in P
-            else self.ai.generate_competency(x, k)
+            else self.ai.generate_competency(x, k, **self.stage_kw())
         )
         title = (x.title or d.title) if k in P else d.title
         facts = experience_facts(x)
-        safety.validate(title, facts)
+        safety.validate(title, facts, **self.checks())
         safety.validate(
             d.body,
             facts,
             shortfall=shortfall_policy.required_values(x) if k in P else None,
+            **self.checks(),
         )
-        safety.validate(d.achievement, facts)
+        safety.validate(d.achievement, facts, **self.checks())
         if k in P:
             e.title, e.achievement = title, formal(d.achievement)
         self.offer(e, formal(d.body))
