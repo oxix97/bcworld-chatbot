@@ -448,6 +448,12 @@ def test_downward_answer_chips_use_evaluatee_voice():
             if text != self_text:
                 changed.add((group, label))
     assert changed == set(CHANGED_CHIPS)
+    # 바뀐 칩은 주어만 다르다: 셀프 문장의 '제가'를 '피평가자가'로 바꾼 문장이다(#118).
+    for group, label in CHANGED_CHIPS:
+        self_text = dict(self_chips[group])[label]
+        assert dict(down_chips[group])[label] == self_text.replace(
+            "제가", "피평가자가"
+        ), label
 
 
 @pytest.mark.parametrize("stage", DOWNWARD)
@@ -467,12 +473,8 @@ def test_self_chip_in_downward_still_moves_to_evaluator_support(stage):
     assert sources == {"situation": "answer", "team_action": "answer"}
 
 
-# '우선순위·일정 조율' 셀프 칩은 Mock 추출이 '정하고·조율'을 행동 동사로 보지 않아 #114 이전에도
-# action이 비어 있다(별도 결함 후보). 셀프 동작은 바꾸지 않으므로 이 칩은 셀프 회귀에서 뺀다.
 @pytest.mark.parametrize("role", ["팀원", "직책자"])
-@pytest.mark.parametrize(
-    ("group", "label"), [chip for chip in CHANGED_CHIPS if chip[1] != "우선순위·일정 조율"]
-)
+@pytest.mark.parametrize(("group", "label"), CHANGED_CHIPS)
 def test_self_answer_chips_still_record_action(role, group, label):
     """#114 셀프 단계 칩은 그대로 '제가 …' 문장이고, 보내면 본인 행동(action)으로 기록된다."""
     text = dict(answer_chips("answerChips")[group])[label]
@@ -496,6 +498,96 @@ def test_unchanged_answer_chips_record_same_evidence_as_self(stage, group, label
     text = dict(answer_chips("answerChips")[group])[label]
     assert dict(answer_chips("downwardAnswerChips")[group])[label] == text
     assert chip_sources(stage, group, label, text) == chip_sources(STAGES[0], group, label, text)
+
+
+# #118 칩을 보낸 질문에서 새로 채워져야 하는 사례 필드입니다. 역량 질문(문제해결능력·전문성·default)
+# 답변은 설계상 본인 행동(action)에 덧붙습니다(Mock 역량 답변 분기).
+CHIP_FIELDS = {
+    "업무": {"situation"},
+    "행동": {"action"},
+    "결과": {"result"},
+    "문제해결능력": {"action"},
+    "전문성": {"action"},
+    "원인": {"cause"},
+    "대응": {"response"},
+    "계획": {"plan"},
+    "default": {"action"},
+}
+CHIP_FIELD_OVERRIDES = {
+    "협업 상황·역할": {"situation", "action"},
+    "따로 시도한 일 없음": {"empty_response"},
+}
+EXPERIENCE_FIELDS = (
+    "situation",
+    "task",
+    "action",
+    "result",
+    "team_action",
+    "goal",
+    "actual",
+    "cause",
+    "response",
+    "plan",
+    "empty_response",
+)
+CHIP_RUNS = [
+    (STAGES[0], "팀원"),
+    (STAGES[0], "직책자"),
+    *((stage, "직책자") for stage in DOWNWARD),
+]
+
+
+def experience(data: dict, key: str) -> dict:
+    review = data["review"]
+    return review["experiences"][review["entries"][key]["source"]]
+
+
+def chip_changes(stage: str, group: str, label: str, text: str, role: str) -> set[str]:
+    """칩 문장을 그대로 보내기 전후의 사례를 비교해 새로 바뀐 필드를 돌려준다."""
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", role)
+        send(client, P[0], "stage", stage)
+        key = reach_chip_question(client, group, stage != STAGES[0])
+        before = experience(client.get(URL).json(), key)
+        after = experience(send(client, key, "chat", fill_chip(label, text)), key)
+    return {field for field in EXPERIENCE_FIELDS if before[field] != after[field]}
+
+
+@pytest.mark.parametrize("role", ["팀원", "직책자"])
+def test_self_priority_chip_records_action_and_asks_result(role):
+    """#118 재현: 셀프 '우선순위·일정 조율' 칩을 그대로 보내면 본인 행동으로 기록되고 결과 질문으로 넘어간다."""
+    text = dict(answer_chips("answerChips")["행동"])["우선순위·일정 조율"]
+    assert text == "팀 업무와 구분해 제가 우선순위를 정하고 일정을 조율했습니다."
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", role)
+        send(client, P[0], "stage", STAGES[0])
+        key = reach_chip_question(client, "행동", downward=False)
+        data = send(client, key, "chat", text)
+    entry = data["review"]["entries"][key]
+    assert data["evidence_sources"][key] == {"situation": "answer", "action": "answer"}
+    assert experience(data, key)["action"] == "우선순위를 정하고 일정을 조율했습니다."
+    assert experience(data, key)["asked"][-1] == "결과"
+    assert entry["turns"][-1]["action"] == "ASK"
+    assert entry["feedback"]["suggestion"] == "결과 근거 보완 권장"
+
+
+@pytest.mark.parametrize(("stage", "role"), CHIP_RUNS)
+@pytest.mark.parametrize(
+    ("group", "label"),
+    [
+        (group, label)
+        for group, chips in answer_chips("answerChips").items()
+        for label, _ in chips
+    ],
+)
+def test_every_answer_chip_records_intended_field(stage, role, group, label):
+    """#118 모든 답변 칩은 칩이 나오는 질문에서 그대로 보내면 의도한 사례 필드를 채운다(셀프·하향)."""
+    name = "answerChips" if stage == STAGES[0] else "downwardAnswerChips"
+    text = dict(answer_chips(name)[group])[label]
+    expected = CHIP_FIELD_OVERRIDES.get(label, CHIP_FIELDS[group])
+    assert chip_changes(stage, group, label, text, role) == expected, text
 
 
 # 붙여넣기 화면 안내 문구(#115): (셀프 기존 문구, 하향 문구). main.tsx 원문 그대로이므로 '\n'은 두 글자다.

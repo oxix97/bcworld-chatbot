@@ -382,6 +382,34 @@ def test_mock_dynamic_title_from_situation_and_action(
     validate(draft.title, " ".join(filter(None, [x.situation, x.facts])))
 
 
+# #118 Mock 행동 판정은 '우선순위를 정하고·정했·정해'와 '일정을 조율'을 본인 행동으로 본다.
+# '일정하게'(형용사)와 '정해진'(꾸밈말)은 행동으로 보지 않는다. 모두 가상 입력이다.
+@pytest.mark.parametrize(
+    ("text", "action"),
+    [
+        (
+            "팀 업무와 구분해 제가 우선순위를 정하고 일정을 조율했습니다.",
+            "우선순위를 정하고 일정을 조율했습니다.",
+        ),
+        ("제가 작업 우선순위를 정했습니다.", "작업 우선순위를 정했습니다."),
+        (
+            "제가 우선순위를 정해 핵심 항목부터 처리했습니다.",
+            "우선순위를 정해 핵심 항목부터 처리했습니다.",
+        ),
+        ("제가 공방 대여 일정을 조율했습니다.", "공방 대여 일정을 조율했습니다."),
+        # '조정했'·'결정했'처럼 '정했'으로 끝나는 행동 동사도 함께 걸린다.
+        ("제가 작업 순서를 조정했습니다.", "작업 순서를 조정했습니다."),
+        ("제가 맡은 대여 시간은 일정하게 유지됐습니다.", ""),
+        ("제가 받은 신청서는 정해진 양식이었습니다.", ""),
+    ],
+)
+def test_mock_action_verbs_cover_priority_and_coordination(text, action):
+    x = Experience(
+        situation="가상 종이공방 실습에서 재료 대여 신청서 반려가 반복됐습니다."
+    )
+    assert MockAIClient().extract_evidence(x, text).action == action
+
+
 class ShortfallStubClient(MockAIClient):
     def __init__(self, steps):
         self._steps = dict(steps)
