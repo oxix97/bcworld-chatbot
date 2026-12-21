@@ -38,6 +38,11 @@ export type Entry = {
   title?: string;
   achievement?: string;
 };
+export type DraftSegmentLabel = "목표·실적" | "원인" | "대응" | "계획";
+export type DraftSegment = {
+  label: DraftSegmentLabel | null;
+  text: string;
+};
 export type ImportSlot = "성과 1" | "성과 2" | "사용 안 함";
 export type ImportItem = {
   id: string;
@@ -75,6 +80,7 @@ export type Data = {
   remaining_questions: Record<string, number>;
   achievement_rates: Record<string, AchievementRate | null>;
   imports: ImportItem[];
+  draft_segments: Record<string, DraftSegment[] | null>;
 };
 export class SessionExpired extends Error {}
 
