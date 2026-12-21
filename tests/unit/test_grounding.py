@@ -1,6 +1,6 @@
 import pytest
 
-from review_chatbot.policies.grounding import require_grounded_numbers
+from review_chatbot.policies.grounding import evaluator_voice, require_grounded_numbers
 from review_chatbot.policies.safety import validate
 
 _SHORTFALL_FACTS = (
@@ -47,3 +47,31 @@ def test_explicitly_stated_percentage_in_facts_remains_allowed():
     facts = "가상 응답률 70%를 확인했습니다."
     require_grounded_numbers("응답률 70%를 확인했습니다.", facts)
     validate("응답률 70%를 확인했습니다.", facts)
+
+
+def test_evaluator_voice_reads_evaluator_first_person_as_named_evaluator():
+    """하향 평가의 '제가'·'저는'을 '평가자는'으로 읽고, 피평가자 주어와 낱말 안의 글자는 바꾸지 않는다(#139)."""
+    assert evaluator_voice("- 반품 처리: 제가 반품 3건을 처리했습니다.") == (
+        "- 반품 처리: 평가자는 반품 3건을 처리했습니다."
+    )
+    assert evaluator_voice("저는 고객 2명에게 안내했습니다.") == "평가자는 고객 2명에게 안내했습니다."
+    unchanged = "피평가자가 반품 3건을 처리했습니다. 그저는 아닙니다."
+    assert evaluator_voice(unchanged) == unchanged
+
+
+def test_downward_validate_grounds_evaluator_numbers_only_in_evaluator_sentences():
+    """하향 평가는 평가자가 입력한 수치를 '평가자는 ~' 문장의 근거로 인정하되, 피평가자 문장으로 옮기거나
+    입력에 없는 수치·기간을 쓰면 계속 거절한다. 셀프 평가 검증은 그대로다(#139)."""
+    facts = "피평가자가 반품 목록을 대조했습니다. 제가 반품 3건을 처리했습니다."
+    validate("평가자는 반품 3건을 처리했습니다.", facts, downward=True)
+    validate("평가자는 고객 2명에게 반품 3건을 안내했습니다.", "저는 고객 2명에게 반품 3건을 안내했습니다.", downward=True)
+    for bad, source in (
+        ("피평가자는 반품 3건을 처리했습니다.", facts),
+        ("평가자는 반품 4건을 처리했습니다.", facts),
+        ("평가자는 3월에 반품 3건을 처리했습니다.", facts),
+        ("평가자는 반품 3건을 처리했습니다.", "피평가자가 반품 3건을 처리했습니다."),
+    ):
+        with pytest.raises(ValueError, match="수치의 항목과 기간"):
+            validate(bad, source, downward=True)
+    with pytest.raises(ValueError, match="수치의 항목과 기간"):
+        validate("평가자는 반품 3건을 처리했습니다.", facts)

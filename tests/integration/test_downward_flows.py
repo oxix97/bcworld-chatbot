@@ -513,3 +513,96 @@ def test_self_import_keeps_named_evaluator_sentence_unchanged():
     data = send(start(), P[0], "import", NAMED_TOPIC_MEMO)
     x = experience(data)
     assert (x["title"], x["action"], x["team_action"]) == ("평가자", "대조 기준표를 만들어 공유했습니다.", "")
+
+
+# 평가자 지원 문장에 수치가 든 붙여넣기 메모(가상, #139 재현 단계)
+EVALUATOR_NUMBER_LINE = "- 반품 처리: 피평가자가 반품 목록을 대조했습니다. 제가 반품 3건을 처리했습니다."
+EVALUATOR_NUMBER_BODY = "피평가자는 반품 목록을 대조했습니다. 평가자는 반품 3건을 처리했습니다."
+EVALUATOR_ONLY_LINE = "- 반품 처리: 제가 반품 3건을 처리했습니다."
+EVALUATOR_TEAM = "평가자는 반품 3건을 처리했습니다."
+WAREHOUSE_HEADER = "가상 반품 창고 관찰 메모\n"
+
+
+def test_downward_import_keeps_evaluator_numbers_as_evaluator_support():
+    """하향 붙여넣기에서 평가자 지원 문장에 수치가 있어도 200이고, 수치는 '평가자는 ~' 문장에만 남아
+    피평가자의 행동·실적·목표로 옮겨 가지 않는다(#139)."""
+    variants = {
+        EVALUATOR_NUMBER_LINE: (EVALUATOR_NUMBER_BODY, EVALUATOR_TEAM),
+        EVALUATOR_NUMBER_LINE.replace("제가 반품 3건을 처리했습니다.", "제가 3건을 함께 확인해 주었습니다."): (
+            "피평가자는 반품 목록을 대조했습니다. 평가자는 3건을 함께 확인해 주었습니다.",
+            "평가자는 3건을 함께 확인해 주었습니다.",
+        ),
+        EVALUATOR_NUMBER_LINE.replace("반품 3건을 처리", "목표 30건 중 25건을 처리"): (
+            "피평가자는 반품 목록을 대조했습니다. 평가자는 목표 30건 중 25건을 처리했습니다.",
+            "평가자는 목표 30건 중 25건을 처리했습니다.",
+        ),
+    }
+    for stage in ("하향 1차", "하향 2차"):
+        for line, (body, team) in variants.items():
+            for memo in (line, WAREHOUSE_HEADER + line):
+                data = send(start(stage), P[0], "import", memo)
+                x = experience(data)
+                assert (x["action"], x["team_action"]) == ("피평가자가 반품 목록을 대조했습니다.", team)
+                assert (x["goal"], x["actual"], x["result"]) == ("", "", "")
+                assert entry(data)["body"] == body
+                assert entry(data)["achievement"] == "피평가자는 반품 목록을 대조했습니다."
+                assert data["imports"][0]["is_shortfall"] is False
+                assert not any(SELF_VOICE.search(t) for t in texts(data))
+        # 피평가자 미달 줄의 목표·실적은 그대로 피평가자 것이고 평가자 수치는 지원 절에 남습니다.
+        shortfall = "- 반품 처리: 피평가자가 목표 30건 중 25건을 처리했습니다. 제가 반품 3건을 다시 확인했습니다."
+        x = experience(send(start(stage), P[0], "import", shortfall))
+        assert (x["goal"], x["actual"], x["unit"]) == ("30", "25", "건")
+        assert x["team_action"] == "평가자는 반품 3건을 다시 확인했습니다."
+
+
+def test_downward_import_evaluator_only_number_line_asks_evaluee_action():
+    """평가자 문장만 있는 줄은 수치가 있어도 거절하지 않고, 수치 없는 줄(#106)처럼 행동을 '추가 확인 필요'로
+    남긴 뒤 대화에서 피평가자 행동을 받으면 평가자 수치와 함께 초안을 만든다(#139)."""
+    for stage in ("하향 1차", "하향 2차"):
+        for memo in (EVALUATOR_ONLY_LINE, "- 제가 반품 3건을 처리했습니다."):
+            client = start(stage)
+            data = send(client, P[0], "import", memo)
+            [card] = data["imports"]
+            assert card["confirmed_fields"]["team_action"] == EVALUATOR_TEAM
+            assert "action" not in card["confirmed_fields"] and "행동" in card["missing_fields"]
+            assert entry(data)["body"] == "" and entry(data)["quality"] == "EMPTY"
+            data = send(client, P[0], "chat", "피평가자가 반품 목록을 대조했습니다.")
+            assert entry(data)["body"] == EVALUATOR_NUMBER_BODY
+            assert entry(data)["achievement"] == "피평가자는 반품 목록을 대조했습니다."
+
+
+def test_downward_chat_keeps_evaluator_numbers_and_follow_up_counts():
+    """하향 대화도 평가자 지원 문장의 수치를 200으로 받아 '평가자는 ~'으로 두고, 이어진 피평가자 수치를
+    평가자 수치와의 충돌로 보지 않는다(#139)."""
+    follow_up = "누락 항목 2건을 찾았습니다."
+    for stage in ("하향 1차", "하향 2차"):
+        client = start(stage)
+        data = send(client, P[0], "chat", EVALUATOR_NUMBER_LINE.removeprefix("- 반품 처리: "))
+        assert experience(data)["team_action"] == EVALUATOR_TEAM
+        assert entry(data)["body"] == EVALUATOR_NUMBER_BODY
+        data = send(client, P[0], "chat", follow_up)
+        assert experience(data)["result"] == follow_up
+        assert last(data)["reply"] != "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
+        assert entry(data)["body"] == (
+            f"피평가자는 반품 목록을 대조했습니다. {follow_up} {EVALUATOR_TEAM}"
+        )
+
+        data = send(start(stage), P[0], "chat", "제가 반품 3건을 처리했습니다.")
+        assert experience(data)["team_action"] == EVALUATOR_TEAM
+        assert last(data)["reply"] == DOWNWARD_QUESTIONS["업무"]
+
+        client = start(stage)
+        send(client, P[0], "import", EVALUATOR_NUMBER_LINE)
+        data = send(client, P[0], "chat", follow_up)
+        assert experience(data)["result"] == follow_up
+
+
+def test_self_import_with_first_person_numbers_unchanged():
+    """셀프 붙여넣기의 '제가 ~ 3건'은 본인 행동·수치 그대로다(#139 회귀 방지)."""
+    data = send(start(), P[0], "import", EVALUATOR_ONLY_LINE)
+    x = experience(data)
+    assert (x["action"], x["team_action"]) == ("제가 반품 3건을 처리했습니다.", "")
+    assert entry(data)["body"] == "제가 맡은 부분은 다음과 같습니다. 제가 반품 3건을 처리했습니다."
+    data = send(start(), P[0], "import", EVALUATOR_NUMBER_LINE.replace("반품 3건을 처리", "목표 30건 중 25건을 처리"))
+    x = experience(data)
+    assert (x["goal"], x["actual"], x["unit"]) == ("30", "25", "건")
