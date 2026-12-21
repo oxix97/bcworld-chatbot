@@ -5,7 +5,7 @@ from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import bindings
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
-from ..policies.writing import formal, observed, unique_sentences
+from ..policies.writing import formal, observed, polite_sentence, unique_sentences
 from .schemas import Draft, SplitResult
 from .splitter import extract_goal_actual, split_memo_text
 
@@ -265,10 +265,13 @@ def _downward_support(x, raw: str) -> str:
 
 
 def _downward_facts(x) -> str:
-    """하향 초안 본문: 피평가자 행동 → 확인한 결과 → 팀 행동·평가자 지원 순서."""
-    return unique_sentences(
-        " ".join(filter(None, (observed(x.action), x.result, x.team_action)))
-    )
+    """하향 초안 본문: 피평가자 행동 → 확인한 결과 → 팀 행동·평가자 지원 순서.
+
+    붙여넣기 메모는 부분마다 마침표가 없어(예: '…대조', '누락 2건을 찾음') 한 절로 이어지면
+    근거 대조가 수치를 다른 항목에 묶습니다. 부분마다 정중한 서술형 문장으로 끝맺습니다(#101).
+    """
+    parts = (observed(x.action), x.result, x.team_action)
+    return unique_sentences(" ".join(filter(None, map(polite_sentence, parts))))
 
 
 class MockAIClient:
@@ -450,7 +453,7 @@ class MockAIClient:
         if downward:
             return Draft(
                 title=_derive_title(x),
-                achievement=x.result or observed(x.action),
+                achievement=polite_sentence(x.result or observed(x.action)),
                 body=_downward_facts(x),
             )
         return Draft(
