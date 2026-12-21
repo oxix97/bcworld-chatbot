@@ -101,6 +101,7 @@ def view(s):
         },
         "evidence_sources": {k: s.evidence_sources(k) for k in P + C},
         "remaining_questions": {k: s.remaining_questions(k) for k in P + C},
+        "achievement_rates": {k: s.achievement_rate(k) for k in P + C},
     }
 
 

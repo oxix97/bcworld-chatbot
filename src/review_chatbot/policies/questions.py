@@ -1,5 +1,7 @@
 import re
 import unicodedata
+from decimal import ROUND_HALF_UP, Decimal
+from typing import TypedDict
 
 SHORTFALL_GAPS = ("원인", "대응", "계획")
 
@@ -40,6 +42,30 @@ def shortfall_values(x) -> tuple[float, float, str] | None:
 def is_shortfall(x) -> bool:
     parsed = shortfall_values(x)
     return parsed is not None and parsed[1] < parsed[0]
+
+
+class AchievementRate(TypedDict):
+    goal: float
+    actual: float
+    unit: str
+    rate: float
+    shortfall: bool
+
+
+def achievement_rate(x) -> AchievementRate | None:
+    parsed = shortfall_values(x)
+    if parsed is None:
+        return None
+    goal_num, actual_num, unit = parsed
+    raw = (Decimal(str(actual_num)) / Decimal(str(goal_num))) * Decimal(100)
+    rate = float(raw.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+    return {
+        "goal": goal_num,
+        "actual": actual_num,
+        "unit": unit,
+        "rate": rate,
+        "shortfall": actual_num < goal_num,
+    }
 
 
 def missing(x, skill, recs):

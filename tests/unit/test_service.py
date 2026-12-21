@@ -2,6 +2,7 @@ import pytest
 
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.prompts import QUESTIONS
+from review_chatbot.ai.schemas import Draft
 from review_chatbot.domain.models import C, Experience, O, P
 from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
@@ -598,3 +599,101 @@ def test_shortfall_service_tracks_evidence_sources_and_remaining_questions():
         "actual": "memo",
         "cause": "answer",
     }
+
+
+def test_shortfall_service_computes_achievement_rate_and_excludes_percent_from_draft():
+    turns, steps = _shortfall_steps(include_action=True)
+    steps["실적을 40명으로 정정합니다."] = {"actual": "40"}
+    steps["단위가 맞지 않는 입력으로 정정합니다."] = {"goal": "40명", "unit": "건"}
+    steps["목표를 0명으로 정정합니다."] = {"goal": "0", "unit": "명"}
+    s = ReviewService(client=ShortfallStubClient(steps))
+
+    assert s.achievement_rate(P[0]) is None
+    assert s.achievement_rate(O) is None
+
+    assert s.run(P[0], text=turns[0]) == "ASK"
+    assert s.achievement_rate(P[0]) == {
+        "goal": 40.0,
+        "actual": 28.0,
+        "unit": "명",
+        "rate": 70.0,
+        "shortfall": True,
+    }
+
+    assert s.run(P[0], text=turns[1]) == "ASK"
+    assert s.run(P[0], text=turns[2]) == "ASK"
+    assert s.run(P[0], text=turns[3]) == "DRAFT"
+
+    entry = s.r.entries[P[0]]
+    for field_text in (entry.title, entry.achievement, entry.body):
+        assert "70%" not in field_text
+        assert "%" not in field_text
+    assert s.achievement_rate(P[0])["rate"] == 70.0
+
+    s.run(P[0], "confirm")
+    assert s.achievement_rate(P[0]) == {
+        "goal": 40.0,
+        "actual": 28.0,
+        "unit": "명",
+        "rate": 70.0,
+        "shortfall": True,
+    }
+
+    assert s.run(C[0], "link", source=P[0]) == "DRAFT"
+    assert s.achievement_rate(C[0]) == s.achievement_rate(P[0])
+
+    assert s.run(P[0], text="실적을 40명으로 정정합니다.") == "REVISE"
+    assert s.achievement_rate(P[0]) == {
+        "goal": 40.0,
+        "actual": 40.0,
+        "unit": "명",
+        "rate": 100.0,
+        "shortfall": False,
+    }
+
+    s.run(P[0], text="단위가 맞지 않는 입력으로 정정합니다.")
+    assert s.achievement_rate(P[0]) is None
+
+    s.run(P[0], text="목표를 0명으로 정정합니다.")
+    assert s.achievement_rate(P[0]) is None
+
+
+@pytest.mark.parametrize("field", ["title", "achievement", "body"])
+def test_shortfall_draft_containing_70_percent_raises_value_error_and_preserves_state(
+    field,
+):
+    turns, steps = _shortfall_steps()
+
+    class DerivedPercentStub(ShortfallStubClient):
+        def __init__(self, step_map):
+            super().__init__(step_map)
+            self.inject = False
+
+        def generate_performance(self, x):
+            kwargs = {
+                "title": "안내 설명회 모집 개선",
+                "achievement": "모집 목표가 40명이었는데 실제 참석자는 28명이었습니다.",
+                "body": "모집 목표가 40명이었는데 실제 참석자는 28명이었습니다.",
+            }
+            if self.inject:
+                kwargs[field] = "목표 40명 대비 실제 28명으로 달성률 70%를 기록했습니다."
+            return Draft(**kwargs)
+
+    stub = DerivedPercentStub(steps)
+    s = ReviewService(client=stub)
+    for t in turns[:3]:
+        assert s.run(P[0], text=t) == "ASK"
+
+    stub.inject = True
+    before = s.r.model_dump()
+    with pytest.raises(ValueError):
+        s.run(P[0], text=turns[3])
+    assert s.r.model_dump() == before
+
+    clean = ReviewService(client=ShortfallStubClient(steps))
+    for t in turns:
+        clean.run(P[0], text=t)
+    clean_before = clean.r.model_dump()
+    with pytest.raises(ValueError):
+        clean.run(P[0], "edit", "달성률 70%를 기록했습니다.")
+    assert clean.r.model_dump() == clean_before
