@@ -61,6 +61,22 @@ const stageTitle = (stage: EvaluationStage) =>
 // 원본 라벨(evidenceFields·classifyFactRows)은 셀프 기준 그대로 둡니다.
 const evaluateeLabel = (label: string, downward: boolean) =>
   downward ? label.replace("본인", "피평가자") : label;
+// 받침 유무에 따라 한국어 목적격 조사('을'/'를')를 고릅니다(#145).
+// 한글 완성형 음절은 유니코드 종성으로 판별하고, 영문·외래어는 발음 기준 예외 표를 우선합니다.
+const OBJECT_PARTICLE_OVERRIDES: Record<string, "을" | "를"> = {
+  integrity: "를",
+};
+const objectParticle = (word: string): "을" | "를" => {
+  const trimmed = word.trim();
+  if (!trimmed) return "을";
+  const override = OBJECT_PARTICLE_OVERRIDES[trimmed.toLowerCase()];
+  if (override) return override;
+  const code = trimmed.charCodeAt(trimmed.length - 1);
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    return (code - 0xac00) % 28 !== 0 ? "을" : "를";
+  }
+  return /[aeiouy]$/i.test(trimmed) ? "를" : "을";
+};
 export type StartMethod = "paste" | "chat";
 export type AppMode =
   | "home"
@@ -2795,7 +2811,8 @@ function App() {
                       : skill
                         ? (downward ? "피평가자가 " : "") +
                           key +
-                          "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
+                          objectParticle(key) +
+                          " 보여 준 사례를 선택하거나 직접 입력해 주세요."
                         : downward
                           ? "평가 기간에 관찰한 피평가자의 업무 사례를 들려주세요. 피평가자가 어떤 상황에서 무엇을 했나요?"
                           : lead
