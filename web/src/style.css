@@ -692,6 +692,32 @@ nav .entry {
   margin: 6px 0 0;
   color: #64748b;
 }
+/* #64 평가 단계 선택 */
+.stageBar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: #334155;
+}
+.stageOption {
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+.stageOption.selected {
+  border-color: var(--blue);
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.stageHint {
+  display: block;
+}
 .methodGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -799,6 +825,64 @@ nav .entry {
 .scopeBody {
   padding: 0 14px 14px 38px;
   font-size: 12px;
+}
+/* #64 하향 2차 1차 의견(참고 자료, 기본 접힘) */
+.firstOpinion {
+  display: block;
+  padding: 0;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.firstOpinion summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+.firstOpinion summary::-webkit-details-marker {
+  display: none;
+}
+.firstOpinion summary small {
+  font-weight: 400;
+  color: #64748b;
+}
+.firstOpinion .chevron {
+  margin-left: auto;
+  color: #64748b;
+  transition: transform 0.15s ease;
+}
+.firstOpinion[open] .chevron {
+  transform: rotate(180deg);
+}
+.firstOpinionBody {
+  display: grid;
+  gap: 8px;
+  padding: 0 14px 14px;
+  font-size: 13px;
+}
+.firstOpinionBody p {
+  margin: 0;
+  color: #475569;
+}
+.firstOpinionBody blockquote {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid #93b4f8;
+  background: white;
+  white-space: pre-wrap;
+}
+.firstOpinionBody textarea {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 10px;
+  background: white;
 }
 .modeBadge {
   display: inline-flex;

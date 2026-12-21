@@ -218,7 +218,7 @@ uv run uvicorn review_chatbot.api:app --host 127.0.0.1 --port 8520 --no-access-l
 | 3 | `남은 질문` | `ClassifyHandoff` L665 · `남은 질문` | 일치 |
 | 3 | `부족한 내용만 답하기 · 3개` | `ClassifyHandoff` L675 · `부족한 내용만 답하기 · ${remainingTotal}개` | 일치 |
 | 3 | `AI는 평가 등급을 확정하지 않습니다.` | `ClassifyHandoff` L681 · `AI는 평가 등급을 확정하지 않습니다.` | 일치 |
-| 4 | `역량리뷰 AI · 셀프 평가 질문` | `App` L2024 · `역량리뷰 AI · 셀프 평가 질문` | 일치 |
+| 4 | `역량리뷰 AI · 셀프 평가 질문` | `App` L2190 · `역량리뷰 AI · {questionStage} 질문` | 일치 |
 | 4 | `이미 확인한 내용` | `ConfirmedEvidenceBox` L904 · `이미 확인한 내용` | 일치 |
 | 4 | `메모` | `sourceLabel` L779 · `메모` | 일치 |
 | 4 | `답변` | `sourceLabel` L779 · `답변` | 일치 |

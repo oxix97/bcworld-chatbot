@@ -1,4 +1,11 @@
-import { useState, useEffect, useRef, Fragment } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useContext,
+  createContext,
+  Fragment,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   Sparkles,
@@ -29,6 +36,7 @@ import {
   type Data,
   type DraftSegment,
   type Entry,
+  type EvaluationStage,
   type EvidenceSource,
   type Experience,
   type ImportItem,
@@ -39,6 +47,13 @@ import "./style.css";
 const overall = "종합평가";
 const GRADE_NOTE = "등급은 본인이 선택합니다. AI는 추천하지 않습니다.";
 const writingRoles = ["팀원", "직책자"] as const;
+const LEAD_ROLE = "직책자";
+const SELF_STAGE: EvaluationStage = "셀프 평가";
+const SECOND_STAGE: EvaluationStage = "하향 2차";
+const evaluationStages: EvaluationStage[] = ["셀프 평가", "하향 1차", "하향 2차"];
+const DOWNWARD_GRADE_NOTE = "등급은 평가자가 선택합니다. AI는 추천하지 않습니다.";
+const stageTitle = (stage: EvaluationStage) =>
+  stage === SELF_STAGE ? stage : `${stage} 평가`;
 export type StartMethod = "paste" | "chat";
 export type AppMode =
   | "home"
@@ -60,6 +75,9 @@ export type StartScreenProps = {
   roleChangeAllowed: boolean | undefined;
   disabled: boolean;
   roleDisabled: boolean;
+  stage: EvaluationStage;
+  stageDisabled: boolean;
+  onStageChange: (nextStage: EvaluationStage) => void;
   onRoleChange: (nextRole: string) => void;
   onSelectStartMethod: (method: StartMethod) => void;
 };
@@ -101,7 +119,13 @@ const status = (e: Entry) =>
       : e.body || e.turns.length
         ? "작성 중"
         : "작성 전";
-function ReviewText({ item }: { item: Entry }) {
+function ReviewText({
+  item,
+  label = "셀프 코멘트",
+}: {
+  item: Entry;
+  label?: string;
+}) {
   return (
     <div className="reviewText">
       {item.title && <strong>{item.title}</strong>}
@@ -111,13 +135,15 @@ function ReviewText({ item }: { item: Entry }) {
           <p>{item.achievement}</p>
         </>
       )}
-      <h5>셀프 코멘트</h5>
+      <h5>{label}</h5>
       <p>{item.body || "아직 작성하지 않았습니다."}</p>
     </div>
   );
 }
 // 미달 초안의 문장별 구간 라벨은 서버 draft_segments를 그대로 씁니다.
 // 화면에서 문장을 다시 나누거나 라벨을 추측하지 않고, label이 null인 문장은 라벨 없이 보여 줍니다.
+// 코멘트 제목은 평가 단계에 따라 App이 컨텍스트로 내려 줍니다(기본은 셀프 평가 제목).
+const CommentLabelContext = createContext("셀프 코멘트");
 function DraftText({
   item,
   segments,
@@ -125,6 +151,7 @@ function DraftText({
   item: Entry;
   segments: DraftSegment[] | null;
 }) {
+  const label = useContext(CommentLabelContext);
   return (
     <div className="reviewText draftText">
       {item.title && <strong>{item.title}</strong>}
@@ -134,9 +161,9 @@ function DraftText({
           <p>{item.achievement}</p>
         </>
       )}
-      <h5>셀프 코멘트</h5>
+      <h5>{label}</h5>
       {segments?.length ? (
-        <ol className="draftSegments" aria-label="셀프 코멘트 문장별 구간">
+        <ol className="draftSegments" aria-label={`${label} 문장별 구간`}>
           {segments.map((segment, index) => (
             <li key={index} data-label={segment.label ?? ""}>
               {segment.label && (
@@ -154,11 +181,11 @@ function DraftText({
     </div>
   );
 }
-function formatted(item: Entry) {
+function formatted(item: Entry, label = "셀프 코멘트") {
   return [
     item.title,
     item.achievement && "주요 성과 및 실적\n" + item.achievement,
-    "셀프 코멘트\n" + item.body,
+    label + "\n" + item.body,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -168,9 +195,13 @@ function StartScreen({
   roleChangeAllowed,
   disabled,
   roleDisabled,
+  stage,
+  stageDisabled,
+  onStageChange,
   onRoleChange,
   onSelectStartMethod,
 }: StartScreenProps) {
+  const downward = stage !== SELF_STAGE;
   return (
     <section className="welcome">
       <i>
@@ -178,8 +209,9 @@ function StartScreen({
       </i>
       <strong>어떤 방식으로 역량리뷰를 시작할까요?</strong>
       <p>
-        기존 업무 자료를 한 번에 정리하거나, AI 질문에 답하며 셀프 평가
-        코멘트 초안을 작성할 수 있습니다.
+        기존 업무 자료를 한 번에 정리하거나, AI 질문에 답하며{" "}
+        {downward ? "하향 평가" : "셀프 평가"} 코멘트 초안을 작성할 수
+        있습니다.
       </p>
       {roleChangeAllowed !== undefined && (
         <>
@@ -192,7 +224,11 @@ function StartScreen({
               onChange={(event) => onRoleChange(event.target.value)}
             >
               {writingRoles.map((option) => (
-                <option key={option} value={option}>
+                <option
+                  key={option}
+                  value={option}
+                  disabled={downward && option !== LEAD_ROLE}
+                >
                   {option}
                 </option>
               ))}
@@ -200,6 +236,34 @@ function StartScreen({
           </label>
           <small className="roleHint">
             질문 흐름만 바뀌며 시연의 평가 기준은 동일합니다.
+          </small>
+          <div className="stageBar" role="radiogroup" aria-label="평가 단계">
+            <span>평가 단계</span>
+            {evaluationStages.map((option) => {
+              const leadOnly = option !== SELF_STAGE && role !== LEAD_ROLE;
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={option === stage}
+                  className={
+                    "stageOption" + (option === stage ? " selected" : "")
+                  }
+                  disabled={stageDisabled || leadOnly}
+                  onClick={() => option !== stage && onStageChange(option)}
+                >
+                  {option}
+                </button>
+              );
+            })}
+          </div>
+          <small className="roleHint stageHint">
+            {role !== LEAD_ROLE
+              ? "하향 평가는 직책자 역할에서만 고를 수 있습니다."
+              : downward
+                ? "하향 평가는 평가자가 관찰한 피평가자의 업무 사례로 작성합니다. 팀원 역할로 바꾸려면 먼저 셀프 평가를 고르세요."
+                : "직책자는 하향 1차·하향 2차 평가도 고를 수 있습니다."}
           </small>
         </>
       )}
@@ -241,9 +305,11 @@ function StartScreen({
           </div>
           <strong>AI와 대화하며 시작하기</strong>
           <p>
-            {role === "직책자"
-              ? "AI 질문에 차례대로 답하며 팀이 한 일과 본인의 판단·조치를 구분해 초안을 작성합니다."
-              : "정리해 둔 자료가 없어도 AI 질문에 답하며 직접 수행한 업무와 성과를 초안으로 정리합니다."}
+            {downward
+              ? "평가 기간에 관찰한 피평가자의 업무를 AI 질문에 답하며 하향 평가 코멘트 초안으로 정리합니다."
+              : role === "직책자"
+                ? "AI 질문에 차례대로 답하며 팀이 한 일과 본인의 판단·조치를 구분해 초안을 작성합니다."
+                : "정리해 둔 자료가 없어도 AI 질문에 답하며 직접 수행한 업무와 성과를 초안으로 정리합니다."}
           </p>
           <span className="methodAction">
             대화로 시작하기 <ArrowRight />
@@ -261,6 +327,9 @@ function StartScreen({
           <p>
             작성 역할은 질문 흐름만 바꿉니다. 실제 조직, 사내 계정 인증,
             평가 권한을 확인하지 않습니다. 가상 사례만 입력하세요.
+          </p>
+          <p>
+            평가 단계는 질문과 안내 문구만 바꿉니다. 하향 평가 배정·열람 권한은 시연 범위가 아닙니다. 피평가자 이름·사번은 입력하지 마세요.
           </p>
           <p>
             작성 내용은 현재 웹 세션에만 임시 보관합니다. 외부 DB를 사용하지
@@ -1175,6 +1244,61 @@ function ShortfallAside({
     </>
   );
 }
+type FirstOpinionProps = {
+  reference: string;
+  disabled: boolean;
+  onSubmit: (text: string) => void;
+};
+// 하향 2차에서 1차 의견은 참고 자료(review.reference)로만 받고 초안 근거로 쓰지 않습니다.
+// 기본은 접힌 상태이며, 서버 값이 바뀌면 key로 다시 마운트해 입력창을 맞춥니다.
+function FirstOpinion({ reference, disabled, onSubmit }: FirstOpinionProps) {
+  const [text, setText] = useState(reference);
+  const trimmed = text.trim();
+  return (
+    <details className="firstOpinion">
+      <summary>
+        <FileText aria-hidden="true" />
+        <span>1차 의견 · 참고 자료</span>
+        <small>{reference ? "입력됨" : "입력 전"}</small>
+        <ChevronDown className="chevron" />
+      </summary>
+      <div className="firstOpinionBody">
+        <p>
+          1차 의견은 참고 자료로만 보여 주며 초안의 근거로 쓰지 않습니다. 가상 의견만 입력하세요. 1차 의견을 넣으면 평가 단계와 작성 역할을 바꿀 수 없습니다.
+        </p>
+        {reference && <blockquote>{reference}</blockquote>}
+        <textarea
+          aria-label="1차 의견"
+          maxLength={3000}
+          rows={3}
+          value={text}
+          disabled={disabled}
+          placeholder="하향 1차 평가 의견을 가상 문장으로 입력해 주세요."
+          onChange={(ev) => setText(ev.target.value)}
+        />
+        <div className="actions">
+          <button
+            type="button"
+            className="primary"
+            disabled={disabled || !trimmed || trimmed === reference}
+            onClick={() => onSubmit(text.trim())}
+          >
+            1차 의견 반영
+          </button>
+          {reference && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onSubmit("")}
+            >
+              1차 의견 지우기
+            </button>
+          )}
+        </div>
+      </div>
+    </details>
+  );
+}
 function App() {
   const [data, set] = useState<Data>(),
     [mode, modeTo] = useState<AppMode>("home"),
@@ -1240,6 +1364,15 @@ function App() {
   const importItems = data.imports ?? [];
   const knownImportIds = new Set(importItems.map((item) => item.id));
   const lead = role === "직책자";
+  const evaluationStage: EvaluationStage =
+    data.stage ?? data.review.user?.evaluation_type ?? SELF_STAGE;
+  const downward = evaluationStage !== SELF_STAGE;
+  const questionStage = stageTitle(evaluationStage);
+  const commentLabel = downward ? "평가자 코멘트" : "셀프 코멘트";
+  const reference = data.review.reference ?? "";
+  // 근거 라벨은 표시만 피평가자 기준으로 바꾸고 evidenceFields 원본은 그대로 둡니다.
+  const actor = (label: string) =>
+    downward ? label.replace("본인", "피평가자") : label;
   const preview = import.meta.env.MODE === "preview";
   const writingPaused = busy || expired || preview;
   const active = Object.keys(criteria.active);
@@ -1402,7 +1535,7 @@ function App() {
       });
       set(d);
       finish(false);
-      if (op === "role") return;
+      if (op === "role" || op === "stage" || op === "reference") return d;
       if (op === "chat") type("");
       if (op === "reset") {
         setExpired(false);
@@ -1439,6 +1572,11 @@ function App() {
       lock(false);
     }
   }
+  async function submitReference(text: string) {
+    const d = await act("reference", text);
+    if (d)
+      msg(text ? "1차 의견을 참고 자료로 넣었습니다." : "1차 의견을 지웠습니다.");
+  }
   async function copy(t: string) {
     try {
       await navigator.clipboard.writeText(t);
@@ -1448,6 +1586,14 @@ function App() {
     }
   }
   const hasReview = hasWork(data);
+  const historyStatus = (option: EvaluationStage) =>
+    option === evaluationStage
+      ? hasReview
+        ? `현재 세션에서 작성 중 · ${total}/${keys.length} 확정`
+        : "선택한 단계 · 아직 작성 이력이 없습니다."
+      : option !== SELF_STAGE && !lead
+        ? "직책자 역할에서 고를 수 있습니다."
+        : "현재 세션에 작성 이력이 없습니다.";
   // 초안이 생기면 3단(draft) 레이아웃으로 바꾸고 초안을 우측 패널에 둡니다.
   const drafting = mode === "chat" && Boolean(e.body);
   const segments = data.draft_segments?.[key] ?? null;
@@ -1503,7 +1649,7 @@ function App() {
         .filter(({ field }) => Boolean(x[field]))
         .map(({ field, label }) => ({
           field,
-          label,
+          label: actor(label),
           value: x[field] ?? "",
           source: entrySources[field],
         }))
@@ -1585,7 +1731,9 @@ function App() {
                     : "종합평가는 성과와 역량을 하나 이상씩 확정한 뒤 만들 수 있습니다."
                   : skill && !e.source
                     ? "확정한 성과 경험을 골라 이 역량의 근거로 쓰거나, 새 사례를 입력하세요."
-                    : "업무 경험을 자유롭게 입력하세요. 부족한 내용은 AI가 질문합니다.";
+                    : downward
+                      ? "관찰한 피평가자의 업무 사례를 입력하세요. 부족한 내용은 AI가 질문합니다."
+                      : "업무 경험을 자유롭게 입력하세요. 부족한 내용은 AI가 질문합니다.";
   const gradePicker = (
     <article className="gradePicker">
       <h5>작성자 선택 등급</h5>
@@ -1603,9 +1751,15 @@ function App() {
             </option>
           ))}
         </select>
-        <small id="grade-note" className="gradeNote">
-          {GRADE_NOTE}
-        </small>
+        {downward ? (
+          <small id="grade-note" className="gradeNote">
+            {DOWNWARD_GRADE_NOTE}
+          </small>
+        ) : (
+          <small id="grade-note" className="gradeNote">
+            {GRADE_NOTE}
+          </small>
+        )}
       </div>
     </article>
   );
@@ -1654,17 +1808,14 @@ function App() {
                 onChange={(ev) => search(ev.target.value)}
               />
             </label>
-            <h5>셀프 평가 작성 이력</h5>
-            <div className="blank">
-              {query
-                ? "검색 결과가 없습니다."
-                : "현재 세션에 작성 이력이 없습니다."}
-            </div>
-            {[1, 2].map((n) => (
-              <Fragment key={n}>
-                <h5>하향 {n}차 평가 작성 이력</h5>
-                <div className="blank">
-                  하향 평가는 시연 범위에 포함되지 않습니다.
+            {evaluationStages.map((option) => (
+              <Fragment key={option}>
+                <h5>{stageTitle(option)} 작성 이력</h5>
+                <div
+                  className="blank"
+                  data-current={option === evaluationStage ? "true" : "false"}
+                >
+                  {query ? "검색 결과가 없습니다." : historyStatus(option)}
                 </div>
               </Fragment>
             ))}
@@ -1739,7 +1890,7 @@ function App() {
             <span className="dot" aria-hidden="true" />
             {mockBadgeLabel}
           </span>
-          <small className="footerMeta">셀프 전용 · 작성 역할 {role}</small>
+          <small className="footerMeta">{questionStage} · 작성 역할 {role}</small>
           {data.provider === "gemini" && (
             <details>
               <summary>세션 API 사용량</summary>시도 {data.usage.attempts}회 ·
@@ -1778,8 +1929,12 @@ function App() {
               {done ? "검토 완료" : "리뷰 작성 완료"}
             </button>
           ) : (
-            <small className="pill">
-              {editing ? "등급 미변경" : "작성 역할 · " + role}
+            <small className="pill" data-stage={evaluationStage}>
+              {editing
+                ? "등급 미변경"
+                : downward
+                  ? `${stageTitle(evaluationStage)} · 피평가자`
+                  : "작성 역할 · " + role}
             </small>
           )}
         </header>
@@ -1847,7 +2002,7 @@ function App() {
                       return [
                         k,
                         ...item.turns.map((t) => t.message),
-                        formatted(item),
+                        formatted(item, commentLabel),
                         item.proposal,
                       ]
                         .filter(Boolean)
@@ -1881,6 +2036,9 @@ function App() {
             roleChangeAllowed={data.role_change_allowed}
             disabled={busy || expired}
             roleDisabled={writingPaused || !data.role_change_allowed}
+            stage={evaluationStage}
+            stageDisabled={writingPaused || !data.role_change_allowed}
+            onStageChange={(nextStage) => void act("stage", nextStage)}
             onRoleChange={(nextRole) => void act("role", nextRole)}
             onSelectStartMethod={selectStartMethod}
           />
@@ -1933,12 +2091,12 @@ function App() {
                     등급 · {gradeLabel(k, item.grade)}
                   </small>
                   <hr />
-                  <ReviewText item={item} />
+                  <ReviewText item={item} label={commentLabel} />
                   <div className="actions">
                     {item.body && (
                       <>
                         {item.achievement && (
-                          <button onClick={() => copy(formatted(item))}>
+                          <button onClick={() => copy(formatted(item, commentLabel))}>
                             성과 전체 복사
                           </button>
                         )}
@@ -2009,6 +2167,14 @@ function App() {
           </section>
         ) : (
           <section className="history" key={key}>
+            {evaluationStage === SECOND_STAGE && (
+              <FirstOpinion
+                key={reference}
+                reference={reference}
+                disabled={writingPaused}
+                onSubmit={(text) => void submitReference(text)}
+              />
+            )}
             {isShortfall && rateInfo && (
               <div className="shortfallGuidePanel">
                 <AchievementCard rateInfo={rateInfo} />
@@ -2021,7 +2187,7 @@ function App() {
               </i>
               <div>
                 <h5 className="botHead">
-                  <span>역량리뷰 AI · 셀프 평가 질문</span>
+                  <span>역량리뷰 AI · {questionStage} 질문</span>
                   {e.turns.length === 0 &&
                     confirmedEvidence.length > 0 &&
                     remaining > 0 && (
@@ -2039,10 +2205,14 @@ function App() {
                     : key === overall
                       ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
                       : skill
-                        ? key + "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
-                        : lead
-                          ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
-                          : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                        ? (downward ? "피평가자가 " : "") +
+                          key +
+                          "을 보여 준 사례를 선택하거나 직접 입력해 주세요."
+                        : downward
+                          ? "평가 기간에 관찰한 피평가자의 업무 사례를 들려주세요. 피평가자가 어떤 상황에서 무엇을 했나요?"
+                          : lead
+                            ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
+                            : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
                 </p>
                 {startShortfallStep && (
                   <div
@@ -2217,9 +2387,11 @@ function App() {
                 placeholder={
                   e.turns.length
                     ? "추가 행동 사례나 정정 내용을 입력해 주세요…"
-                    : lead
-                      ? "본인이 직접 내린 판단이나 취한 조치를 입력해 주세요."
-                      : "수행한 업무 경험을 입력해 주세요."
+                    : downward
+                      ? "관찰한 피평가자의 업무 사례를 입력해 주세요."
+                      : lead
+                        ? "본인이 직접 내린 판단이나 취한 조치를 입력해 주세요."
+                        : "수행한 업무 경험을 입력해 주세요."
                 }
                 value={input}
                 onChange={(ev) => type(ev.target.value)}
@@ -2261,7 +2433,7 @@ function App() {
                 <small className="right">
                   {
                     [
-                      "본인 · 셀프 평가",
+                      downward ? `피평가자 · ${questionStage}` : "본인 · 셀프 평가",
                       complete ? "확인됨" : "검토 필요",
                       Object.values(entries).some(
                         (a) => a.quality !== "SUFFICIENT",
@@ -2283,7 +2455,7 @@ function App() {
           <>
             <strong>작성 품질 검토</strong>
             {[
-              "본인 역할 명확성",
+              downward ? "피평가자 역할 명확성" : "본인 역할 명확성",
               "실제 수행 행동 포함",
               "추상·과장 표현 배제",
               "행동 기준 관련성",
@@ -2310,14 +2482,16 @@ function App() {
             <strong>
               {key} ·{" "}
               {drafting ? draftHeading : ready ? "확정 근거" : "수집 정보"}
-              <em className="right">{drafting ? status(e) : "셀프 평가"}</em>
+              <em className="right">{drafting ? status(e) : questionStage}</em>
             </strong>
             {drafting && (
               <article
                 className={"draftPanel" + (ready ? " confirmedCard" : "")}
                 aria-label={`${key} ${draftHeading}`}
               >
-                <DraftText item={e} segments={segments} />
+                <CommentLabelContext.Provider value={commentLabel}>
+                  <DraftText item={e} segments={segments} />
+                </CommentLabelContext.Provider>
                 <div className="cardActions draftActions">
                   {e.proposal ? (
                     <button
@@ -2366,7 +2540,7 @@ function App() {
                         <Copy /> 코멘트 복사
                       </button>
                       {e.achievement && (
-                        <button onClick={() => copy(formatted(e))}>
+                        <button onClick={() => copy(formatted(e, commentLabel))}>
                           성과 전체 복사
                         </button>
                       )}
@@ -2427,7 +2601,7 @@ function App() {
                         </span>
                         <div className="checkBody">
                           <div className="checkTop">
-                            <b>{label}</b>
+                            <b>{actor(label)}</b>
                             {checked ? (
                               <span
                                 className={
@@ -2487,7 +2661,9 @@ function App() {
               ? "작성자 선택 등급 · " + gradeLabel(key, e.grade)
               : final
                 ? "작성 완료는 이 화면의 검토 상태이며 실제 평가 제출이 아닙니다."
-                : "셀프 평가에서는 본인이 직접 수행한 행동과 기여도를 중심으로 정리합니다."}
+                : downward
+                  ? "하향 평가에서는 평가자가 관찰한 피평가자의 행동과 기여도를 중심으로 정리합니다."
+                  : "셀프 평가에서는 본인이 직접 수행한 행동과 기여도를 중심으로 정리합니다."}
           </article>
         </aside>
       )}
