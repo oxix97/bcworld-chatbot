@@ -1,6 +1,7 @@
 import pytest
 
 from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.ai.prompts import QUESTIONS
 from review_chatbot.domain.models import C, Experience, O, P
 from review_chatbot.policies.safety import guard, validate
 from review_chatbot.services.review import ReviewService
@@ -247,3 +248,203 @@ def test_mock_dynamic_title_from_situation_and_action(
     assert draft.title == expected_title
     assert "결산" not in draft.title and "증빙" not in draft.title
     validate(draft.title, " ".join(filter(None, [x.situation, x.facts])))
+
+
+class ShortfallStubClient(MockAIClient):
+    def __init__(self, steps):
+        self._steps = dict(steps)
+
+    def extract_evidence(self, x, text):
+        updates = self._steps.get(text)
+        if updates is not None:
+            for field, value in updates.items():
+                setattr(x, field, value)
+            return x
+        return super().extract_evidence(x, text)
+
+
+def _shortfall_steps(
+    *,
+    include_action: bool = False,
+    empty_response: bool = False,
+):
+    t1 = "가상 하늘빛 우체국 안내 설명회 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다."
+    t2 = "행사 일주일 전에만 공지를 올려 일정 조율이 어려웠습니다."
+    t3 = (
+        "따로 시도한 일은 없어요."
+        if empty_response
+        else "참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락했습니다."
+    )
+    t4 = "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다."
+    step1 = {"situation": t1, "goal": "40", "actual": "28", "unit": "명"}
+    if include_action:
+        step1["action"] = "지연 원인을 분석해 사전 안내를 보완했습니다."
+    step3 = (
+        {"response": "", "empty_response": True}
+        if empty_response
+        else {"response": t3, "empty_response": False}
+    )
+    steps = {
+        t1: step1,
+        t2: {"cause": t2},
+        t3: step3,
+        t4: {"plan": t4},
+    }
+    return [t1, t2, t3, t4], steps
+
+
+def test_shortfall_question_sequence_and_draft():
+    turns, steps = _shortfall_steps()
+    s = ReviewService(client=ShortfallStubClient(steps))
+
+    actions = [s.run(P[0], text=t) for t in turns]
+    assert actions == ["ASK", "ASK", "ASK", "DRAFT"]
+
+    entry = s.r.entries[P[0]]
+    exp = s.r.experiences[entry.source]
+    assert exp.asked == ["원인", "대응", "계획"]
+    assert [turn.reply for turn in entry.turns[:3]] == [
+        QUESTIONS["원인"],
+        QUESTIONS["대응"],
+        QUESTIONS["계획"],
+    ]
+    assert entry.quality == "SUFFICIENT"
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+def test_shortfall_empty_response_advances_to_plan():
+    turns, steps = _shortfall_steps(empty_response=True)
+    s = ReviewService(client=ShortfallStubClient(steps))
+
+    actions = [s.run(P[0], text=t) for t in turns]
+    assert actions == ["ASK", "ASK", "ASK", "DRAFT"]
+
+    entry = s.r.entries[P[0]]
+    exp = s.r.experiences[entry.source]
+    assert exp.asked == ["원인", "대응", "계획"]
+    assert exp.response == ""
+    assert exp.empty_response is True
+    assert entry.quality == "SUFFICIENT"
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+def test_shortfall_question_limit_moves_to_partial():
+    turns, steps = _shortfall_steps()
+    s = ReviewService(client=ShortfallStubClient(steps))
+    for t in turns[:3]:
+        assert s.run(P[0], text=t) == "ASK"
+
+    assert s.run(P[0], text="모르겠어요") == "PARTIAL"
+    entry = s.r.entries[P[0]]
+    exp = s.r.experiences[entry.source]
+    assert exp.asked == ["원인", "대응", "계획"]
+    assert entry.turns[-1].reply == "추가 작성하거나 현재 근거를 검토하세요."
+    assert entry.quality == "PARTIAL" and entry.body
+    with pytest.raises(ValueError):
+        s.run(P[0], "confirm")
+    s.run(P[0], "accept")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+    s2 = ReviewService(client=ShortfallStubClient(steps))
+    assert s2.run(P[0], text="열심히 했어요") == "ASK"
+    assert s2.run(P[0], text=turns[0]) == "ASK"
+    assert s2.run(P[0], text=turns[1]) == "ASK"
+    assert s2.run(P[0], text=turns[2]) == "PARTIAL"
+    entry2 = s2.r.entries[P[0]]
+    exp2 = s2.r.experiences[entry2.source]
+    assert exp2.asked == ["업무", "원인", "대응"]
+    assert entry2.quality == "PARTIAL" and entry2.body
+    s2.run(P[0], "accept")
+    assert s2.r.entries[P[0]].status == "CONFIRMED"
+
+
+@pytest.mark.parametrize(
+    ("empty_init", "updates", "message"),
+    [
+        (False, {"goal": "50"}, "목표를 50명으로 정정합니다."),
+        (False, {"actual": "30"}, "실적을 30명으로 정정합니다."),
+        (False, {"unit": "건"}, "단위를 건으로 변경합니다."),
+        (
+            False,
+            {"cause": "공지 채널이 한 곳뿐이었습니다."},
+            "공지 채널이 한 곳뿐이었습니다.",
+        ),
+        (
+            False,
+            {"response": "유관 부서에 추가 공지를 요청했습니다."},
+            "유관 부서에 추가 공지를 요청했습니다.",
+        ),
+        (
+            False,
+            {"response": "", "empty_response": True},
+            "별도 대응은 하지 못했습니다.",
+        ),
+        (
+            True,
+            {"response": "유관 부서에 추가 공지를 요청했습니다.", "empty_response": False},
+            "유관 부서에 추가 공지를 요청했습니다.",
+        ),
+        (
+            False,
+            {"plan": "행사 4주 전부터 다채널 안내를 진행하겠습니다."},
+            "행사 4주 전부터 다채널 안내를 진행하겠습니다.",
+        ),
+    ],
+)
+def test_shortfall_field_change_invalidates_confirmed_and_overall(
+    empty_init, updates, message
+):
+    turns, steps = _shortfall_steps(include_action=True, empty_response=empty_init)
+    steps[message] = updates
+    s = ReviewService(client=ShortfallStubClient(steps))
+
+    for t in turns:
+        s.run(P[0], text=t)
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    s.run(O, "accept")
+    assert all(s.r.entries[k].status == "CONFIRMED" for k in (P[0], C[0], O))
+
+    source = s.r.entries[P[0]].source
+    before_revision = s.r.experiences[source].revision
+    assert s.run(P[0], text=message) == "REVISE"
+    assert s.r.experiences[source].revision == before_revision + 1
+    assert all(s.r.entries[k].status == "NEEDS_REVIEW" for k in (P[0], C[0], O))
+
+
+def test_shortfall_leader_role_uses_shortfall_questions():
+    turns, steps = _shortfall_steps()
+    s = ReviewService(client=ShortfallStubClient(steps))
+    s.run(P[0], "role", "직책자")
+
+    for t, key in zip(turns[:3], ("원인", "대응", "계획"), strict=True):
+        assert s.run(P[0], text=t) == "ASK"
+        assert s.r.entries[P[0]].turns[-1].reply == QUESTIONS[key]
+
+
+@pytest.mark.parametrize(
+    "invalid_updates",
+    [
+        {"goal": "S등급"},
+        {"actual": "총괄"},
+        {"unit": "010-1234-5678"},
+        {"cause": "근거 없는 99건을 확인했습니다."},
+        {"response": "근거 없는 99건을 처리했습니다."},
+        {"plan": "내년 목표 99건을 달성하겠습니다."},
+    ],
+)
+def test_shortfall_guard_blocks_invalid_fields_without_mutating_state(invalid_updates):
+    turns, steps = _shortfall_steps()
+    trigger = "잘못된 추출 결과를 확인합니다."
+    steps[trigger] = invalid_updates
+    s = ReviewService(client=ShortfallStubClient(steps))
+    s.run(P[0], text=turns[0])
+    old = s.r.model_dump()
+
+    with pytest.raises(ValueError):
+        s.run(P[0], text=trigger)
+    assert s.r.model_dump() == old

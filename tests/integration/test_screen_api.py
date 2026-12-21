@@ -56,6 +56,17 @@ def test_chat_partial():
     )
 
 
+def test_experience_includes_shortfall_fields_in_api_response():
+    client = TestClient(app)
+    client.get(URL)
+    data = send(client, P[1], "chat", EXAMPLES[1][0])
+    source = data["review"]["entries"][P[1]]["source"]
+    exp = data["review"]["experiences"][source]
+    for field in ("goal", "actual", "unit", "cause", "response", "plan"):
+        assert exp[field] == ""
+    assert exp["empty_response"] is False
+
+
 def test_competency():
     client = TestClient(app)
     client.get(URL)
