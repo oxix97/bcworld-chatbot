@@ -607,7 +607,7 @@ nav .group h5 {
 }
 nav .entry {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 4px;
   padding: 8px 10px;
 }
@@ -630,6 +630,34 @@ nav .entry {
 .itemNote {
   grid-column: 1/-1;
   line-height: 1.45;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+nav .entry > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workTitle {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skillGroup > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.skillGroup > summary::-webkit-details-marker {
+  display: none;
+}
+.groupToggle {
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+  vertical-align: -2px;
+  transition: transform 0.15s;
+}
+.skillGroup:not([open]) .groupToggle {
+  transform: rotate(-90deg);
 }
 .inactive {
   padding: 3px 6px;
@@ -909,6 +937,25 @@ nav .entry {
 @media (max-width: 640px) {
   .methodGrid {
     grid-template-columns: 1fr;
+  }
+  /* 375px에서 단계 5개가 넘치지 않게 번호 위에 이름을 두고 줄바꿈을 허용합니다(#43). */
+  .guide {
+    padding: 8px 12px 10px;
+  }
+  .steps {
+    gap: 3px;
+  }
+  .steps button {
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 2px;
+    font-size: 11px;
+    line-height: 1.25;
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    text-align: center;
   }
   .scopeNotice summary small {
     display: none;

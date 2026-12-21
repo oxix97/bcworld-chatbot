@@ -138,7 +138,7 @@ def test_header_history_and_footer_show_current_stage():
     assert '"작성 역할 · " + role' in main
     status = block(app_source(), "const historyStatus =", ";\n")
     for text in (
-        "현재 세션에서 작성 중 · ${total}/${keys.length} 확정",
+        "현재 세션에서 작성 중 · ${progressLabel(progress)}",
         "선택한 단계 · 아직 작성 이력이 없습니다.",
         "직책자 역할에서 고를 수 있습니다.",
         "현재 세션에 작성 이력이 없습니다.",
