@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from review_chatbot.ai.prompts import DOWNWARD_QUESTIONS, QUESTIONS
 from review_chatbot.api import app
 from review_chatbot.domain.models import STAGES, C, O, P
 
@@ -637,3 +638,119 @@ def test_paste_import_fallback_message_follows_stage():
         'reply || (downward ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."'
         ' : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요.")'
     ) in memo
+
+
+# 하향 평가 첫 미달 질문(#144): 대화 기록이 없는 미달 항목에서 대응·계획이 첫 질문인 가상 메모.
+DOWNWARD_SHORTFALL_FIRST_MEMOS = [
+    (
+        "대응",
+        "- 체험 신청자 모집: 가상 종이공방 체험 신청자 모집 목표 30명 중 22명만 신청해 미달했으나, 피평가자가 홍보 일정이 늦은 원인을 파악하고 다음 행사부터 사전 신청을 받을 예정",
+        "대상자에게 개별 안내를 재발송했습니다.",
+    ),
+    (
+        "계획",
+        "- 설명회 참석자 모집: 가상 종이공방 설명회 참석자 모집 목표 30명 중 22명만 참석해 미달했으나, 피평가자가 일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용해 차기 회차 준비를 보완함",
+        "다음에는 사전 안내 시점을 앞당기겠습니다.",
+    ),
+]
+
+
+def shortfall_step_questions() -> dict[str, tuple[str, str]]:
+    """main.tsx shortfallSteps의 gap별 (셀프 질문, 하향 질문)을 읽는다.
+
+    하향 질문 필드가 없으면 기존처럼 셀프 질문을 돌려줘 수정 전 동작을 그대로 드러낸다.
+    """
+    steps = block(MAIN_TSX, "const shortfallSteps:", "];\n")
+    result: dict[str, tuple[str, str]] = {}
+    for entry in re.findall(r"\{[^{}]+\}", steps):
+        gap = re.search(r'gap:\s*"([^"]+)"', entry)
+        question = re.search(r'question:\s*"([^"]+)"', entry)
+        downward = re.search(r'downwardQuestion:\s*"([^"]+)"', entry)
+        if gap and question:
+            result[gap.group(1)] = (
+                question.group(1),
+                downward.group(1) if downward else question.group(1),
+            )
+    return result
+
+
+def test_first_shortfall_question_matches_server_prompts_by_stage():
+    """#144 shortfallSteps의 셀프·하향 첫 미달 질문은 서버 QUESTIONS·DOWNWARD_QUESTIONS와 일치하고 단계별로 분기한다."""
+    questions = shortfall_step_questions()
+    assert list(questions) == ["원인", "대응", "계획"]
+    for gap, (self_q, downward_q) in questions.items():
+        assert self_q == QUESTIONS[gap], gap
+        assert downward_q == DOWNWARD_QUESTIONS[gap], gap
+        assert downward_q != self_q, gap
+    # startShortfallStep 조회와 질문 표시 분기가 downward를 따른다.
+    assert "shortfallSteps.find((s) => s.gap === pendingShortfallGap)" in flat(app_source())
+    question_box = flat(block(app_source(), '<p className="questionText">', "</p>"))
+    assert (
+        "{startShortfallStep ? downward ? startShortfallStep.downwardQuestion : startShortfallStep.question"
+        in question_box
+    )
+    assert "{startShortfallStep ? startShortfallStep.question" not in question_box
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+def test_downward_first_shortfall_question_matches_next_server_question(stage):
+    """#144 재현: 하향 붙여넣기 뒤 미달 항목(성과 2) 첫 질문과 이어지는 서버 질문이 모두 DOWNWARD_QUESTIONS다."""
+    questions = shortfall_step_questions()
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", "직책자")
+        send(client, P[0], "stage", stage)
+        data = send(client, P[0], "import", paste_example("PASTE_DOWNWARD_DEMO_EXAMPLE"))
+        imp = next(item for item in data["imports"] if item["slot"] == P[1])
+        assert imp["is_shortfall"] is True
+        assert imp["missing_fields"] == ["원인", "계획"]
+        assert data["review"]["entries"][P[1]]["turns"] == []
+        assert data["remaining_questions"][P[1]] == 2
+        assert questions["원인"][1] == DOWNWARD_QUESTIONS["원인"]
+        chip = dict(answer_chips("downwardAnswerChips")["원인"])["사전 안내 지연"]
+        after = send(client, P[1], "chat", chip)
+    last_turn = after["review"]["entries"][P[1]]["turns"][-1]
+    assert last_turn["action"] == "ASK"
+    assert last_turn["reply"] == DOWNWARD_QUESTIONS["계획"]
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+@pytest.mark.parametrize(("first_gap", "memo", "chip_text"), DOWNWARD_SHORTFALL_FIRST_MEMOS)
+def test_downward_first_shortfall_question_covers_response_and_plan_first(
+    stage, first_gap, memo, chip_text
+):
+    """#144 하향 붙여넣기에서 대응 또는 계획이 첫 미달 질문일 때도 DOWNWARD_QUESTIONS와 일치한다."""
+    questions = shortfall_step_questions()
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", "직책자")
+        send(client, P[0], "stage", stage)
+        data = send(client, P[0], "import", memo)
+        imp = data["imports"][0]
+        assert imp["slot"] == P[0] and imp["is_shortfall"] is True
+        assert imp["missing_fields"] == [first_gap]
+        assert data["review"]["entries"][P[0]]["turns"] == []
+        assert data["remaining_questions"][P[0]] == 1
+        assert questions[first_gap][1] == DOWNWARD_QUESTIONS[first_gap]
+        after = send(client, P[0], "chat", chip_text)
+    assert after["review"]["entries"][P[0]]["turns"][-1]["action"] == "DRAFT"
+
+
+@pytest.mark.parametrize("role", ["팀원", "직책자"])
+def test_self_first_shortfall_question_stays_self_voice(role):
+    """#144 회귀: 셀프 평가 첫 미달 질문과 이어지는 서버 질문은 기존 QUESTIONS 문구를 유지한다."""
+    questions = shortfall_step_questions()
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", role)
+        send(client, P[0], "stage", STAGES[0])
+        data = send(client, P[0], "import", paste_example("PASTE_DEMO_EXAMPLE"))
+        imp = next(item for item in data["imports"] if item["slot"] == P[1])
+        assert imp["is_shortfall"] is True and imp["missing_fields"] == ["원인", "계획"]
+        assert data["review"]["entries"][P[1]]["turns"] == []
+        assert questions["원인"][0] == QUESTIONS["원인"]
+        chip = dict(answer_chips("answerChips")["원인"])["사전 안내 지연"]
+        after = send(client, P[1], "chat", chip)
+    last_turn = after["review"]["entries"][P[1]]["turns"][-1]
+    assert last_turn["action"] == "ASK"
+    assert last_turn["reply"] == QUESTIONS["계획"]
