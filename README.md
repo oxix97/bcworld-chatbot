@@ -120,6 +120,7 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 - `op`는 `chat`, `role`, `link`, `new`, `feedback`, `skip`, `edit`, `grade`, `confirm`, `accept`, `overall`, `apply`, `keep`, `revise` 중 하나입니다.
 - `text`는 최대 3,000자입니다. `source`는 역량에 기존 성과를 연결하는 `link`에서만 사용합니다.
 - 세션은 `bc_review` 쿠키로 구분하고 서버 메모리에 최대 100개까지 둡니다. 같은 세션의 요청이 처리 중이면 `409`를 반환합니다.
+- 목표와 실적이 유효한 항목의 달성률(`actual / goal`, 소수 첫째 자리 반올림)은 서버가 계산해 응답 최상위 `achievement_rates` 필드로만 반환하며, 생성 문안에는 계산된 `%`를 넣지 않습니다.
 
 ## Vercel 배포
 
