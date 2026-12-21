@@ -1,6 +1,7 @@
 """Supplementary HTTP checks grouped by self-review screen."""
 
 import json
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -460,3 +461,144 @@ def test_shortfall_conversation_api_flow_and_empty_response():
     assert "response" not in res["evidence_sources"][P[0]]
     assert "따로 시도한" not in entry["body"]
     assert send(client, P[0], "confirm")["review"]["entries"][P[0]]["status"] == "CONFIRMED"
+
+
+WEB = Path(__file__).resolve().parents[2] / "web/src"
+
+
+def paste_demo_text() -> str:
+    main_tsx = (WEB / "main.tsx").read_text(encoding="utf-8")
+    block = re.search(
+        r"export const PASTE_DEMO_EXAMPLE = \[(.*?)\]\.join\(\"\\n\"\);",
+        main_tsx,
+        re.DOTALL,
+    )
+    assert block is not None
+    lines = [
+        json.loads(m.group(1))
+        for m in re.finditer(
+            r'^\s*("(?:[^"\\]|\\.)*"),\s*$', block.group(1), re.MULTILINE
+        )
+    ]
+    assert lines
+    return "\n".join(lines)
+
+
+def test_paste_screen_contract_and_handoff_interface():
+    api_ts = (WEB / "api.ts").read_text(encoding="utf-8")
+    main_tsx = (WEB / "main.tsx").read_text(encoding="utf-8")
+    style_css = (WEB / "style.css").read_text(encoding="utf-8")
+
+    assert 'export type ImportSlot = "성과 1" | "성과 2" | "사용 안 함";' in api_ts
+    assert "export type ImportItem = {" in api_ts
+    assert "imports: ImportItem[];" in api_ts
+
+    assert "export const PASTE_MAX_LENGTH = 3000;" in main_tsx
+    assert "export const PASTE_DEMO_EXAMPLE = [" in main_tsx
+    assert "export type PasteScreenProps = {" in main_tsx
+    assert "export type ClassifyHandoffProps = {" in main_tsx
+    assert '| "paste"' in main_tsx and '| "classify"' in main_tsx
+    assert "PasteHandoff" not in main_tsx
+    assert "<PasteScreen" in main_tsx and "<ClassifyHandoff" in main_tsx
+
+    for label in (
+        "예시 불러오기",
+        "지우기",
+        "AI로 업무별 정리하기",
+        "질문을 줄이는 작성법",
+        "개인정보 자동 가림",
+        "다음 단계",
+    ):
+        assert label in main_tsx
+
+    paste_screen = re.search(
+        r"function PasteScreen\b.*?function ClassifyHandoff\b",
+        main_tsx,
+        re.DOTALL,
+    )
+    assert paste_screen is not None
+    screen = paste_screen.group(0)
+    # 글자가 조용히 잘리지 않도록 HTML maxLength 대신 초과 시 버튼을 막습니다.
+    assert "maxLength={" not in screen
+    assert "const overLimit = text.length > maxLength;" in screen
+    assert "const isEmpty = !text.trim();" in screen
+    assert "disabled || busy || isEmpty || overLimit" in screen
+    # 개인정보 카드는 실제 동작(감지 시 차단)대로 쓰고 자동 가림을 약속하지 않습니다.
+    assert "막고" in screen
+    assert "자동으로 가" not in screen
+
+    assert 'op: "import"' in main_tsx and 'key: "성과 1"' in main_tsx
+    assert "submittingRef.current" in main_tsx
+    for name in (
+        "onAssignImport",
+        "onMergeImports",
+        "onProceedToChat",
+        "onBackToPaste",
+    ):
+        assert name in main_tsx
+
+    # 실패한 요청에서는 입력한 메모를 지우지 않습니다.
+    import_memo = re.search(
+        r"async function importMemo\(\).*?\n  async function act",
+        main_tsx,
+        re.DOTALL,
+    )
+    assert import_memo is not None
+    assert "setPasteText" not in import_memo.group(0)
+
+    assert "{!startScreen && (\n        <aside" in main_tsx
+    for rule in (".pasteWorkspace", ".pasteGuides", "#layout.classify"):
+        assert rule in style_css
+
+    preview = json.loads((WEB / "preview.json").read_text(encoding="utf-8"))
+    assert preview["examples"] == {}
+    assert preview["imports"] == []
+
+
+def test_paste_demo_example_imports_cleanly_via_api():
+    text = paste_demo_text()
+    assert 0 < len(text) <= 3000
+    assert "가상" in text.splitlines()[0]
+
+    client = TestClient(app)
+    first = client.get(URL).json()
+    assert first["imports"] == []
+
+    data = send(client, P[0], "import", text)
+    imports = data["imports"]
+    assert [item["slot"] for item in imports] == [P[0], P[1], "사용 안 함"]
+    assert [item["title"] for item in imports] == [
+        "재료 대여 신청서 점검",
+        "실습 안내 설명회 모집",
+        "공방 안내문 보관",
+    ]
+    assert [item["expected_questions"] for item in imports] == [0, 3, 1]
+    assert [item["is_shortfall"] for item in imports] == [False, True, False]
+    assert data["role_change_allowed"] is False
+
+    entries = data["review"]["entries"]
+    shortfall = data["review"]["experiences"][entries[P[1]]["source"]]
+    assert (shortfall["goal"], shortfall["actual"]) == ("40", "28")
+    for p in P:
+        sources = data["evidence_sources"][p]
+        assert sources and set(sources.values()) == {"memo"}
+
+    before = client.get(URL).json()
+    sensitive = client.post(
+        URL,
+        json={
+            "key": P[0],
+            "op": "import",
+            "text": "- 가상 업무: 연락처 010-1234-5678로 안내함",
+            "source": "",
+        },
+    )
+    assert sensitive.status_code == 400
+    too_long = client.post(
+        URL,
+        json={"key": P[0], "op": "import", "text": "가" * 3001, "source": ""},
+    )
+    assert too_long.status_code == 422
+    after = client.get(URL).json()
+    assert after["imports"] == before["imports"]
+    assert after["review"] == before["review"]

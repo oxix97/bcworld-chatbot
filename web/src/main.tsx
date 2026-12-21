@@ -20,6 +20,7 @@ import {
   Check,
   Target,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import {
   request,
@@ -29,13 +30,28 @@ import {
   type Entry,
   type EvidenceSource,
   type Experience,
+  type ImportItem,
+  type ImportSlot,
 } from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
 const writingRoles = ["팀원", "직책자"] as const;
 export type StartMethod = "paste" | "chat";
-export type AppMode = "home" | "paste" | "chat" | "edit" | "final";
+export type AppMode =
+  | "home"
+  | "paste"
+  | "classify"
+  | "chat"
+  | "edit"
+  | "final";
+export const PASTE_MAX_LENGTH = 3000;
+export const PASTE_DEMO_EXAMPLE = [
+  "가상 종이공방 하반기 업무 기록",
+  "- 재료 대여 신청서 점검: 가상 종이공방 실습에서 제가 재료 대여 신청서 반려 사유를 분류하고 누락 항목을 정리해 마감 전에 빠진 신청서 3건을 사전 발견함",
+  "- 실습 안내 설명회 모집: 가상 종이공방 안내 설명회 모집 목표 40명 중 실제 28명만 참석해 미달했으나, 제가 미응답 대상자에게 사전 안내 문안을 보완해 다시 전달함",
+  "- 공방 안내문 보관: 행사 종료 후 남는 안내문을 보관함에 정리함",
+].join("\n");
 
 export type StartScreenProps = {
   role: string;
@@ -46,12 +62,30 @@ export type StartScreenProps = {
   onSelectStartMethod: (method: StartMethod) => void;
 };
 
-export type PasteHandoffProps = {
+export type PasteScreenProps = {
   startMethod: StartMethod | null;
   role: string;
+  text: string;
+  maxLength: number;
+  busy: boolean;
   disabled: boolean;
+  onChangeText: (nextText: string) => void;
+  onLoadExample: () => void;
+  onClear: () => void;
+  onSubmitImport: () => void;
   onBackToHome: () => void;
   onSwitchToChat: () => void;
+};
+
+export type ClassifyHandoffProps = {
+  imports: ImportItem[];
+  role: string;
+  busy: boolean;
+  disabled: boolean;
+  onAssignImport: (importId: string, slot: ImportSlot) => void;
+  onMergeImports: (keepId: string, absorbId: string) => void;
+  onProceedToChat: (targetKey?: string) => void;
+  onBackToPaste: () => void;
 };
 const hasWork = (data: Data) =>
   data.role_change_allowed === false ||
@@ -202,38 +236,202 @@ function StartScreen({
     </section>
   );
 }
-function PasteHandoff({
+function PasteScreen({
   startMethod,
   role,
+  text,
+  maxLength,
+  busy,
   disabled,
+  onChangeText,
+  onLoadExample,
+  onClear,
+  onSubmitImport,
   onBackToHome,
   onSwitchToChat,
-}: PasteHandoffProps) {
+}: PasteScreenProps) {
+  const isEmpty = !text.trim();
+  const overLimit = text.length > maxLength;
+  const submitDisabled = disabled || busy || isEmpty || overLimit;
+  return (
+    <section className="pasteScreen" data-start-method={startMethod ?? ""}>
+      <div className="pasteHeader">
+        <div>
+          <strong>기존 실적 자료 붙여넣기</strong>
+          <p>
+            업무일지·주간보고·메모를 한 번에 붙여넣으면 AI가 업무별로 나누어
+            부족한 내용만 질문합니다. 가상 사례만 입력하세요. 작성 역할 ·{" "}
+            {role}
+          </p>
+        </div>
+        <div className="pasteNavActions">
+          <button
+            type="button"
+            disabled={busy || disabled}
+            onClick={onBackToHome}
+          >
+            <ArrowLeft /> 작성 방식 다시 선택
+          </button>
+          <button
+            type="button"
+            disabled={busy || disabled}
+            onClick={onSwitchToChat}
+          >
+            AI와 대화하며 시작하기 <ArrowRight />
+          </button>
+        </div>
+      </div>
+      <div className="pasteWorkspace">
+        <div className="pasteEditor">
+          <div className="pasteToolbar">
+            <label htmlFor="paste-memo-input">실적 메모 입력</label>
+            <div className="pasteTools">
+              <button
+                type="button"
+                disabled={busy || disabled}
+                onClick={onLoadExample}
+              >
+                <FileText /> 예시 불러오기
+              </button>
+              <button
+                type="button"
+                disabled={busy || disabled || !text.length}
+                onClick={onClear}
+              >
+                <Trash2 /> 지우기
+              </button>
+            </div>
+          </div>
+          <textarea
+            id="paste-memo-input"
+            className="pasteTextarea"
+            aria-label="기존 실적 메모 입력"
+            rows={14}
+            value={text}
+            disabled={busy}
+            placeholder={
+              "업무마다 줄을 나누거나 글머리표(-)로 구분해 붙여넣으세요.\n예) - 업무명: 내가 직접 한 일과 결과"
+            }
+            onChange={(ev) => onChangeText(ev.target.value)}
+          />
+          <div className="pasteFooter">
+            <div
+              className={"charCount" + (overLimit ? " over" : "")}
+              data-over-limit={overLimit ? "true" : "false"}
+              aria-live="polite"
+            >
+              {text.length.toLocaleString()} / {maxLength.toLocaleString()}자
+              {overLimit &&
+                ` · ${(text.length - maxLength).toLocaleString()}자 초과했습니다. ${maxLength.toLocaleString()}자 이하로 줄여 주세요.`}
+            </div>
+            <button
+              type="button"
+              className="primary pasteSubmit"
+              disabled={submitDisabled}
+              onClick={onSubmitImport}
+            >
+              <Sparkles />
+              {busy ? "업무별로 정리하는 중…" : "AI로 업무별 정리하기"}
+            </button>
+          </div>
+        </div>
+        <div className="pasteGuides" aria-label="기존 실적 입력 안내">
+          <section className="guideCard">
+            <div className="guideCardHead">
+              <Lightbulb />
+              <strong>질문을 줄이는 작성법</strong>
+            </div>
+            <ul>
+              <li>업무마다 줄바꿈이나 글머리표(-)로 나누어 적기</li>
+              <li>팀이 한 일과 본인이 직접 수행한 행동을 구분해 적기</li>
+              <li>목표와 실제 수치(예: 목표 40명 중 28명)가 있으면 함께 적기</li>
+            </ul>
+          </section>
+          <section className="guideCard">
+            <div className="guideCardHead">
+              <ShieldCheck />
+              <strong>개인정보 자동 가림</strong>
+            </div>
+            <ul>
+              <li>
+                계좌·연락처·이메일·식별번호 등 민감정보 패턴이 감지되면 정리
+                전에 막고, 해당 부분을 지운 뒤 다시 입력하도록 안내합니다.
+              </li>
+              <li>
+                실제 직원·거래처 정보는 넣지 말고 가상 사례만 입력하세요. 외부
+                모델로 전송하지 않습니다.
+              </li>
+            </ul>
+          </section>
+          <section className="guideCard">
+            <div className="guideCardHead">
+              <ArrowRight />
+              <strong>다음 단계</strong>
+            </div>
+            <ol>
+              <li>
+                AI가 메모를 업무 단위로 나누어 성과 1·2와 제외 후보로 분류합니다.
+              </li>
+              <li>분류 결과를 확인한 뒤 부족한 내용만 짧게 답합니다.</li>
+              <li>
+                생성된 초안을 직접 검토·수정하고 본인이 등급을 선택해 확정합니다.
+              </li>
+            </ol>
+          </section>
+        </div>
+      </div>
+    </section>
+  );
+}
+function ClassifyHandoff({
+  imports,
+  role,
+  busy,
+  disabled,
+  onProceedToChat,
+  onBackToPaste,
+}: ClassifyHandoffProps) {
+  const assigned = imports.filter(
+    (item) => item.slot === "성과 1" || item.slot === "성과 2",
+  );
+  const nextTarget =
+    assigned.find((item) => item.expected_questions > 0)?.slot ??
+    assigned[0]?.slot ??
+    "성과 1";
   return (
     <section
-      className="welcome pasteHandoff"
-      data-start-method={startMethod ?? ""}
+      className="welcome classifyHandoff"
+      data-import-count={imports.length}
     >
       <i>
-        <FileText />
+        <Sparkles />
       </i>
-      <strong>기존 실적 자료로 시작하기를 선택했습니다</strong>
+      <strong>업무별 분류를 마쳤습니다 ({imports.length}건)</strong>
       <p>
-        작성 역할 · {role}. 기존 실적 붙여넣기 입력 화면은 다음 단계(#45)에서
-        연결됩니다. 지금은 AI와 대화하며 바로 초안을 작성하거나 방식 선택으로
-        돌아갈 수 있습니다.
+        작성 역할 · {role}. 업무별 카드 확인·슬롯 변경·합치기 화면은 다음
+        단계(#46)에서 연결됩니다. 지금은 정리된 항목으로 바로 대화 작성을
+        이어가거나 메모를 다시 입력할 수 있습니다.
       </p>
+      <ul className="classifyPreviewList">
+        {imports.map((item) => (
+          <li key={item.id} className="classifyPreviewItem">
+            <span className="slotBadge">{item.slot}</span>
+            <strong>{item.title}</strong>
+            <small>질문 {item.expected_questions}개</small>
+          </li>
+        ))}
+      </ul>
       <div className="handoffActions">
         <button
           type="button"
           className="primary"
-          disabled={disabled}
-          onClick={onSwitchToChat}
+          disabled={busy || disabled}
+          onClick={() => onProceedToChat(nextTarget)}
         >
-          AI와 대화하며 시작하기 <ArrowRight />
+          부족한 내용만 답하기 <ArrowRight />
         </button>
-        <button type="button" disabled={disabled} onClick={onBackToHome}>
-          <ArrowLeft /> 작성 방식 다시 선택
+        <button type="button" disabled={busy} onClick={onBackToPaste}>
+          <ArrowLeft /> 메모 다시 입력하기
         </button>
       </div>
     </section>
@@ -673,12 +871,14 @@ function App() {
     [notice, msg] = useState(""),
     [expired, setExpired] = useState(false),
     [busy, lock] = useState(false),
+    [pasteText, setPasteText] = useState(""),
     [query, search] = useState(""),
     [closed, toggle] = useState(window.innerWidth < 900),
     [done, finish] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const submittingRef = useRef(false);
   useEffect(() => {
     sidebar.current?.scrollTo(0, 0);
   }, [key, mode]);
@@ -686,7 +886,13 @@ function App() {
     request()
       .then((d) => {
         set(d);
-        if (hasWork(d)) modeTo("chat");
+        if (hasWork(d)) {
+          const started = Object.values(d.review.entries).some(
+            (item) =>
+              item.turns.length > 0 || item.status !== "EDITING" || item.edited,
+          );
+          modeTo(d.imports?.length && !started ? "classify" : "chat");
+        }
       })
       .catch((err) =>
         msg(err.message || "서버에 연결할 수 없습니다. 새로고침하세요."),
@@ -711,11 +917,13 @@ function App() {
     x = experiences[e.source],
     home = mode === "home",
     pasting = mode === "paste",
-    startScreen = home || pasting,
+    classifying = mode === "classify",
+    startScreen = home || pasting || classifying,
     editing = mode === "edit",
     final = mode === "final",
     skill = key in criteria.active;
   const role = data.review.user?.role ?? "팀원";
+  const knownImportIds = new Set((data.imports ?? []).map((item) => item.id));
   const lead = role === "직책자";
   const preview = import.meta.env.MODE === "preview";
   const writingPaused = busy || expired || preview;
@@ -766,8 +974,64 @@ function App() {
     setStartMethod(null);
     go("성과 1", "home");
   }
+  function loadPasteExample() {
+    setPasteText(PASTE_DEMO_EXAMPLE);
+    msg("");
+  }
+  function clearPasteText() {
+    setPasteText("");
+    msg("");
+  }
+  function backToPaste() {
+    modeTo("paste");
+    msg("");
+  }
+  function proceedToChat(targetKey = "성과 1") {
+    go(targetKey in entries ? targetKey : "성과 1", "chat");
+  }
+  function assignImport(importId: string, slot: ImportSlot) {
+    void act("assign", "", importId, slot);
+  }
+  function mergeImports(keepId: string, absorbId: string) {
+    void act("merge", absorbId, keepId, "성과 1");
+  }
+  async function importMemo() {
+    if (busy || submittingRef.current || writingPaused) return;
+    if (!pasteText.trim() || pasteText.length > PASTE_MAX_LENGTH) return;
+    submittingRef.current = true;
+    lock(true);
+    msg("");
+    try {
+      const d = await request("POST", {
+        key: "성과 1",
+        op: "import",
+        text: pasteText,
+        source: "",
+      });
+      set(d);
+      finish(false);
+      // 수행 업무가 없는 메모는 서버가 imports를 바꾸지 않고 ASK 턴만 남깁니다.
+      if (d.imports.some((item) => !knownImportIds.has(item.id))) {
+        choose("성과 1");
+        write(d.review.entries["성과 1"].body);
+        modeTo("classify");
+      } else {
+        const reply = d.review.entries["성과 1"].turns.at(-1)?.reply;
+        msg(
+          reply ||
+            "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요.",
+        );
+      }
+    } catch (err) {
+      if (err instanceof SessionExpired) setExpired(true);
+      msg((err as Error).message);
+    } finally {
+      submittingRef.current = false;
+      lock(false);
+    }
+  }
   async function act(op: string, text = "", source = "", k = key) {
-    if (busy) return;
+    if (busy || submittingRef.current) return;
     lock(true);
     msg("");
     try {
@@ -783,6 +1047,7 @@ function App() {
       if (op === "chat") type("");
       if (op === "reset") {
         setExpired(false);
+        setPasteText("");
         setStartMethod(null);
         go("성과 1", "home");
         search("");
@@ -827,7 +1092,9 @@ function App() {
     ? "home"
     : pasting
       ? "paste"
-      : editing
+      : classifying
+        ? "classify"
+        : editing
         ? "edit"
         : final
           ? "final"
@@ -1104,8 +1371,10 @@ function App() {
             {home
               ? "역량리뷰 작성 시작"
               : pasting
-                ? "기존 실적 자료로 시작"
-                : editing
+                ? "기존 실적 붙여넣기"
+                : classifying
+                  ? "업무별 분류 결과 확인"
+                  : editing
                   ? key + " 코멘트 개선"
                   : final
                     ? "전체 코멘트 검토"
@@ -1192,6 +1461,7 @@ function App() {
                         .join("\n");
                     }),
                     input,
+                    pasteText,
                     editing && edit,
                   ]
                     .filter(Boolean)
@@ -1222,12 +1492,30 @@ function App() {
             onSelectStartMethod={selectStartMethod}
           />
         ) : pasting ? (
-          <PasteHandoff
+          <PasteScreen
             startMethod={startMethod}
             role={role}
-            disabled={busy || expired}
+            text={pasteText}
+            maxLength={PASTE_MAX_LENGTH}
+            busy={busy}
+            disabled={expired || preview}
+            onChangeText={setPasteText}
+            onLoadExample={loadPasteExample}
+            onClear={clearPasteText}
+            onSubmitImport={() => void importMemo()}
             onBackToHome={backToStartMethod}
             onSwitchToChat={() => selectStartMethod("chat")}
+          />
+        ) : classifying ? (
+          <ClassifyHandoff
+            imports={data.imports ?? []}
+            role={role}
+            busy={busy}
+            disabled={writingPaused}
+            onAssignImport={assignImport}
+            onMergeImports={mergeImports}
+            onProceedToChat={proceedToChat}
+            onBackToPaste={backToPaste}
           />
         ) : final ? (
           <section>

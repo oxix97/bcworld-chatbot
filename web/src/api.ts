@@ -31,11 +31,23 @@ export type Entry = {
   quality: string;
   body: string;
   proposal: string;
+  edited?: boolean;
   grade: string | null;
   feedback: { suggestion: string };
   turns: { message: string; reply: string; action: string }[];
   title?: string;
   achievement?: string;
+};
+export type ImportSlot = "성과 1" | "성과 2" | "사용 안 함";
+export type ImportItem = {
+  id: string;
+  title: string;
+  slot: ImportSlot;
+  confirmed_fields: Record<string, string>;
+  missing_fields: string[];
+  source_quote: string;
+  expected_questions: number;
+  is_shortfall: boolean;
 };
 export type Data = {
   role_change_allowed?: boolean;
@@ -62,6 +74,7 @@ export type Data = {
   evidence_sources: Record<string, Record<string, EvidenceSource>>;
   remaining_questions: Record<string, number>;
   achievement_rates: Record<string, AchievementRate | null>;
+  imports: ImportItem[];
 };
 export class SessionExpired extends Error {}
 

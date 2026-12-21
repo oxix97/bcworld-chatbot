@@ -165,7 +165,7 @@ def test_shortfall_ui_api_roundtrip_with_chips_and_achievement_rates():
 
 
 def test_web_shortfall_ui_preserves_start_screen_and_shortfall_guard():
-    for name in ("function StartScreen", "function PasteHandoff"):
+    for name in ("function StartScreen", "function PasteScreen"):
         assert name in MAIN_TSX
     assert 'mode === "paste"' in MAIN_TSX or "pasting" in MAIN_TSX
     # 미달 UI는 서버의 shortfall 불리언으로만 표시한다(rate < 100 같은 재판정 금지).
