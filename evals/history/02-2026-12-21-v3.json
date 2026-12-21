@@ -3,7 +3,7 @@
   "set": "v3",
   "corpus_version": "synthetic-kpi-v3",
   "prompt_version": "v11",
-  "source": "develop c2412af + #67 브랜치, --set v3 실행",
+  "source": "develop d5d36b1 + #67 브랜치, --set v3 실행",
   "rows": [
     {
       "id": "NOR-01",
