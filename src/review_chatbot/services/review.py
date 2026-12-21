@@ -8,6 +8,10 @@ from ..ai.splitter import validate_split_result
 from ..domain.enums import EvidenceSource
 from ..domain.models import (
     IMPORT_SLOTS,
+    LEAD_ROLE,
+    SECOND_STAGE,
+    SELF_STAGE,
+    STAGES,
     UNUSED_SLOT,
     WRITING_ROLES,
     C,
@@ -92,6 +96,10 @@ class RoleChangeLocked(RuntimeError):
     pass
 
 
+class StageChangeLocked(RoleChangeLocked):
+    pass
+
+
 class ReviewService:
     def __init__(self, r=None, client: AIClient | None = None):
         self.r = r or Review()
@@ -146,10 +154,16 @@ class ReviewService:
                 raise ValueError("팀원 또는 직책자 작성 역할을 선택하세요.")
             if text == self.r.user.role:
                 return
+            if text != LEAD_ROLE and self.r.user.evaluation_type != SELF_STAGE:
+                raise ValueError(
+                    "하향 평가 단계에서는 팀원 역할로 바꿀 수 없습니다. 먼저 셀프 평가 단계를 선택하세요."
+                )
             if not self.r.role_change_allowed:
                 raise RoleChangeLocked("작성 내용이 있어 역할을 바꿀 수 없습니다. 기존 사례를 유지합니다.")
             self.r.user.role = text
             return
+        if op == "reference" and (code := safety.guard(text)):
+            return code
         if op == "import":
             if not text.strip():
                 raise ValueError("정리할 실적 메모를 입력하세요.")
@@ -379,6 +393,26 @@ class ReviewService:
                 self.invalidate(target_slot)
                 self.render(target_slot, target)
 
+    def _select_stage(self, stage: str) -> None:
+        user = self.r.user
+        if stage not in STAGES:
+            raise ValueError("셀프 평가, 하향 1차, 하향 2차 중 평가 단계를 선택하세요.")
+        if stage == user.evaluation_type:
+            return
+        if stage != SELF_STAGE and user.role != LEAD_ROLE:
+            raise ValueError("하향 평가는 직책자 역할에서만 선택할 수 있습니다.")
+        # 작성 시작 여부는 역할 잠금과 같은 기준(role_change_allowed)을 씁니다.
+        if not self.r.role_change_allowed:
+            raise StageChangeLocked(
+                "작성 내용이 있어 평가 단계를 바꿀 수 없습니다. 기존 사례를 유지합니다."
+            )
+        user.evaluation_type = stage
+
+    def _set_reference(self, text: str) -> None:
+        if self.r.user.evaluation_type != SECOND_STAGE:
+            raise ValueError("1차 의견은 하향 2차 평가에서만 참고 자료로 넣을 수 있습니다.")
+        self.r.reference = text
+
     def invalidate(self, k):
         e = self.r.entries[k]
         if e.status == "CONFIRMED":
@@ -394,6 +428,10 @@ class ReviewService:
             return self._assign_import(k, source)
         if op == "merge":
             return self._merge_imports(k, source, t)
+        if op == "stage":
+            return self._select_stage(t)
+        if op == "reference":
+            return self._set_reference(t)
         r = self.r
         e = r.entries[k]
         x = r.experiences.get(e.source)
