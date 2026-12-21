@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.splitter import extract_goal_actual
 from review_chatbot.domain.models import Experience, P
 from review_chatbot.policies import safety
@@ -209,3 +210,35 @@ def test_kpi_v2_shortfall_case_completes_through_api(monkeypatch, case_id):
     assert result["complete"] is True, result
     assert "목표에 미치지 못했습니다" in output
     assert "%" not in output
+
+
+# #123 목표 미달 제목은 행위자 뒤의 꾸밈말('맡은'·'담당한'·'진행한'·'수행한' 등)과 그 뒤의 '가상'을 뗀다.
+# 띄어쓰기 없이 붙은 '맡은바'·'담당자'·'수행평가'와 활용되지 않은 '진행 상황'은 업무 이름으로 남긴다. 모두 가상 입력이다.
+@pytest.mark.parametrize(
+    ("head", "title"),
+    [
+        ("피평가자가 맡은 가상 반품 처리", "반품 처리"),
+        ("제가 맡은 가상 반품 처리", "반품 처리"),
+        ("맡은 가상 반품 처리", "반품 처리"),
+        ("제가 담당한 가상 반품 처리", "반품 처리"),
+        ("제가 담당하는 가상 반품 처리", "반품 처리"),
+        ("피평가자가 진행한 가상 반품 처리", "반품 처리"),
+        ("피평가자가 맡았던 가상 반품 처리", "반품 처리"),
+        ("제가 맡고 있는 가상 반품 처리", "반품 처리"),
+        ("제가 수행한 가상 반품 처리", "반품 처리"),
+        ("제가 맡은바 반품 처리", "맡은바 반품 처리"),
+        ("진행 상황 점검", "진행 상황 점검"),
+        ("담당자 교육", "담당자 교육"),
+        ("수행평가 채점", "수행평가 채점"),
+        ("제가 맡은 신규 가상 서버 점검", "신규 가상 서버 점검"),
+    ],
+)
+@pytest.mark.parametrize("stage", ["셀프 평가", "하향 1차"])
+def test_shortfall_title_drops_role_modifier_after_actor(head, title, stage):
+    x = _shortfall(
+        situation=f"{head} 목표는 30건이었고 실제 처리는 22건이었습니다.",
+        goal="30",
+        actual="22",
+        unit="건",
+    )
+    assert MockAIClient().generate_performance(x, stage=stage).title == title
