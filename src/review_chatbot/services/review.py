@@ -85,6 +85,12 @@ class ReviewService:
             active_ask=bool(e.turns and e.turns[-1].action == "ASK"),
         )
 
+    def achievement_rate(self, k: str) -> questions.AchievementRate | None:
+        if k == O:
+            return None
+        x = self.r.experiences.get(self.r.entries[k].source)
+        return questions.achievement_rate(x) if x else None
+
     def run(self, k, op="chat", text="", source=""):
         if op == "role":
             if text not in WRITING_ROLES:
