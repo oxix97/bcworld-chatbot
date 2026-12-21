@@ -7,6 +7,7 @@ import httpx
 from pydantic import ValidationError
 
 from ..domain.models import C, Feedback
+from ..policies import shortfall as shortfall_policy
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard, validate
 from ..policies.writing import unique_sentences
@@ -284,6 +285,8 @@ class GeminiAIClient:
 
     def generate_performance(self, x):
         a = x.analysis
+        if is_shortfall(x):
+            return shortfall_policy.draft(x, x.title or (a.title.strip() if a else ""))
         if a is None:
             body = unique_sentences(x.action or x.facts)
             achievement = unique_sentences(

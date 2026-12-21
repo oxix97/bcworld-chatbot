@@ -1,0 +1,138 @@
+"""목표 미달 사례 초안의 구간(목표·실적 → 원인 → 대응 → 계획) 구성과 라벨."""
+
+import re
+from typing import TypedDict
+
+from ..ai.schemas import Draft
+from .questions import is_shortfall, shortfall_values
+from .writing import formal, sentence_key
+
+SEGMENT_LABELS = ("목표·실적", "원인", "대응", "계획")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
+_TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
+_NUMBER = re.compile(r"\s*([+-]?\d[\d,]*(?:\.\d+)?)")
+_POLITE_ENDINGS = (
+    ("하려고 합니다", "하겠습니다"),
+    ("하려고 해요", "하겠습니다"),
+    ("겠어요", "겠습니다"),
+    ("이에요", "입니다"),
+    ("었어요", "었습니다"),
+    ("았어요", "았습니다"),
+    ("였어요", "였습니다"),
+    ("없어요", "없습니다"),
+    ("있어요", "있습니다"),
+    ("해요", "합니다"),
+)
+_RIEUL_STEMS = {"들", "열", "늘", "걸", "놀", "알", "밀", "풀"}
+_PLAN_PAST = re.compile(r"했(?:습니다|어요)?\.$")
+
+
+class DraftSegment(TypedDict):
+    label: str | None
+    text: str
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in _SENTENCE.split(text.strip()) if s.strip()]
+
+
+def _will(text: str) -> str:
+    """'앞당길게요'·'할게요'를 '앞당기겠습니다'·'하겠습니다'로 바꿉니다."""
+    if not text.endswith("게요") or len(text) < 3:
+        return text
+    last = text[-3]
+    code = ord(last) - 0xAC00
+    if not 0 <= code < 11172 or code % 28 != 8:
+        return text
+    stem = last if last in _RIEUL_STEMS else chr(ord(last) - 8)
+    return f"{text[:-3]}{stem}겠습니다"
+
+
+def polite(sentence: str) -> str:
+    """한 문장을 정중한 서술형('~습니다.')으로 맞춥니다. 숫자와 내용은 바꾸지 않습니다."""
+    text = formal(sentence.strip()).rstrip(".").strip()
+    if not text:
+        return ""
+    converted = _will(text)
+    if converted == text:
+        for old, new in _POLITE_ENDINGS:
+            if text.endswith(old):
+                converted = text[: -len(old)] + new
+                break
+    return f"{converted}."
+
+
+def plan_sentence(sentence: str) -> str:
+    """아직 하지 않은 계획을 완료형이 아닌 '~하겠습니다.'로 씁니다."""
+    text = polite(sentence)
+    return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
+
+
+def subject(x) -> str:
+    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무에서 찾습니다."""
+    for source in (x.situation, x.task):
+        sentences = _sentences(source)
+        if not sentences:
+            continue
+        first = sentences[0]
+        head = first.split("목표", 1)[0] if "목표" in first else ""
+        if not head and not re.search(r"\d", first):
+            head = first.rstrip(".")
+        head = _TRAILING_JOSA.sub("", _TRAILING_QTY.sub("", head)).strip()
+        if head and not re.search(r"\d", head):
+            return head
+    return ""
+
+
+def _number(value: str) -> str:
+    match = _NUMBER.match(value)
+    return match[1] if match else value.strip()
+
+
+def goal_actual_sentence(x) -> str:
+    """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
+    if not is_shortfall(x):
+        return ""
+    _, _, unit = shortfall_values(x)
+    head = subject(x)
+    prefix = f"{head} " if head else ""
+    return (
+        f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
+        " 목표에 미치지 못했습니다."
+    )
+
+
+def draft_parts(x) -> list[tuple[str, str]]:
+    if not is_shortfall(x):
+        return []
+    parts = [("목표·실적", goal_actual_sentence(x))]
+    parts += [("원인", polite(s)) for s in _sentences(x.cause)]
+    if not x.empty_response:
+        parts += [("대응", polite(s)) for s in _sentences(x.response)]
+    parts += [("계획", plan_sentence(s)) for s in _sentences(x.plan)]
+    return [(label, text) for label, text in parts if text]
+
+
+def draft(x, title: str) -> Draft:
+    """미달 사례 초안: 실적에는 목표·실적 문장, 셀프 코멘트에는 네 구간을 순서대로 둡니다."""
+    parts = draft_parts(x)
+    return Draft(
+        title=title or "업무 수행 내역",
+        achievement=parts[0][1],
+        body=" ".join(text for _, text in parts),
+    )
+
+
+def segments(body: str, x) -> list[DraftSegment] | None:
+    parts = draft_parts(x)
+    if not parts or not body.strip():
+        return None
+    labels = {sentence_key(text): label for label, text in parts}
+    return [
+        {"label": labels.get(sentence_key(s)), "text": s} for s in _sentences(body)
+    ]
+
+
+def required_values(x) -> tuple[str, str] | None:
+    return (_number(x.goal), _number(x.actual)) if is_shortfall(x) else None

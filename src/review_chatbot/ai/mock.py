@@ -2,6 +2,7 @@ import re
 
 from ..domain.models import C, Feedback
 from ..policies import safety
+from ..policies import shortfall as shortfall_policy
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
 from ..policies.writing import formal
 from .schemas import Draft, SplitResult
@@ -158,6 +159,19 @@ def _derive_title(x) -> str:
         elif "팀이 만든" not in x.facts and (m := _MAKE_ACTION.search(act)):
             target = _clean_title_target(m[1])
             candidate = _fit_title(target, "작성")
+    if (
+        len(candidate) < 2
+        or safety.guard(candidate)
+        or _FORBIDDEN_TITLE.search(candidate)
+    ):
+        return "업무 수행 내역"
+    return candidate
+
+
+def _shortfall_title(x) -> str:
+    target = _clean_title_target(shortfall_policy.subject(x))
+    target = re.sub(r"\s*(?:완료|달성)$", "", target)
+    candidate = _fit_title(target, "")
     if (
         len(candidate) < 2
         or safety.guard(candidate)
@@ -338,6 +352,8 @@ class MockAIClient:
         ]
 
     def generate_performance(self, x):
+        if is_shortfall(x):
+            return shortfall_policy.draft(x, _shortfall_title(x))
         return Draft(
             title=_derive_title(x),
             achievement=x.result if "팀이 만든" in x.result else x.facts,

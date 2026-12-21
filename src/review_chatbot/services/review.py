@@ -20,6 +20,7 @@ from ..domain.models import (
 )
 from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
+from ..policies import shortfall as shortfall_policy
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import contains_result, formal, unique_sentences
 
@@ -58,6 +59,7 @@ def experience_facts(x):
                 x.cause,
                 x.response,
                 x.plan,
+                shortfall_policy.goal_actual_sentence(x),
             ),
         )
     )
@@ -119,6 +121,13 @@ class ReviewService:
             return None
         x = self.r.experiences.get(self.r.entries[k].source)
         return questions.achievement_rate(x) if x else None
+
+    def draft_segments(self, k: str) -> list[shortfall_policy.DraftSegment] | None:
+        if k not in P:
+            return None
+        e = self.r.entries[k]
+        x = self.r.experiences.get(e.source)
+        return shortfall_policy.segments(e.body, x) if x else None
 
     def run(self, k, op="chat", text="", source=""):
         if op == "role":
@@ -426,13 +435,18 @@ class ReviewService:
             if k != O and x is None:
                 raise ValueError("근거를 먼저 추가하세요.")
             facts = (
-                x.facts if x else " ".join(evidence(r.entries[i]) for i in e.sources)
+                "\n".join(
+                    filter(None, (x.facts, shortfall_policy.goal_actual_sentence(x)))
+                )
+                if x
+                else " ".join(evidence(r.entries[i]) for i in e.sources)
             )
+            required = shortfall_policy.required_values(x) if k in P and x else None
             if op in ("confirm", "accept"):
                 if e.quality == "EMPTY":
                     raise ValueError("근거를 먼저 추가하세요.")
                 completion.check(e, x, op == "accept")
-                safety.validate(e.body, facts)
+                safety.validate(e.body, facts, shortfall=required)
                 if e.status != "CONFIRMED":
                     self.invalidate(k)
                 e.status = "CONFIRMED"
@@ -440,7 +454,7 @@ class ReviewService:
             if op == "revise":
                 revision = Draft.model_validate(self.ai.revise_draft(e.body, facts, t))
                 t = formal(revision.body)
-                safety.validate(t, facts)
+                safety.validate(t, facts, shortfall=required)
                 if revision.reason:
                     safety.validate(revision.reason, facts)
                     e.feedback.suggestion = revision.reason
@@ -451,7 +465,7 @@ class ReviewService:
                 t = e.proposal
             if not t or not facts:
                 raise ValueError("먼저 근거를 작성하세요.")
-            safety.validate(t, facts)
+            safety.validate(t, facts, shortfall=required)
             self.invalidate(k)
             e.body = t
             e.edited = op == "edit"
@@ -689,8 +703,14 @@ class ReviewService:
             else self.ai.generate_competency(x, k)
         )
         title = (x.title or d.title) if k in P else d.title
-        for generated in (title, d.body, d.achievement):
-            safety.validate(generated, experience_facts(x))
+        facts = experience_facts(x)
+        safety.validate(title, facts)
+        safety.validate(
+            d.body,
+            facts,
+            shortfall=shortfall_policy.required_values(x) if k in P else None,
+        )
+        safety.validate(d.achievement, facts)
         if k in P:
             e.title, e.achievement = title, formal(d.achievement)
         self.offer(e, formal(d.body))
