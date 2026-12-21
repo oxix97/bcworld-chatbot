@@ -10,7 +10,16 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .ai.config import ProviderError, Settings, create_client
-from .domain.models import IMPORT_SLOTS, STAGES, WRITING_ROLES, C, O, P, criteria
+from .domain.models import (
+    ALL_COMPETENCIES,
+    IMPORT_SLOTS,
+    STAGES,
+    WRITING_ROLES,
+    C,
+    O,
+    P,
+    criteria,
+)
 from .examples import EXAMPLES
 from .services.review import ReviewService, RoleChangeLocked
 
@@ -35,6 +44,7 @@ class Command(BaseModel):
         "stage",
         "reference",
         "link",
+        "link_all",
         "new",
         "feedback",
         "skip",
@@ -110,6 +120,7 @@ def view(s):
         "achievement_rates": {k: s.achievement_rate(k) for k in P + C},
         "draft_segments": {k: s.draft_segments(k) for k in P + C},
         "overall_scope": s.overall_scope(),
+        "competency_recommendations": s.competency_recommendations(),
         "imports": s.imports_view(),
     }
 
@@ -137,13 +148,28 @@ async def update(c: Command, req: Request, res: Response):
         raise HTTPException(422, "팀원 또는 직책자 작성 역할을 선택하세요.")
     if op == "stage" and (c.text not in STAGES or c.source):
         raise HTTPException(422, "셀프 평가, 하향 1차, 하향 2차 중 평가 단계를 선택하세요.")
-    valid_key = k in IMPORT_SLOTS if op == "assign" else k in s.r.entries
+    if op == "assign":
+        valid_key = k in IMPORT_SLOTS
+    elif op == "link_all":
+        valid_key = k == ALL_COMPETENCIES
+    else:
+        valid_key = k in s.r.entries
     if (
         not valid_key
         or (
             c.text
             and op
-            not in ("chat", "edit", "grade", "role", "stage", "reference", "import", "merge")
+            not in (
+                "chat",
+                "edit",
+                "grade",
+                "role",
+                "stage",
+                "reference",
+                "import",
+                "merge",
+                "link_all",
+            )
         )
         or (c.source and op not in ("link", "assign", "merge"))
         or (op == "overall" and k != O)
