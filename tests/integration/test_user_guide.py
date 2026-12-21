@@ -329,3 +329,17 @@ def test_user_guide_demo_script_reaches_final_review():
     assert len(rest) == 5
     assert all(entries[k]["status"] == "EDITING" and not entries[k]["body"] for k in rest)
     assert entries["성과 2"]["grade"] == "B"
+    # 가이드 8단계(#52): 진행 링·바로가기·체크리스트 값이 시연 상태와 맞는다.
+    pending = [
+        k for k in entries if entries[k]["status"] != "CONFIRMED" or entries[k]["proposal"]
+    ]
+    total, done = len(entries), len(entries) - len(pending)
+    graded = sum(bool(entries[k]["grade"]) for k in entries)
+    assert pending == rest
+    assert f"`평가 항목 {total}개 중 {done}개 완료`" in GUIDE
+    assert f"`남은 항목 {len(pending)}개`" in GUIDE
+    # 최종 검토 바로가기와 종합평가 화면의 마무리 버튼은 같은 항목을 가리킨다.
+    assert pending[0] == first
+    assert f"`{pending[0]} 바로 마무리하기`" in GUIDE
+    assert f"`{total - done}개 남음`" in GUIDE
+    assert f"`본인 선택 {graded}/{total}`" in GUIDE

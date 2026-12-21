@@ -477,6 +477,64 @@ header button {
 .final section article {
   margin-bottom: 18px;
 }
+/* 최종 검토 진행 링과 바로가기(#52). 좁은 화면에서는 버튼이 다음 줄로 내려갑니다. */
+.finalTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.finalSummary {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.finalTop .primary {
+  margin-left: auto;
+  max-width: 100%;
+}
+.ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 56px;
+  height: 56px;
+}
+.ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.ring circle {
+  fill: none;
+  stroke-width: 4;
+}
+.ringTrack {
+  stroke: var(--line);
+}
+.ringValue {
+  stroke: var(--blue);
+}
+.ring b {
+  font-size: 13px;
+}
+.finalReview .group {
+  margin-top: 14px;
+}
+.pendingCard {
+  border-color: #f0b44c;
+  background: #fffaf0;
+}
+.pendingCard .actions .primary {
+  background: #11172b;
+  color: white;
+}
+.checkScope {
+  margin: -8px 0 12px;
+}
 .edit textarea {
   background: var(--soft);
   padding: 14px;
@@ -933,6 +991,11 @@ nav .entry > span {
 @media (max-width: 640px) {
   .methodGrid {
     grid-template-columns: 1fr;
+  }
+  /* 375px에서 최종 검토 바로가기 버튼을 한 줄 전체로 둡니다(#52). */
+  .finalTop .primary {
+    flex: 1 1 100%;
+    margin-left: 0;
   }
   /* 375px에서 단계 5개가 넘치지 않게 번호 위에 이름을 두고 줄바꿈을 허용합니다(#43). */
   .guide {
