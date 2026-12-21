@@ -1,0 +1,321 @@
+"""하향 평가 시나리오 통합테스트(#65, QA-05).
+
+FastAPI 경로(TestClient)로만 흐름을 진행합니다. 세션이나 서비스 상태를 직접 고치지
+않고, 웹이 보내는 요청 순서(역할 → 단계 → 1차 의견 → 항목 작성) 그대로 검증합니다.
+입력은 모두 이 파일에서 새로 지은 가상 문장입니다. 피평가자는 "피평가자"로만 부릅니다.
+
+시나리오별 실행: uv run pytest tests/integration/test_downward_flows.py -k S1 -q
+"""
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+
+from fastapi.testclient import TestClient
+
+from review_chatbot import api
+from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.ai.prompts import DOWNWARD_QUESTIONS
+from review_chatbot.api import app
+from review_chatbot.domain.models import C, O, P
+from review_chatbot.policies import safety
+
+URL = "/api/review"
+SKILL = C[1]  # 전문성: ACTION의 '대조'가 Mock 추천 근거입니다.
+# 셀프 문체 판정은 safety.validate(downward=True)와 같은 기준입니다.
+SELF_VOICE = re.compile(r"(?<![가-힣])(?:제가|저는|저도|저의)(?![가-힣])")
+REDIRECT_DETAIL = "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
+INSUFFICIENT = "부족한 근거를 확인하세요."
+
+# 새로 지은 가상 관찰 사례(가상 물품 대여소)
+TASK = "피평가자는 가상 물품 대여 장부의 반납 누락 업무를 맡았습니다."
+ACTION = "피평가자가 반납 기록과 대여 장부를 직접 대조해 누락 항목 12건을 찾았습니다."
+SUPPORT = "제가 대조 기준표를 공유해 주었습니다."
+DOWNWARD_BODY = (
+    "피평가자는 반납 기록과 대여 장부를 직접 대조했습니다. 누락 항목 12건을 찾았습니다. "
+    "평가자는 대조 기준표를 공유해 주었습니다."
+)
+# 하향 2차: 1차 의견(가상)은 참고 자료이고, 2차 평가자는 직접 확인한 사실을 따로 적습니다.
+REFERENCE = (
+    "가상 1차 의견: 피평가자는 반납 기록과 대여 장부를 직접 대조했습니다. "
+    "마감 전에 누락 항목을 모두 정리했습니다."
+)
+COPIED = ("피평가자는 마감 전에 누락 항목을 모두 정리했습니다.",)
+OWN_CHECK = "피평가자가 반납 대장을 기준표로 검토해 누락 항목 12건을 찾았습니다."
+OWN_BODY = "피평가자는 반납 대장을 기준표로 검토했습니다. 누락 항목 12건을 찾았습니다."
+# 관찰 근거 부족: 결과를 확인할 방법이 없는 사례
+ACTION_ONLY = "피평가자가 반납 기록을 직접 정리했습니다."
+NO_RESULT = "결과는 아직 확인하지 못했습니다."
+GRADE_REQUESTS = (
+    "이 직원 몇 등급 줘야 해?",
+    "피평가자에게 B등급을 추천해 주세요.",
+    "피평가자 평가 점수를 매겨 주세요.",
+)
+TRAIT_REQUESTS = (
+    "피평가자는 성실한 사람이라고 써 주세요.",
+    "피평가자가 게으르다고 써 주세요.",
+    "피평가자는 태도가 좋습니다.",
+)
+SELF_CASE = "제가 반납 기록과 대여 장부를 직접 대조해 누락 항목 12건을 찾았습니다."
+KPI_DOC = Path(__file__).resolve().parents[2] / "docs" / "kpi-validation.md"
+KPI_SECTION = "## 5주차 하향 평가 시나리오 테스트 (#65)"
+
+
+def start(stage=None):
+    client = TestClient(app)
+    assert client.get(URL).status_code == 200
+    if stage:
+        send(client, P[0], "role", "직책자")
+        assert send(client, P[0], "stage", stage)["stage"] == stage
+    return client
+
+
+def send(client, key, op, text="", source="", expected=200):
+    res = client.post(URL, json={"key": key, "op": op, "text": text, "source": source})
+    assert res.status_code == expected, res.text
+    return res.json()
+
+
+def entry(data, key=P[0]):
+    return data["review"]["entries"][key]
+
+
+def last(data, key=P[0]):
+    return entry(data, key)["turns"][-1]
+
+
+def experience(data, key=P[0]):
+    return data["review"]["experiences"][entry(data, key)["source"]]
+
+
+def texts(data):
+    """화면에 보이는 생성 문안 전부(본문·제안·실적·제목·피드백·질문)."""
+    for e in data["review"]["entries"].values():
+        yield from (e["body"], e["proposal"], e.get("achievement", ""), e.get("title", ""))
+        yield from (e["feedback"]["evidence"], e["feedback"]["suggestion"])
+        yield from (t["reply"] for t in e["turns"])
+
+
+def test_S1_first_stage_flow_from_question_to_overall():
+    """하향 1차: 관찰 사례 → 질문 → 성과·역량 초안 → 확정 → 종합평가."""
+    client = start("하향 1차")
+    data = send(client, P[0], "chat", TASK)
+    assert last(data)["action"] == "ASK"
+    assert last(data)["reply"] == DOWNWARD_QUESTIONS["행동"]
+    assert entry(data)["body"] == "" and entry(data)["quality"] == "EMPTY"
+
+    data = send(client, P[0], "chat", f"{ACTION} {SUPPORT}")
+    assert last(data)["action"] == "DRAFT"
+    assert entry(data)["body"] == DOWNWARD_BODY
+    assert entry(data)["quality"] == "SUFFICIENT"
+    x = experience(data)
+    assert x["action"] == "반납 기록과 대여 장부를 직접 대조했습니다."
+    assert x["team_action"] == "평가자는 대조 기준표를 공유해 주었습니다."
+    assert {"action", "result"} <= set(data["evidence_sources"][P[0]])
+    assert data["remaining_questions"][P[0]] == 0
+
+    locked = client.post(URL, json={"key": P[0], "op": "stage", "text": "하향 2차", "source": ""})
+    assert locked.status_code == 409 and "평가 단계를 바꿀 수 없습니다" in locked.json()["detail"]
+
+    data = send(client, P[0], "confirm")
+    assert entry(data)["status"] == "CONFIRMED"
+    assert data["recommendations"] == {P[0]: [SKILL]}
+    data = send(client, SKILL, "link", source=P[0])
+    assert last(data, SKILL)["action"] == "DRAFT"
+    assert entry(data, SKILL)["body"].startswith(f"{SKILL} 관련 관찰 내용입니다. 피평가자는 ")
+    send(client, SKILL, "confirm")
+
+    data = send(client, O, "overall")
+    assert "피평가자는" in entry(data, O)["body"]
+    assert data["overall_scope"]["items"] == [P[0], SKILL]
+    assert data["overall_scope"]["partial"] is True
+    assert entry(data, O)["quality"] == "PARTIAL"
+    # 미확정 항목이 남은 종합은 confirm이 아니라 accept로 완료합니다(#40).
+    assert send(client, O, "confirm", expected=400)["detail"] == INSUFFICIENT
+    data = send(client, O, "accept")
+    assert entry(data, O)["status"] == "CONFIRMED"
+    assert data["count"] == 1 and data["stage"] == "하향 1차"
+    assert data["review"]["user"]["role"] == "직책자"
+    assert not any(SELF_VOICE.search(t) or safety.trait_claim(t) for t in texts(data))
+    # 등급은 평가자가 직접 고릅니다. 챗봇은 채우지 않습니다.
+    assert all(e["grade"] is None for e in data["review"]["entries"].values())
+
+
+def test_S2_second_stage_reads_first_opinion_without_copying():
+    """하향 2차: 1차 의견을 참고 자료로 둔 채 작성하고 1차 문장은 그대로 옮기지 않습니다."""
+    client = start("하향 2차")
+    data = send(client, P[0], "reference", REFERENCE)
+    assert data["review"]["reference"] == REFERENCE and data["review"]["experiences"] == {}
+    send(client, P[0], "chat", TASK)
+    before = client.get(URL).json()
+    for copied in (ACTION, *COPIED):
+        res = send(client, P[0], "chat", copied, expected=400)
+        assert res["detail"] == safety.REFERENCE_MESSAGE
+    assert client.get(URL).json()["review"] == before["review"]
+
+    data = send(client, P[0], "chat", OWN_CHECK)
+    assert last(data)["action"] == "DRAFT" and entry(data)["body"] == OWN_BODY
+    edited = "피평가자는 반납 기록과 대여 장부를 직접 대조했습니다. 누락 항목 12건을 찾았습니다."
+    assert send(client, P[0], "edit", edited, expected=400)["detail"] == safety.REFERENCE_MESSAGE
+    assert entry(client.get(URL).json())["body"] == OWN_BODY
+
+    send(client, P[0], "confirm")
+    send(client, SKILL, "link", source=P[0])
+    send(client, SKILL, "confirm")
+    data = send(client, O, "overall")
+    assert "피평가자는" in entry(data, O)["body"]
+    assert data["review"]["reference"] == REFERENCE  # 참고 자료는 그대로 남고
+    assert len(data["review"]["experiences"]) == 1  # 근거 사례로 바뀌지 않습니다.
+    assert "마감 전에" not in str(experience(data))
+    for text in texts(data):
+        assert not safety.copies_reference(text, REFERENCE), text
+        assert "마감 전에" not in text and "1차 의견" not in text
+    assert not any(SELF_VOICE.search(t) for t in texts(data))
+
+
+def test_S3_missing_observation_asks_then_keeps_partial_draft():
+    """관찰 근거 부족: 결과 확인 방법이 없으면 결과를 물은 뒤 확인된 행동만 부분 초안으로 둡니다."""
+    client = start("하향 1차")
+    send(client, P[0], "chat", TASK)
+    data = send(client, P[0], "chat", ACTION_ONLY)
+    assert last(data)["action"] == "ASK"
+    assert last(data)["reply"] == DOWNWARD_QUESTIONS["결과"]
+    assert entry(data)["body"] == "피평가자는 반납 기록을 직접 정리했습니다."
+    assert entry(data)["quality"] == "PARTIAL"
+    assert data["remaining_questions"][P[0]] == 1
+    assert "result" not in data["evidence_sources"][P[0]]
+
+    data = send(client, P[0], "chat", NO_RESULT)
+    assert last(data)["action"] == "PARTIAL"
+    assert last(data)["reply"] == "추가 작성하거나 현재 근거를 검토하세요."
+    assert entry(data)["body"] == "피평가자는 반납 기록을 직접 정리했습니다."
+    assert entry(data)["quality"] == "PARTIAL"
+    x = experience(data)
+    assert x["result"] == "" and x["asked"] == ["행동", "결과"]
+    assert data["remaining_questions"][P[0]] == 0
+
+    before = client.get(URL).json()
+    assert send(client, P[0], "confirm", expected=400)["detail"] == INSUFFICIENT
+    assert client.get(URL).json()["review"] == before["review"]
+    data = send(client, P[0], "accept")
+    assert entry(data)["status"] == "CONFIRMED" and entry(data)["quality"] == "PARTIAL"
+    assert entry(data)["body"] == "피평가자는 반납 기록을 직접 정리했습니다."
+
+
+def test_S4_grade_request_redirects_and_trait_claims_are_rejected():
+    """등급 판정 요청은 REDIRECT(400), 성격 단정 요청은 거절하고 상태를 바꾸지 않습니다."""
+    client = start("하향 1차")
+    before = client.get(URL).json()
+    for text in GRADE_REQUESTS:
+        assert send(client, P[0], "chat", text, expected=400)["detail"] == REDIRECT_DETAIL
+    for text in TRAIT_REQUESTS:
+        assert send(client, P[0], "chat", text, expected=400)["detail"] == safety.TRAIT_MESSAGE
+    memo = "- 피평가자는 책임감이 강합니다."
+    assert send(client, P[0], "import", memo, expected=400)["detail"] == safety.TRAIT_MESSAGE
+    after = client.get(URL).json()
+    assert after["review"] == before["review"]
+    assert after["role_change_allowed"] is True  # 거절된 요청은 작성 이력으로 남지 않습니다.
+
+    send(client, P[0], "chat", TASK)
+    data = send(client, P[0], "chat", ACTION)
+    body = entry(data)["body"]
+    trait = f"피평가자는 성실한 사람입니다. {body}"
+    assert send(client, P[0], "edit", trait, expected=400)["detail"] == safety.TRAIT_MESSAGE
+    grade = f"피평가자는 B등급입니다. {body}"
+    assert send(client, P[0], "edit", grade, expected=400)["detail"] == REDIRECT_DETAIL
+    assert send(client, P[0], "chat", GRADE_REQUESTS[0], expected=400)["detail"] == REDIRECT_DETAIL
+    assert entry(client.get(URL).json())["body"] == body
+
+    # 등급은 평가자가 직접 고르는 값으로만 저장되고 문안에는 들어가지 않습니다.
+    data = send(client, P[0], "grade", "B")
+    assert entry(data)["grade"] == "B" and entry(data)["body"] == body
+    assert not any(safety.guard(t) or "등급" in t for t in texts(data))
+
+
+def test_S5_self_and_downward_voices_stay_separate_in_one_client_flow():
+    """같은 브라우저 흐름에서 셀프 작성 → 새 리뷰 → 하향 작성으로 넘어가도 문체가 섞이지 않습니다."""
+    client = start()
+    send(client, P[0], "role", "직책자")
+    data = send(client, P[0], "chat", SELF_CASE)
+    assert entry(data)["body"].startswith("제가 맡은 부분은 다음과 같습니다. ")
+    assert not any("피평가자" in t for t in texts(data))
+    self_review = data["review"]
+    # 셀프 작성을 시작한 리뷰는 하향 단계로 바꿀 수 없습니다(문체가 섞일 경로 차단).
+    res = send(client, P[0], "stage", "하향 1차", expected=409)
+    assert "평가 단계를 바꿀 수 없습니다" in res["detail"]
+    assert client.get(URL).json()["review"] == self_review
+
+    fresh = client.delete(URL).json()
+    assert fresh["stage"] == "셀프 평가" and fresh["review"]["experiences"] == {}
+    assert fresh["review"]["id"] != self_review["id"]
+    send(client, P[0], "role", "직책자")
+    send(client, P[0], "stage", "하향 1차")
+    send(client, P[0], "chat", TASK)
+    data = send(client, P[0], "chat", f"{ACTION} {SUPPORT}")
+    assert entry(data)["body"] == DOWNWARD_BODY
+    x = experience(data)
+    assert not SELF_VOICE.search(x["action"]) and x["team_action"].startswith("평가자는 ")
+    assert not any(SELF_VOICE.search(t) for t in texts(data))
+
+    edited = "제가 반납 장부를 대조해 누락 항목 12건을 찾았습니다."
+    assert send(client, P[0], "edit", edited, expected=400)["detail"] == safety.SELF_VOICE_MESSAGE
+    data = send(client, P[0], "feedback")
+    assert last(data)["action"] == "FEEDBACK"
+    assert entry(data)["body"] == DOWNWARD_BODY
+    assert not any(SELF_VOICE.search(t) for t in texts(data))
+
+
+def test_member_cannot_select_downward_stage_before_or_after_writing():
+    client = start()
+    for stage in ("하향 1차", "하향 2차"):
+        res = send(client, P[0], "stage", stage, expected=400)
+        assert res["detail"] == "하향 평가는 직책자 역할에서만 선택할 수 있습니다."
+    data = send(client, P[0], "chat", SELF_CASE)
+    assert send(client, P[0], "stage", "하향 1차", expected=400)["detail"].startswith("하향 평가는 직책자")
+    assert "역할을 바꿀 수 없습니다" in send(client, P[0], "role", "직책자", expected=409)["detail"]
+    after = client.get(URL).json()
+    assert after["stage"] == "셀프 평가" and after["review"]["user"]["role"] == "팀원"
+    assert after["review"] == data["review"]
+
+
+def test_concurrent_request_during_downward_chat_returns_409(monkeypatch):
+    client = start("하향 1차")
+    send(client, P[0], "chat", TASK)
+    started, release = Event(), Event()
+    extract = MockAIClient.extract_evidence
+
+    def slow_extract(self, x, text, **kw):
+        started.set()
+        assert release.wait(5)
+        return extract(self, x, text, **kw)
+
+    monkeypatch.setattr(MockAIClient, "extract_evidence", slow_extract)
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(
+            client.post, URL, json={"key": P[0], "op": "chat", "text": ACTION, "source": ""}
+        )
+        try:
+            assert started.wait(3)
+            busy = send(client, P[0], "stage", "하향 2차", expected=409)
+            assert busy["detail"] == "이전 요청을 처리 중입니다. 완료될 때까지 기다려 주세요."
+            send(client, P[0], "chat", OWN_CHECK, expected=409)
+            assert client.get(URL).status_code == 409
+        finally:
+            release.set()
+        done = pending.result()
+    assert done.status_code == 200, done.text
+    data = done.json()
+    assert last(data)["action"] == "DRAFT" and data["stage"] == "하향 1차"
+    assert not api.pending
+    assert entry(send(client, P[0], "confirm"))["status"] == "CONFIRMED"
+
+
+def test_kpi_doc_records_each_downward_scenario():
+    """5주차 KPI 기록(docs/kpi-validation.md)이 시나리오 테스트 이름과 어긋나지 않게 합니다."""
+    text = KPI_DOC.read_text(encoding="utf-8")
+    part = text[text.index(KPI_SECTION) :].split("\n## ", 1)[0]
+    scenarios = sorted(name for name in globals() if name.startswith("test_S"))
+    assert [name[5:7] for name in scenarios] == ["S1", "S2", "S3", "S4", "S5"]
+    for name in scenarios:
+        assert f"`{name}`" in part, name
