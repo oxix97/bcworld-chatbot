@@ -89,3 +89,27 @@ def test_web_home_consolidates_mock_badge_and_avoids_misleading_copy():
         "영구 저장",
     ):
         assert forbidden not in handoff_cleaned
+
+
+DOWNWARD_SCOPE = "하향 평가 배정·열람 권한은 시연 범위가 아닙니다."
+
+
+def test_web_scope_notice_adds_downward_boundary_and_keeps_existing_copy():
+    main_tsx = (ROOT / "web/src/main.tsx").read_text(encoding="utf-8")
+    details = re.search(
+        r'<details className="note scopeNotice">(.*?)</details>', main_tsx, re.DOTALL
+    )
+    assert details is not None
+    block = re.sub(r"\s+", " ", details.group(0))
+    assert DOWNWARD_SCOPE in block
+    for label in ("사내 계정 인증", "현재 웹 세션", "외부 DB", "Lemonbase", "Works", "실제 평가 제출"):
+        assert label in block, label
+    assert "작성 완료는 이 화면의 검토 상태이며 실제 평가 제출이 아닙니다." in main_tsx
+    assert "하향 평가는 시연 범위에 포함되지 않습니다." not in main_tsx
+
+
+def test_streamlit_home_discloses_downward_boundary():
+    app = AppTest.from_file("../../app.py", default_timeout=10).run()
+    assert not app.exception
+    text = " ".join(element.proto.body for element in app.get("html"))
+    assert DOWNWARD_SCOPE in text
