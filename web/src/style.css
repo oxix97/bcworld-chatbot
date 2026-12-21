@@ -22,7 +22,8 @@ body {
   grid-template-columns: 240px minmax(0, 598fr) minmax(0, 562fr);
 }
 #layout.home,
-#layout.paste {
+#layout.paste,
+#layout.classify {
   grid-template-columns: 240px minmax(0, 1fr);
 }
 #layout.edit {
@@ -35,7 +36,8 @@ body {
   grid-template-columns: 1fr 1fr;
 }
 #layout.home.closed,
-#layout.paste.closed {
+#layout.paste.closed,
+#layout.classify.closed {
   grid-template-columns: minmax(0, 1fr);
 }
 nav,
@@ -503,7 +505,8 @@ hr {
     grid-template-columns: 200px 1fr 1fr;
   }
   #layout.home:not(.closed),
-  #layout.paste:not(.closed) {
+  #layout.paste:not(.closed),
+  #layout.classify:not(.closed) {
     grid-template-columns: 200px minmax(0, 1fr);
   }
   aside,
@@ -1174,5 +1177,167 @@ nav .entry {
   }
   .achievementMetrics dd {
     font-size: 14px;
+  }
+}
+
+/* #45 기존 실적 붙여넣기 화면 */
+.pasteScreen {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+}
+.pasteHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pasteHeader > div:first-child {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.pasteNavActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pasteWorkspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 20px;
+  align-items: start;
+  margin-top: 18px;
+}
+.pasteEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.pasteToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pasteToolbar label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.pasteTools {
+  display: flex;
+  gap: 8px;
+}
+.pasteTextarea {
+  width: 100%;
+  min-height: 320px;
+  resize: vertical;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.pasteTextarea:focus {
+  border-color: var(--blue);
+}
+.pasteTextarea:disabled {
+  background: #f8fafc;
+  color: #64748b;
+}
+.pasteFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.charCount {
+  font-size: 12px;
+  color: #475569;
+}
+.charCount.over {
+  color: #b91c1c;
+  font-weight: 600;
+}
+.pasteGuides {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.guideCard {
+  flex: none;
+  overflow: visible;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+}
+.guideCardHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.guideCardHead svg {
+  width: 16px;
+  height: 16px;
+  color: var(--blue);
+}
+.guideCard ul,
+.guideCard ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #334155;
+}
+.guideCard li + li {
+  margin-top: 4px;
+}
+.classifyPreviewList {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.classifyPreviewItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+}
+.classifyPreviewItem strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.classifyPreviewItem small {
+  color: #64748b;
+}
+.slotBadge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #eef4ff;
+  color: #244394;
+  font-size: 11px;
+  font-weight: 600;
+}
+@media (max-width: 1050px) {
+  .pasteWorkspace {
+    grid-template-columns: 1fr;
   }
 }
