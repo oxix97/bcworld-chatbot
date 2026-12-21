@@ -12,14 +12,19 @@ from .schemas import SplitCase, SplitResult
 # (ai/mock.py의 _EVALUEE_SUBJECT·_EVALUATOR_HEAD)와 같은 기준이니 한쪽을 바꾸면 다른 쪽도 봅니다(#106).
 EVALUEE_SUBJECT_RE = re.compile(r"피평가자(?:가|는|도)\s")
 EVALUATOR_HEAD_RE = re.compile(r"^(?:제가|저는)\s+(.+)$", re.DOTALL)
+# 붙여넣기에서 평가자를 3인칭으로 쓴 절('평가자는 ~'·'평가자가 ~', #109)입니다. '^'로 절 첫머리에 묶어
+# '피평가자는'·'피평가자가'는 잡지 않습니다. 대화 경로(_downward_support)는 이 규칙을 쓰지 않습니다.
+EVALUATOR_NAMED_HEAD_RE = re.compile(r"^평가자(?:는|가)\s+(.+)$", re.DOTALL)
 
 
 def evaluator_support(clause: str) -> str:
     """평가자 지원 절이면 '평가자는 ~' 문장으로 옮겨 돌려주고, 아니면 빈 문자열을 돌려줍니다.
 
-    피평가자 주어가 함께 있거나 '제가'·'저는'으로 시작하지 않는 절은 옮기지 않습니다(#106)."""
+    피평가자 주어가 함께 있거나 '제가'·'저는'(#106)·'평가자는'·'평가자가'(#109)로 시작하지 않는 절은 옮기지 않습니다."""
     s = clause.strip()
-    if EVALUEE_SUBJECT_RE.search(s) or not (m := EVALUATOR_HEAD_RE.match(s)):
+    if EVALUEE_SUBJECT_RE.search(s):
+        return ""
+    if not (m := EVALUATOR_HEAD_RE.match(s) or EVALUATOR_NAMED_HEAD_RE.match(s)):
         return ""
     return polite_sentence(f"평가자는 {m[1].strip().rstrip('.')}")
 
@@ -277,7 +282,11 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     body = _BULLET_RE.sub("", source_quote).strip()
 
     colon_match = _COLON_RE.match(body)
-    topic_match = _TOPIC_RE.match(body) if not colon_match else None
+    # 하향에서 '평가자는 ~'으로 시작하는 문장은 주제형(_TOPIC_RE)으로 '평가자'를 제목으로 떼지 않습니다(#109).
+    evaluator = (
+        EVALUATOR_NAMED_HEAD_RE.match(body) if downward and not colon_match else None
+    )
+    topic_match = _TOPIC_RE.match(body) if not (colon_match or evaluator) else None
     if colon_match:
         title = colon_match.group(1).strip()
         content = colon_match.group(2).strip()
@@ -287,7 +296,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         content = topic_match.group(2).strip()
         situation = title
     else:
-        title = _fallback_title(body)
+        title = _fallback_title(evaluator[1] if evaluator else body)
         content = body
         situation = ""
 
