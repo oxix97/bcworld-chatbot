@@ -8,6 +8,18 @@ from ..policies.writing import formal
 from .schemas import Draft, SplitResult
 from .splitter import extract_goal_actual, split_memo_text
 
+# 역량 이름 → 본인 행동(action)에서 찾는 근거 키워드. data/competencies.json의 active와 같은 키를 유지합니다.
+COMPETENCY_EVIDENCE: dict[str, str] = {
+    "문제해결능력": "원인|반려|분석|확인표|지연",
+    "전문성": "기준|지침|규격|대조|회계|세무",
+    "커뮤니케이션": "공유|설명|조율|협의|회의록|소통",
+    "도전성": "처음|새로운|새 방식|새 도구|도입|시도|시범|자동화",
+    "책임감": "기한|끝까지|마무리|후속|재확인|인계",
+    "조직문화개선": "온보딩|회고|팀 규칙|일하는 방식|협업 방식|칭찬|분위기",
+    "Integrity": "규정|절차를 지켜|사실대로|있는 그대로|투명|이해충돌|원칙",
+}
+_SKILL_ANSWER = "제안|파악|분석|대조|확인|전달|공유"
+
 _CONTEXT_PREFIX = re.compile(
     r"^(?:가상\s+)?(?:[가-힣A-Za-z0-9]+\s+){0,4}"
     r"(?:실습|모의\s*운영|현장|자료실|수리소|공방|가게|도서관|부서|팀)에서\s+"
@@ -209,8 +221,11 @@ class MockAIClient:
             return x
         if (
             x.asked
-            and x.asked[-1] in ("문제해결능력", "전문성")
-            and find("제안|파악|분석|대조|확인|전달|공유")
+            and x.asked[-1] in C
+            and (
+                find(_SKILL_ANSWER)
+                or find(COMPETENCY_EVIDENCE.get(x.asked[-1], _SKILL_ANSWER))
+            )
         ):
             x.action += " " + t + "."
             return x
@@ -254,7 +269,7 @@ class MockAIClient:
                 return x
             if _fill_shortfall_sentence(x, raw):
                 return x
-            if not x.asked or x.asked[-1] not in ("문제해결능력", "전문성"):
+            if not x.asked or x.asked[-1] not in C:
                 if not x.cause:
                     x.cause = _sentence(raw)
                     return x
@@ -345,10 +360,8 @@ class MockAIClient:
     def recommend_competencies(self, x):
         return [
             k
-            for k, p in zip(
-                C, ["원인|반려|분석|확인표|지연", "기준|지침|규격|대조|회계|세무"]
-            )
-            if re.search(p, x.action)
+            for k in C
+            if (pattern := COMPETENCY_EVIDENCE.get(k)) and re.search(pattern, x.action)
         ]
 
     def generate_performance(self, x):

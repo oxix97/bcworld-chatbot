@@ -54,7 +54,7 @@
           "evidence": "",
           "suggestion": ""
         },
-        "criteria_version": "예시 v1 · 공식 확인 전"
+        "criteria_version": "예시 v2 · 공식 확인 전"
       },
       "전문성": {
         "source": "",
@@ -69,7 +69,82 @@
           "evidence": "",
           "suggestion": ""
         },
-        "criteria_version": "예시 v1 · 공식 확인 전"
+        "criteria_version": "예시 v2 · 공식 확인 전"
+      },
+      "커뮤니케이션": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v2 · 공식 확인 전"
+      },
+      "도전성": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v2 · 공식 확인 전"
+      },
+      "책임감": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v2 · 공식 확인 전"
+      },
+      "조직문화개선": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v2 · 공식 확인 전"
+      },
+      "Integrity": {
+        "source": "",
+        "body": "",
+        "proposal": "",
+        "edited": false,
+        "status": "EDITING",
+        "quality": "EMPTY",
+        "grade": null,
+        "turns": [],
+        "feedback": {
+          "evidence": "",
+          "suggestion": ""
+        },
+        "criteria_version": "예시 v2 · 공식 확인 전"
       },
       "종합평가": {
         "source": "",
@@ -95,18 +170,17 @@
   "reasons": {},
   "count": 0,
   "criteria": {
-    "version": "예시 v1 · 공식 확인 전",
+    "version": "예시 v2 · 공식 확인 전",
     "active": {
       "문제해결능력": "원인 분석과 조치",
-      "전문성": "업무 기준 적용과 대조 판단"
+      "전문성": "업무 기준 적용과 대조 판단",
+      "커뮤니케이션": "관련자에게 확인 내용을 정리해 공유하고 의견 조율",
+      "도전성": "새 방식이나 도구를 직접 시도해 업무에 적용",
+      "책임감": "맡은 업무를 기한 안에 마무리하고 후속 확인",
+      "조직문화개선": "함께 일하는 방식을 개선하는 제안과 실행",
+      "Integrity": "정해진 절차를 지키고 사실대로 기록·보고"
     },
-    "inactive": [
-      "커뮤니케이션",
-      "도전성",
-      "책임감",
-      "조직문화개선",
-      "Integrity"
-    ]
+    "inactive": []
   },
   "examples": {},
   "recommendations": {},
@@ -114,25 +188,45 @@
     "성과 1": {},
     "성과 2": {},
     "문제해결능력": {},
-    "전문성": {}
+    "전문성": {},
+    "커뮤니케이션": {},
+    "도전성": {},
+    "책임감": {},
+    "조직문화개선": {},
+    "Integrity": {}
   },
   "remaining_questions": {
     "성과 1": 0,
     "성과 2": 0,
     "문제해결능력": 0,
-    "전문성": 0
+    "전문성": 0,
+    "커뮤니케이션": 0,
+    "도전성": 0,
+    "책임감": 0,
+    "조직문화개선": 0,
+    "Integrity": 0
   },
   "achievement_rates": {
     "성과 1": null,
     "성과 2": null,
     "문제해결능력": null,
-    "전문성": null
+    "전문성": null,
+    "커뮤니케이션": null,
+    "도전성": null,
+    "책임감": null,
+    "조직문화개선": null,
+    "Integrity": null
   },
   "imports": [],
   "draft_segments": {
     "성과 1": null,
     "성과 2": null,
     "문제해결능력": null,
-    "전문성": null
+    "전문성": null,
+    "커뮤니케이션": null,
+    "도전성": null,
+    "책임감": null,
+    "조직문화개선": null,
+    "Integrity": null
   }
 }

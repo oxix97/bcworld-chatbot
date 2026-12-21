@@ -40,7 +40,8 @@ def nav(r, repo):
             st.caption(criteria["version"])
             for k, v in criteria["active"].items():
                 st.write(k, " · ", v)
-            st.caption("준비 중 · " + " · ".join(criteria["inactive"]))
+            if criteria["inactive"]:
+                st.caption("준비 중 · " + " · ".join(criteria["inactive"]))
         st.button("새 리뷰 · 초기화", on_click=repo.reset)
     else:
         st.html('<div class="line">작성 이력이 없습니다.</div>')

@@ -51,7 +51,7 @@ def status():
     st.html(
         "".join(
             f'<div class="line"><span>{"작성 가능" if k in C else "준비 중"}</span>{i}. {k}</div>'
-            for i, k in enumerate([*reversed(C), *criteria["inactive"]], 1)
+            for i, k in enumerate([*C, *criteria["inactive"]], 1)
         )
     )
     with st.container(key="infofoot"):
