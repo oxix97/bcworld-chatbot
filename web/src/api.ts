@@ -1,6 +1,7 @@
 import demoExamples from "../../data/demo_examples.json";
 
 export type EvidenceSource = "memo" | "answer";
+export type EvaluationStage = "셀프 평가" | "하향 1차" | "하향 2차";
 export type AchievementRate = {
   goal: number;
   actual: number;
@@ -56,10 +57,12 @@ export type ImportItem = {
 };
 export type Data = {
   role_change_allowed?: boolean;
+  stage?: EvaluationStage;
   review: {
-    user?: { role: string };
+    user?: { role: string; evaluation_type?: EvaluationStage };
     entries: Record<string, Entry>;
     experiences: Record<string, Experience>;
+    reference?: string;
   };
   provider: "mock" | "gemini";
   model: string;

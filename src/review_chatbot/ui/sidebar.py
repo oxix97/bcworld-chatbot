@@ -48,7 +48,7 @@ def nav(r, repo):
         for level in (1, 2):
             st.caption(f"하향 {level}차 평가 작성 이력")
             st.html(
-                '<div class="line" style="border-style:dashed">하향 평가는 시연 범위에 포함되지 않습니다.</div>'
+                '<div class="line" style="border-style:dashed">이 화면은 셀프 평가만 지원합니다. 하향 평가는 웹 화면에서 작성합니다.</div>'
             )
     with st.container(key="foot"):
         st.html(
