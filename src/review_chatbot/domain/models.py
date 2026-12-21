@@ -15,6 +15,8 @@ P = ["성과 1", "성과 2"]
 C = list(criteria["active"])
 O = "종합평가"
 WRITING_ROLES = ("팀원", "직책자")
+UNUSED_SLOT = "사용 안 함"
+IMPORT_SLOTS = (*P, UNUSED_SLOT)
 
 
 def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:
@@ -35,6 +37,7 @@ class UserContext(Model):
 
 class Experience(Model):
     id: str = Field(default_factory=lambda: uuid4().hex)
+    title: str = ""
     situation: str = ""
     task: str = ""
     team_action: str = ""
@@ -47,6 +50,7 @@ class Experience(Model):
     response: str = ""
     empty_response: bool = False
     plan: str = ""
+    source_quote: str = ""
     asked: list[str] = Field(default_factory=list, max_length=3)
     revision: int = 0
     conflict: bool = False
@@ -55,18 +59,20 @@ class Experience(Model):
 
     @property
     def facts(self):
-        return " ".join(
-            filter(
-                None,
-                [
-                    self.team_action,
-                    self.action,
-                    self.result,
-                    self.cause,
-                    self.response,
-                    self.plan,
-                ],
+        parts = [
+            part.strip()
+            for part in (
+                self.team_action,
+                self.action,
+                self.result,
+                self.cause,
+                self.response,
+                self.plan,
             )
+            if part.strip()
+        ]
+        return " ".join(
+            part if part[-1] in ".!?" else f"{part}." for part in parts
         )
 
 
@@ -114,6 +120,7 @@ class Review(Model):
         )
     )
     experiences: dict[str, Experience] = {}
+    import_ids: list[str] = Field(default_factory=list)
     entries: dict[str, Performance | Competency | Overall] = Field(
         default_factory=lambda: {
             **{k: Performance() for k in P},
