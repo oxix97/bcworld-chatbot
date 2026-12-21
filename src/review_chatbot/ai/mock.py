@@ -1,10 +1,10 @@
 import re
 
-from ..domain.models import C, Feedback
+from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
-from ..policies.writing import formal
+from ..policies.writing import formal, observed, unique_sentences
 from .schemas import Draft, SplitResult
 from .splitter import extract_goal_actual, split_memo_text
 
@@ -24,7 +24,7 @@ _CONTEXT_PREFIX = re.compile(
     r"^(?:가상\s+)?(?:[가-힣A-Za-z0-9]+\s+){0,4}"
     r"(?:실습|모의\s*운영|현장|자료실|수리소|공방|가게|도서관|부서|팀)에서\s+"
 )
-_ACTOR_PREFIX = re.compile(r"^(?:제가|저는|직접|가상)\s+")
+_ACTOR_PREFIX = re.compile(r"^(?:제가|저는|직접|가상|피평가자(?:가|는|도))\s+")
 _NUM_OR_PERIOD = re.compile(
     r"\d{4}\s*년|\d{1,2}\s*(?:월|분기|주차)|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
     r"|지난\s*(?:달|주|분기|해)|이번\s*(?:달|주|분기|해)|올해|작년"
@@ -63,8 +63,13 @@ _SHORTFALL_PLAN_RE = re.compile(
     r"하겠습니다|하겠어요|계획|예정|다음\s*(?:분기|달|번|행사|에는)|앞으로는"
 )
 _SHORTFALL_RESPONSE_RE = re.compile(
-    r"제가|저는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
+    r"제가|저는|피평가자가|피평가자는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
 )
+_SELF_ACTOR = "제가|저는"
+_EVALUEE_ACTOR = "피평가자가|피평가자는|피평가자도"
+_EVALUEE_SUBJECT = re.compile(r"피평가자(?:가|는|도)\s")
+_EVALUATOR_HEAD = re.compile(r"^(?:제가|저는)\s+(.+)$")
+_TEAM_HEAD = re.compile(r"^(?:팀은|팀이|팀에서)\s")
 _QTY_UNIT = r"명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억원|원"
 _QTY_RE = rf"(\d+(?:,\d+)*(?:\.\d+)?)\s*({_QTY_UNIT})?"
 _SHORTFALL_CORRECT_KW = re.compile(r"정정|수정|변경|바꿔|아니라")
@@ -193,19 +198,55 @@ def _shortfall_title(x) -> str:
     return candidate
 
 
+def _downward_support(x, raw: str) -> str:
+    """하향 입력에서 평가자 지원('제가 ~')과 팀 행동('팀은 ~') 문장을 team_action으로 옮기고,
+    피평가자 관찰 문장만 돌려줍니다."""
+    kept = []
+    for sent in re.split(r"(?<=[.!?])\s+", raw):
+        s = sent.strip()
+        if not s:
+            continue
+        if _EVALUEE_SUBJECT.search(s):
+            kept.append(s)
+            continue
+        if m := _EVALUATOR_HEAD.match(s):
+            other = _sentence(formal(f"평가자는 {m[1].rstrip('.')}."))
+        elif _TEAM_HEAD.match(s):
+            other = _sentence(formal(s))
+        else:
+            kept.append(s)
+            continue
+        if other not in x.team_action:
+            x.team_action = " ".join(filter(None, (x.team_action, other)))
+    return " ".join(kept)
+
+
+def _downward_facts(x) -> str:
+    """하향 초안 본문: 피평가자 행동 → 확인한 결과 → 팀 행동·평가자 지원 순서."""
+    return unique_sentences(
+        " ".join(filter(None, (observed(x.action), x.result, x.team_action)))
+    )
+
+
 class MockAIClient:
     def split_memo(self, text: str) -> SplitResult:
         return split_memo_text(text)
 
-    def extract_evidence(self, x, text):
+    def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         raw = text.strip()
+        actor = _SELF_ACTOR
+        if stage in DOWNWARD_STAGES:
+            actor = _EVALUEE_ACTOR
+            raw = _downward_support(x, raw)
+            if not raw:
+                return x
         t = raw.split(". ")[0].rstrip(".")
         find = lambda pattern: re.search(pattern, t)
         if "팀이 만들" in t and "반려 사유" in t:
             cm = re.search(r"(?:([가-힣A-Za-z0-9]+)\s+)?확인표", t)
             mod = cm[1] if cm and cm[1] and cm[1] not in _CHECKLIST_FILLER else ""
             checklist = f"{mod} 확인표" if mod else "확인표"
-            tail = re.split(r"(?:제가\s*한\s*일은|한\s*일은|제가|저는)\s+", t)[-1]
+            tail = re.split(rf"(?:제가\s*한\s*일은|한\s*일은|{actor})\s+", t)[-1]
             rm = re.search(r"^(.+?)\s+반려 사유", tail)
             target = rm[1].strip() if rm else ""
             x.action = (
@@ -320,7 +361,7 @@ class MockAIClient:
             word in t
             for word in ("반려 사유", "확인표", "분류", "자주 빠지는 서류", "만들")
         ):
-            x.action = formal(re.split("제가 |저는 ", t)[-1].rstrip(".") + ".")
+            x.action = formal(re.split(rf"(?:{actor}) ", t)[-1].rstrip(".") + ".")
         elif "전표" in t and "대조" in t and n and "중복" in t and "요청" in t:
             compared = re.search(r"(전표(?:와|과)\s*[가-힣A-Za-z0-9\s]+?[을를])\s*대조", t)
             dup = re.search(
@@ -332,10 +373,10 @@ class MockAIClient:
             x.result = (
                 f"{dup[1] if dup else '중복'} {n[0]}을 찾아 정정을 요청했습니다."
             )
-        elif find("제가|저는|직접") and find(
+        elif find(rf"{actor}|직접") and find(
             "적용|대조|통일|정리|작성|검수|만들|분류|분석|확인|찾아|추가|수정|제작|개선|검토|배포|고쳐|바꿔"
         ):
-            a = re.split("제가 |저는 ", t)[-1]
+            a = re.split(rf"(?:{actor}) ", t)[-1]
             parts = re.split(
                 r"(?<=해) |(?<=바꿔) |(?<=배포한 뒤) |(?<=고쳐) |(?<=했고) |(?<=바꾸고) ",
                 a,
@@ -364,9 +405,16 @@ class MockAIClient:
             if (pattern := COMPETENCY_EVIDENCE.get(k)) and re.search(pattern, x.action)
         ]
 
-    def generate_performance(self, x):
+    def generate_performance(self, x, *, stage=SELF_STAGE):
+        downward = stage in DOWNWARD_STAGES
         if is_shortfall(x):
-            return shortfall_policy.draft(x, _shortfall_title(x))
+            return shortfall_policy.draft(x, _shortfall_title(x), downward=downward)
+        if downward:
+            return Draft(
+                title=_derive_title(x),
+                achievement=x.result or observed(x.action),
+                body=_downward_facts(x),
+            )
         return Draft(
             title=_derive_title(x),
             achievement=x.result if "팀이 만든" in x.result else x.facts,
@@ -377,18 +425,24 @@ class MockAIClient:
             ),
         )
 
-    def generate_competency(self, x, key):
+    def generate_competency(self, x, key, *, stage=SELF_STAGE):
+        if stage in DOWNWARD_STAGES:
+            return Draft(body=f"{key} 관련 관찰 내용입니다. " + _downward_facts(x))
         return Draft(body=f"{key} 관련 행동입니다. " + x.facts)
 
-    def generate_overall(self, items):
+    def generate_overall(self, items, *, stage=SELF_STAGE):
         return Draft(
             body=" ".join(dict.fromkeys(items)).replace(
                 "제가 맡은 부분은 다음과 같습니다. ", ""
             )
         )
 
-    def generate_feedback(self, x, gap):
+    def generate_feedback(self, x, gap, *, stage=SELF_STAGE):
         if "교육" in x.action:
+            if stage in DOWNWARD_STAGES:
+                return Feedback(
+                    suggestion="피평가자가 학습 내용을 업무에 어떻게 적용했는지 확인하셨나요?"
+                )
             return Feedback(suggestion="학습 내용을 업무에 어떻게 적용했나요?")
         if "가능해" in x.action:
             return Feedback(evidence=x.action, suggestion="관찰된 변화가 확인됩니다.")
@@ -399,14 +453,16 @@ class MockAIClient:
             suggestion=f"{gap} 근거 보완 권장" if gap else "작성 근거 충분",
         )
 
-    def review_feedback(self, x, body, key):
+    def review_feedback(self, x, body, key, *, stage=SELF_STAGE):
         from ..policies.questions import missing
 
         return self.generate_feedback(
-            x, missing(x, key if key in C else None, self.recommend_competencies(x))
+            x,
+            missing(x, key if key in C else None, self.recommend_competencies(x)),
+            stage=stage,
         )
 
-    def revise_draft(self, body, facts="", instruction=""):
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
         return Draft(
             body=body.removeprefix("제가 맡은 부분은 다음과 같습니다. ").replace(
                 "했습니다.", "하였습니다."

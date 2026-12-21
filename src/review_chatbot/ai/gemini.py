@@ -6,14 +6,24 @@ from time import monotonic, sleep
 import httpx
 from pydantic import ValidationError
 
-from ..domain.models import C, Feedback
+from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import shortfall as shortfall_policy
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard, validate
-from ..policies.writing import unique_sentences
+from ..policies.writing import observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError
 from .corrections import correct
-from .prompts import EXTRACT, OVERALL, REVISE, SPLIT, SYSTEM
+from .prompts import (
+    DOWNWARD_EXTRACT,
+    DOWNWARD_OVERALL,
+    DOWNWARD_REVISE,
+    DOWNWARD_SYSTEM,
+    EXTRACT,
+    OVERALL,
+    REVISE,
+    SPLIT,
+    SYSTEM,
+)
 from .schemas import Analysis, Draft, Message, Revision, SplitResult
 from .splitter import validate_quantity_grounding, validate_split_result
 
@@ -39,16 +49,17 @@ class GeminiAIClient:
             "thinking_tokens": 0,
         }
 
-    def ask(self, task, payload, schema, *, purpose="analysis"):
+    def ask(self, task, payload, schema, *, purpose="analysis", stage=SELF_STAGE):
         transport = self.transport
         if type(transport) is not httpx.MockTransport:
             raise ProviderError(EXTERNAL_MODEL_BLOCKED)
         cfg = self.config
         text = json.dumps(payload, ensure_ascii=False)
+        system = DOWNWARD_SYSTEM if stage in DOWNWARD_STAGES else SYSTEM
         if guard(text) == "MASK":
             raise ValueError("민감정보를 제거하세요.")
         body = {
-            "systemInstruction": {"parts": [{"text": SYSTEM + "\n" + task}]},
+            "systemInstruction": {"parts": [{"text": system + "\n" + task}]},
             "contents": [{"role": "user", "parts": [{"text": text}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
@@ -149,7 +160,8 @@ class GeminiAIClient:
         result = self.ask(SPLIT, {"input": text}, SplitResult, purpose="split")
         return validate_split_result(result, text)
 
-    def extract_evidence(self, x, text):
+    def extract_evidence(self, x, text, *, stage=SELF_STAGE):
+        downward = stage in DOWNWARD_STAGES
         previous = x.model_dump(
             include={
                 "situation",
@@ -168,8 +180,12 @@ class GeminiAIClient:
                 "asked",
             }
         )
-        a = correct(x.analysis, text) or self.ask(
-            EXTRACT, {"previous": previous, "input": text}, Analysis
+        # 정정 규칙(corrections.py)은 셀프 문체('저는 ~')를 만들므로 하향 평가에서는 쓰지 않습니다.
+        a = (None if downward else correct(x.analysis, text)) or self.ask(
+            EXTRACT + ("\n" + DOWNWARD_EXTRACT if downward else ""),
+            {"previous": previous, "input": text},
+            Analysis,
+            stage=stage,
         )
         if a.reject:
             raise ValueError("실제로 수행한 업무를 입력하세요.")
@@ -244,7 +260,13 @@ class GeminiAIClient:
             if field in ("goal", "actual", "unit"):
                 continue
             if isinstance(value, str):
-                validate(value, facts, previous=previous_facts, correction=text)
+                validate(
+                    value,
+                    facts,
+                    previous=previous_facts,
+                    correction=text,
+                    downward=downward,
+                )
         if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
             a.title = a.title.strip() or "업무 수행 내역"
             a.achievement = a.achievement.strip() or a.result
@@ -283,12 +305,17 @@ class GeminiAIClient:
             if reason
         ]
 
-    def generate_performance(self, x):
+    def generate_performance(self, x, *, stage=SELF_STAGE):
         a = x.analysis
+        downward = stage in DOWNWARD_STAGES
         if is_shortfall(x):
-            return shortfall_policy.draft(x, x.title or (a.title.strip() if a else ""))
+            return shortfall_policy.draft(
+                x, x.title or (a.title.strip() if a else ""), downward=downward
+            )
         if a is None:
-            body = unique_sentences(x.action or x.facts)
+            body = unique_sentences(
+                observed(x.action) if downward and x.action else x.action or x.facts
+            )
             achievement = unique_sentences(
                 " ".join(filter(None, [x.team_action, x.result])) or x.facts,
                 exclude=body,
@@ -310,11 +337,11 @@ class GeminiAIClient:
         title = a.title.strip() or "업무 수행 내역"
         return Draft(body=comment, title=title, achievement=achievement)
 
-    def generate_competency(self, x, key):
+    def generate_competency(self, x, key, *, stage=SELF_STAGE):
         a = x.analysis
         return Draft(body=a.problem_comment if key == C[0] else a.expertise_comment)
 
-    def generate_feedback(self, x, gap):
+    def generate_feedback(self, x, gap, *, stage=SELF_STAGE):
         return Feedback(
             evidence=x.action,
             suggestion=x.analysis.feedback
@@ -322,25 +349,33 @@ class GeminiAIClient:
             else "업무 사례를 먼저 작성하세요.",
         )
 
-    def review_feedback(self, x, body, key):
+    def review_feedback(self, x, body, key, *, stage=SELF_STAGE):
         answer = self.ask(
             "항목에 맞게 문안의 구체성, 사실 일치와 개인 기여를 검토한다. 잘한 점과 보완할 근거를 간결한 평서문으로 제시한다.",
             {"area": key, "facts": x.facts, "draft": body},
             Message,
             purpose="feedback",
+            stage=stage,
         )
-        validate(answer.body, x.facts + " " + body)
+        validate(
+            answer.body, x.facts + " " + body, downward=stage in DOWNWARD_STAGES
+        )
         return Feedback(evidence=x.action, suggestion=answer.body)
 
-    def generate_overall(self, items):
-        return Draft(body=self.ask(OVERALL, items, Message, purpose="overall").body)
+    def generate_overall(self, items, *, stage=SELF_STAGE):
+        task = OVERALL + ("\n" + DOWNWARD_OVERALL if stage in DOWNWARD_STAGES else "")
+        return Draft(
+            body=self.ask(task, items, Message, purpose="overall", stage=stage).body
+        )
 
-    def revise_draft(self, body, facts="", instruction=""):
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
+        downward = stage in DOWNWARD_STAGES
         a = self.ask(
-            REVISE,
+            REVISE + ("\n" + DOWNWARD_REVISE if downward else ""),
             {"draft": body, "facts": facts, "request": instruction},
             Revision,
             purpose="revision",
+            stage=stage,
         )
-        validate(a.reason, facts + " " + body)
+        validate(a.reason, facts + " " + body, downward=downward)
         return Draft(body=a.body, reason=a.reason)

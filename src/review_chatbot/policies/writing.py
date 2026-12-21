@@ -41,6 +41,29 @@ def contains_result(text, result):
     )
 
 
+EVALUEE = "피평가자는"
+_ACTOR_HEAD = re.compile(r"^(?:(?:피평가자(?:가|는|도)|제가|저는|저도)\s+)+")
+_SENTENCES = re.compile(r"(?<=[.!?])\s+")
+
+
+def strip_actor(sentence):
+    """문장 앞의 행위자 표현('제가', '피평가자가' 등)을 떼어 냅니다."""
+    return _ACTOR_HEAD.sub("", sentence.strip())
+
+
+def observed_sentences(sentences):
+    """하향 평가 문장 목록: 각 문장의 행위자를 떼고 첫 문장만 '피평가자는'으로 시작합니다."""
+    kept = [s for s in (strip_actor(s) for s in sentences) if s]
+    if kept:
+        kept[0] = f"{EVALUEE} {kept[0]}"
+    return kept
+
+
+def observed(text):
+    """하향 평가 문장: 여러 문장이면 첫 문장에만 '피평가자는'을 붙입니다."""
+    return " ".join(observed_sentences(_SENTENCES.split(text.strip())))
+
+
 def unique_sentences(text, *, exclude=""):
     seen = {sentence_key(s) for s in re.split(r"(?<=\.)\s+", exclude)}
     kept = []

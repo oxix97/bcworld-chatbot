@@ -2,7 +2,8 @@
 
 import re
 
-from ..ai.prompts import QUESTIONS
+from ..ai.prompts import DOWNWARD_QUESTIONS, QUESTIONS
+from ..domain.models import DOWNWARD_STAGES, SELF_STAGE
 
 _TOPICS = (
     (
@@ -48,7 +49,9 @@ _SELF_ACTION = re.compile(
 )
 
 
-def role_question(role, gap, latest, turns):
+def role_question(role, gap, latest, turns, *, stage=SELF_STAGE):
+    if stage in DOWNWARD_STAGES:
+        return DOWNWARD_QUESTIONS[gap]
     if role != "직책자" or gap not in _STAGES:
         return QUESTIONS[gap]
     for text in (latest, *(turn.message for turn in reversed(turns))):

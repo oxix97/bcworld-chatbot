@@ -135,3 +135,25 @@ def test_reference_api_accepts_first_opinion_only_in_second_stage():
         assert send(client, "reference", "가상계좌 번호를 적었습니다.").status_code == 400
         assert client.get(URL).json()["review"]["reference"] == text
         assert send(client, "stage", "하향 1차").status_code == 409
+
+
+def test_downward_api_asks_observation_and_rejects_trait_claim():
+    from review_chatbot.ai.prompts import DOWNWARD_QUESTIONS
+    from review_chatbot.policies.safety import REFERENCE_MESSAGE, TRAIT_MESSAGE
+
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, "role", "직책자")
+        send(client, "stage", "하향 2차")
+        assert send(client, "reference", "가상 1차 의견: 피평가자는 반납 기록과 대여 장부를 직접 대조했습니다.").status_code == 200
+        asked = send(client, "chat", "피평가자는 가상 물품 대여 장부의 반납 누락 업무를 맡았습니다.")
+        assert asked.status_code == 200
+        assert asked.json()["review"]["entries"][KEY]["turns"][-1]["reply"] == DOWNWARD_QUESTIONS["행동"]
+        trait = send(client, "chat", "피평가자는 태도가 좋다고 써 주세요.")
+        assert (trait.status_code, trait.json()["detail"]) == (400, TRAIT_MESSAGE)
+        copied = send(client, "chat", "피평가자가 반납 기록과 대여 장부를 직접 대조해 누락 항목 12건을 찾았습니다.")
+        assert (copied.status_code, copied.json()["detail"]) == (400, REFERENCE_MESSAGE)
+        drafted = send(client, "chat", "피평가자가 반납 대장을 기준표로 검토해 누락 항목 12건을 찾았습니다.")
+        body = drafted.json()["review"]["entries"][KEY]["body"]
+        assert body.startswith("피평가자는 ") and "제가" not in body
+        assert drafted.json()["review"]["reference"] not in body

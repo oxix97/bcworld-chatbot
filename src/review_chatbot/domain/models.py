@@ -20,6 +20,7 @@ Stage = Literal["셀프 평가", "하향 1차", "하향 2차"]
 STAGES: tuple[str, ...] = get_args(Stage)
 SELF_STAGE = STAGES[0]
 SECOND_STAGE = STAGES[2]
+DOWNWARD_STAGES: tuple[str, ...] = STAGES[1:]
 UNUSED_SLOT = "사용 안 함"
 IMPORT_SLOTS = (*P, UNUSED_SLOT)
 

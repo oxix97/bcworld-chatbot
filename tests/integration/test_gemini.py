@@ -1004,3 +1004,89 @@ def test_gemini_shortfall_empty_response_draft_has_no_response_segment():
     labels = [seg["label"] for seg in s.draft_segments(P[0])]
     assert labels == ["목표·실적", "원인", "계획"]
     assert "따로 시도한" not in s.r.entries[P[0]].body
+
+
+def capturing_client(*answers):
+    """요청 본문(systemInstruction)을 기록하는 MockTransport 클라이언트입니다. 외부 전송은 없습니다."""
+    queue = iter(answers)
+    sent = []
+
+    def handler(req):
+        sent.append(json.loads(req.content)["systemInstruction"]["parts"][0]["text"])
+        return response(next(queue))
+
+    ai = GeminiAIClient(
+        Settings(provider="gemini", key="test-only", retries=0),
+        httpx.MockTransport(handler),
+    )
+    return ai, sent
+
+
+def downward_service(ai):
+    s = ReviewService(client=ai)
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", "하향 1차")
+    return s
+
+
+def test_gemini_downward_sends_downward_prompts_and_keeps_self_prompt():
+    from review_chatbot.ai.prompts import (
+        DOWNWARD_EXTRACT,
+        DOWNWARD_OVERALL,
+        DOWNWARD_REVISE,
+        DOWNWARD_SYSTEM,
+        SYSTEM,
+    )
+
+    action = "피평가자는 반납 기록을 대조했습니다."
+    a = analysis(
+        situation="가상 대여 장부 반납 누락",
+        action="반납 기록을 대조했습니다.",
+        result="누락 항목을 찾았습니다.",
+        achievement="누락 항목을 찾았습니다.",
+        comment=action,
+        problem="",
+        expertise="기록 대조",
+        problem_comment="",
+        expertise_comment=action,
+        feedback="확인 방법을 보완하면 좋습니다.",
+    )
+    ai, sent = capturing_client(
+        a,
+        {"body": "피평가자는 반납 기록을 직접 대조했습니다.", "reason": "주어를 유지했습니다."},
+        {"body": action + " 누락 항목을 찾았습니다."},
+    )
+    s = downward_service(ai)
+    s.run(P[0], text="피평가자가 반납 기록을 대조해 누락 항목을 찾았습니다.")
+    assert s.r.entries[P[0]].body == action
+    s.run(P[0], "revise")
+    s.run(P[0], "apply")
+    s.run(P[0], "confirm")
+    s.run(C[1], "link", source=P[0])
+    s.run(C[1], "confirm")
+    s.run(O, "overall")
+    assert all(t.startswith(DOWNWARD_SYSTEM) for t in sent)
+    assert DOWNWARD_EXTRACT in sent[0]
+    assert DOWNWARD_REVISE in sent[1]
+    assert DOWNWARD_OVERALL in sent[2]
+    self_ai, self_sent = capturing_client(analysis())
+    ReviewService(client=self_ai).run(P[0], text="결산 때 제가 원인을 분석해서 누락을 발견했습니다.")
+    assert self_sent[0].startswith(SYSTEM) and "하향 평가" not in self_sent[0]
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"comment": "제가 원인을 분석했습니다."},
+        {"comment": "피평가자는 성실한 사람입니다. 원인을 분석했습니다."},
+        {"feedback": "피평가자는 태도가 좋습니다."},
+        {"achievement": "B등급 수준으로 평가했습니다."},
+    ],
+)
+def test_gemini_downward_rejects_self_voice_trait_and_grade(updates):
+    ai, _ = capturing_client(analysis(**updates))
+    s = downward_service(ai)
+    before = s.r.model_dump()
+    with pytest.raises(ValueError):
+        s.run(P[0], text="피평가자가 결산 원인을 분석해 누락을 발견했습니다.")
+    assert s.r.model_dump() == before
