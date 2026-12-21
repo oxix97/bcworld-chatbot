@@ -3,6 +3,7 @@ import pytest
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.prompts import QUESTIONS
 from review_chatbot.domain.models import C, Experience, O, P
+from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
 from review_chatbot.services.review import ReviewService
 from review_chatbot.storage.session import SessionRepository
@@ -448,3 +449,152 @@ def test_shortfall_guard_blocks_invalid_fields_without_mutating_state(invalid_up
     with pytest.raises(ValueError):
         s.run(P[0], text=trigger)
     assert s.r.model_dump() == old
+
+
+def test_no_duplicate_questions_from_performance_to_competency():
+    # 시나리오 A: 충분한 성과 -> 역량 재사용 시 질문 0건
+    s = ReviewService()
+    assert s.run(P[0], text="가상 결산 서류가 자주 누락됐습니다.") == "ASK"
+    assert (
+        s.run(P[0], text="제가 가상 서류의 반려 사유를 분석해 확인표를 만들었습니다.")
+        == "ASK"
+    )
+    assert s.run(P[0], text="마감 전에 빠진 서류를 발견했습니다.") == "DRAFT"
+    s.run(P[0], "confirm")
+    asked_before = list(s.r.experiences[s.r.entries[P[0]].source].asked)
+    assert asked_before == ["행동", "결과"]
+    assert s.run(C[0], "link", source=P[0]) == "DRAFT"
+    x = s.r.experiences[s.r.entries[C[0]].source]
+    assert x.asked == asked_before
+    assert len(x.asked) == len(set(x.asked))
+    assert all(t.action != "ASK" for t in s.r.entries[C[0]].turns)
+    assert s.remaining_questions(C[0]) == 0
+
+    # 시나리오 B: 결과 미입력 부분 성과 -> 역량 재사용 시 결과 재질문 0건
+    s2 = ReviewService()
+    assert (
+        s2.run(P[0], text="제가 가상 서류의 반려 사유를 분석해 확인표를 만들었습니다.")
+        == "ASK"
+    )
+    assert s2.run(P[0], "skip") == "PARTIAL"
+    s2.run(P[0], "accept")
+    assert s2.run(C[0], "link", source=P[0]) == "PARTIAL"
+    x2 = s2.r.experiences[s2.r.entries[C[0]].source]
+    assert len(x2.asked) == len(set(x2.asked))
+    assert all(t.action != "ASK" for t in s2.r.entries[C[0]].turns)
+    assert s2.remaining_questions(C[0]) == 0
+
+    # 시나리오 C: 역량 심화 질문 1회 후 new -> 재연결 시 동일 질문 재발생 0건
+    s3 = ReviewService()
+    assert s3.run(P[0], text="제가 반려 사유를 분류했습니다.") == "ASK"
+    assert s3.run(P[0], text="누락 서류를 발견했습니다.") == "DRAFT"
+    s3.run(P[0], "confirm")
+    assert s3.run(C[0], "link", source=P[0]) == "ASK"
+    ask_turns = [t for t in s3.r.entries[C[0]].turns if t.action == "ASK"]
+    assert len(ask_turns) == 1
+    s3.run(C[0], "skip")
+    s3.run(C[0], "new")
+    assert s3.run(C[0], "link", source=P[0]) == "PARTIAL"
+    x3 = s3.r.experiences[s3.r.entries[C[0]].source]
+    assert len(x3.asked) == len(set(x3.asked))
+    assert not any(t.action == "ASK" for t in s3.r.entries[C[0]].turns)
+
+
+def test_memo_prefilled_experience_tracks_sources_and_remaining_questions():
+    s = ReviewService()
+    x = mark_memo(
+        Experience(
+            situation="가상 결산 서류 누락",
+            action="제가 가상 서류의 반려 사유를 분석해 확인표를 만들었습니다.",
+        )
+    )
+    s.r.experiences[x.id] = x
+    s.r.entries[P[0]].source = x.id
+
+    assert s.remaining_questions(P[0]) == 1
+    assert s.evidence_sources(P[0]) == {"situation": "memo", "action": "memo"}
+
+    assert s.run(P[0], text="가상 담당자가 마감 전에 빠진 서류를 발견했습니다.") == "DRAFT"
+    assert not x.asked
+    assert s.evidence_sources(P[0]) == {
+        "situation": "memo",
+        "action": "memo",
+        "result": "answer",
+    }
+    assert s.remaining_questions(P[0]) == 0
+
+    s.run(P[0], "confirm")
+    assert s.run(C[0], "link", source=P[0]) == "DRAFT"
+    assert s.evidence_sources(C[0]) == {
+        "situation": "memo",
+        "action": "memo",
+        "result": "answer",
+    }
+    assert s.remaining_questions(C[0]) == 0
+
+
+def test_activity_only_does_not_repeat_when_action_already_asked():
+    s = ReviewService()
+    x = Experience(situation="가상 결산 서류 정리", asked=["행동"])
+    s.r.experiences[x.id] = x
+    s.r.entries[P[0]].source = x.id
+
+    action = s.run(P[0], text="1. 문서 정리\n2. 재고 확인")
+    assert action != "ASK"
+    assert x.asked.count("행동") == 1
+
+
+def test_shortfall_service_tracks_evidence_sources_and_remaining_questions():
+    turns, steps = _shortfall_steps()
+    s = ReviewService(client=ShortfallStubClient(steps))
+
+    assert s.run(P[0], text=turns[0]) == "ASK"
+    assert s.remaining_questions(P[0]) == 3
+    assert s.evidence_sources(P[0]) == {
+        "situation": "answer",
+        "goal": "answer",
+        "actual": "answer",
+    }
+
+    assert s.run(P[0], text=turns[1]) == "ASK"
+    assert s.remaining_questions(P[0]) == 2
+    assert s.evidence_sources(P[0])["cause"] == "answer"
+
+    assert s.run(P[0], text=turns[2]) == "ASK"
+    assert s.remaining_questions(P[0]) == 1
+    assert s.evidence_sources(P[0])["response"] == "answer"
+
+    assert s.run(P[0], text=turns[3]) == "DRAFT"
+    assert s.remaining_questions(P[0]) == 0
+    assert s.evidence_sources(P[0])["plan"] == "answer"
+
+    # 질문 3회 한도 소진 후 remaining_questions == 0
+    s_limit = ReviewService(client=ShortfallStubClient(steps))
+    assert s_limit.run(P[0], text="열심히 했어요") == "ASK"
+    assert s_limit.run(P[0], text=turns[0]) == "ASK"
+    assert s_limit.run(P[0], text=turns[1]) == "ASK"
+    assert s_limit.run(P[0], text=turns[2]) == "PARTIAL"
+    assert s_limit.remaining_questions(P[0]) == 0
+
+    # 메모로 목표·실적만 채운 미달 사례에서 memo/answer 출처 유지 및 질문 수 계산
+    s_memo = ReviewService(client=ShortfallStubClient(steps))
+    memo_exp = mark_memo(
+        Experience(situation=turns[0], goal="40", actual="28", unit="명")
+    )
+    s_memo.r.experiences[memo_exp.id] = memo_exp
+    s_memo.r.entries[P[0]].source = memo_exp.id
+    assert s_memo.remaining_questions(P[0]) == 3
+    assert s_memo.evidence_sources(P[0]) == {
+        "situation": "memo",
+        "goal": "memo",
+        "actual": "memo",
+    }
+
+    assert s_memo.run(P[0], text=turns[1]) == "ASK"
+    assert s_memo.remaining_questions(P[0]) == 2
+    assert s_memo.evidence_sources(P[0]) == {
+        "situation": "memo",
+        "goal": "memo",
+        "actual": "memo",
+        "cause": "answer",
+    }

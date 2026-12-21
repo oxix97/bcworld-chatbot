@@ -99,6 +99,8 @@ def view(s):
             p: s.ai.recommend_competencies(s.r.experiences[s.r.entries[p].source])
             for p in s.confirmed(P)
         },
+        "evidence_sources": {k: s.evidence_sources(k) for k in P + C},
+        "remaining_questions": {k: s.remaining_questions(k) for k in P + C},
     }
 
 

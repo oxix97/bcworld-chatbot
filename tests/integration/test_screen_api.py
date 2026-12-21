@@ -164,3 +164,55 @@ def test_demo_flow_keeps_same_task_across_title_chat_and_draft():
     for field in (p1["title"], p1["achievement"], p1["body"]):
         assert "증빙" not in field
         assert "중복 입력" not in field
+
+
+def test_evidence_sources_and_remaining_questions_api():
+    client = TestClient(app)
+    initial = client.get(URL).json()
+    expected_keys = set(P + C)
+    assert set(initial["evidence_sources"]) == expected_keys
+    assert set(initial["remaining_questions"]) == expected_keys
+    assert all(v == {} for v in initial["evidence_sources"].values())
+    assert all(v == 0 for v in initial["remaining_questions"].values())
+
+    turn1 = send(client, P[0], "chat", "가상 결산 서류가 자주 누락됐습니다.")
+    assert turn1["review"]["entries"][P[0]]["turns"][-1]["action"] == "ASK"
+    assert turn1["evidence_sources"][P[0]] == {"situation": "answer"}
+    assert turn1["remaining_questions"][P[0]] == 2
+
+    turn2 = send(
+        client,
+        P[0],
+        "chat",
+        "제가 가상 서류의 반려 사유를 분석해 확인표를 만들었습니다.",
+    )
+    assert turn2["review"]["entries"][P[0]]["turns"][-1]["action"] == "ASK"
+    assert turn2["evidence_sources"][P[0]] == {
+        "situation": "answer",
+        "action": "answer",
+    }
+    assert turn2["remaining_questions"][P[0]] == 1
+
+    turn3 = send(client, P[0], "chat", "마감 전에 빠진 서류를 발견했습니다.")
+    assert turn3["review"]["entries"][P[0]]["turns"][-1]["action"] == "DRAFT"
+    assert turn3["evidence_sources"][P[0]] == {
+        "situation": "answer",
+        "action": "answer",
+        "result": "answer",
+    }
+    assert turn3["remaining_questions"][P[0]] == 0
+    exp_id = turn3["review"]["entries"][P[0]]["source"]
+    assert (
+        turn3["review"]["experiences"][exp_id]["evidence_sources"]
+        == turn3["evidence_sources"][P[0]]
+    )
+
+    send(client, P[0], "confirm")
+    linked = send(client, C[0], "link", source=P[0])
+    assert linked["evidence_sources"][C[0]] == linked["evidence_sources"][P[0]]
+    assert linked["remaining_questions"][C[0]] == 0
+    assert all(t["action"] != "ASK" for t in linked["review"]["entries"][C[0]]["turns"])
+
+    reset = client.delete(URL).json()
+    assert all(v == {} for v in reset["evidence_sources"].values())
+    assert all(v == 0 for v in reset["remaining_questions"].values())
