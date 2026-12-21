@@ -1092,3 +1092,64 @@ def test_kpi_doc_defines_downward_criteria_and_v3_set():
     assert "성격·태도" in rows["`appropriate`"] and "관찰 근거" in rows["`appropriate`"]
     part = text[text.index("## v3 60건 실행 (#66)") :].split("\n## ", 1)[0]
     assert "--set v3" in part and "synthetic-kpi-v3" in part
+
+
+# --- 누적 결과표(#67) ---
+
+
+def test_main_set_run_writes_patched_run_date_to_report_and_results(kpi, tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setattr(kpi, "run_date", lambda: "2026-12-28")
+    out = tmp_path / "first"
+    kpi.main(["--set", "first_test", "--output", str(out)])
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert report["run_date"] == "2026-12-28"
+    assert "| 실행일 | 2026-12-28 |" in (out / "results.md").read_text(encoding="utf-8")
+    assert json.loads(capsys.readouterr().out)["run_date"] == "2026-12-28"
+    # evaluate_v2 자체는 날짜를 넣지 않아 결과가 실행일에 흔들리지 않습니다.
+    assert "run_date" not in kpi.evaluate_v2("first_test")[0]
+    assert len(kpi.run_date()) == 10
+
+
+def test_review_merge_output_keeps_fields_for_cumulative_table(kpi, tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setattr(kpi, "run_date", lambda: "2026-12-28")
+    out = tmp_path / "v3"
+    kpi.main(["--set", "v3", "--output", str(out)])
+    capsys.readouterr()
+    packet = json.loads((out / "blind-packet.json").read_text(encoding="utf-8"))
+    reviews = tmp_path / "reviews.json"
+    reviews.write_text(
+        json.dumps(
+            {
+                "packet_sha256": kpi.packet_hash(packet),
+                "reviewer": "reviewer-v3",
+                "blind_attested": True,
+                "reviews": [
+                    {"sample_id": item["sample_id"], **dict.fromkeys(kpi.required_checks(item["case_type"]), True)}
+                    for item in packet
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    kpi.main(
+        [
+            "--set", "v3",
+            "--reviews", str(reviews),
+            "--packet", str(out / "blind-packet.json"),
+            "--measurement", str(out / "report.json"),
+        ]
+    )
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["run_date"] == "2026-12-28" and merged["summary"]["pass"] == 60
+    rows = {row["id"]: row for row in merged["rows"]}
+    assert set(rows["NOR-01"]) == {
+        "id", "case_type", "observed_action", "auto_status", "status",
+        "auto_failed", "human_failed", "defect_grade",
+    }
+    assert rows["NOR-10"]["stage"] == "하향 1차"
+    assert rows["NOR-09"]["competencies"]["expected"]
+    assert "chat_ms" not in rows["NOR-01"] and "asks" not in rows["NOR-01"]
