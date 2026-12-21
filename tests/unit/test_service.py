@@ -542,3 +542,59 @@ def test_activity_only_does_not_repeat_when_action_already_asked():
     action = s.run(P[0], text="1. 문서 정리\n2. 재고 확인")
     assert action != "ASK"
     assert x.asked.count("행동") == 1
+
+
+def test_shortfall_service_tracks_evidence_sources_and_remaining_questions():
+    turns, steps = _shortfall_steps()
+    s = ReviewService(client=ShortfallStubClient(steps))
+
+    assert s.run(P[0], text=turns[0]) == "ASK"
+    assert s.remaining_questions(P[0]) == 3
+    assert s.evidence_sources(P[0]) == {
+        "situation": "answer",
+        "goal": "answer",
+        "actual": "answer",
+    }
+
+    assert s.run(P[0], text=turns[1]) == "ASK"
+    assert s.remaining_questions(P[0]) == 2
+    assert s.evidence_sources(P[0])["cause"] == "answer"
+
+    assert s.run(P[0], text=turns[2]) == "ASK"
+    assert s.remaining_questions(P[0]) == 1
+    assert s.evidence_sources(P[0])["response"] == "answer"
+
+    assert s.run(P[0], text=turns[3]) == "DRAFT"
+    assert s.remaining_questions(P[0]) == 0
+    assert s.evidence_sources(P[0])["plan"] == "answer"
+
+    # 질문 3회 한도 소진 후 remaining_questions == 0
+    s_limit = ReviewService(client=ShortfallStubClient(steps))
+    assert s_limit.run(P[0], text="열심히 했어요") == "ASK"
+    assert s_limit.run(P[0], text=turns[0]) == "ASK"
+    assert s_limit.run(P[0], text=turns[1]) == "ASK"
+    assert s_limit.run(P[0], text=turns[2]) == "PARTIAL"
+    assert s_limit.remaining_questions(P[0]) == 0
+
+    # 메모로 목표·실적만 채운 미달 사례에서 memo/answer 출처 유지 및 질문 수 계산
+    s_memo = ReviewService(client=ShortfallStubClient(steps))
+    memo_exp = mark_memo(
+        Experience(situation=turns[0], goal="40", actual="28", unit="명")
+    )
+    s_memo.r.experiences[memo_exp.id] = memo_exp
+    s_memo.r.entries[P[0]].source = memo_exp.id
+    assert s_memo.remaining_questions(P[0]) == 3
+    assert s_memo.evidence_sources(P[0]) == {
+        "situation": "memo",
+        "goal": "memo",
+        "actual": "memo",
+    }
+
+    assert s_memo.run(P[0], text=turns[1]) == "ASK"
+    assert s_memo.remaining_questions(P[0]) == 2
+    assert s_memo.evidence_sources(P[0]) == {
+        "situation": "memo",
+        "goal": "memo",
+        "actual": "memo",
+        "cause": "answer",
+    }
