@@ -471,7 +471,7 @@ def test_downward_import_moves_named_evaluator_sentence_to_team_action():
     for stage in ("하향 1차", "하향 2차"):
         for memo, title, situation, gap in (
             (NAMED_COLON_MEMO, "기준표 공유", "기준표 공유", "행동"),
-            (NAMED_TOPIC_MEMO, "대조 기준표를 만들어 공유했습니다", "", "업무"),
+            (NAMED_TOPIC_MEMO, "업무 수행 내역", "", "업무"),
         ):
             data = send(start(stage), P[0], "import", memo)
             assert len(data["imports"]) == 1

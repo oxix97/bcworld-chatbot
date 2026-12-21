@@ -7,6 +7,15 @@ from ..policies.safety import guard
 from ..policies.shortfall import CAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import polite_sentence
 from .schemas import SplitCase, SplitResult
+from .titles import (
+    ACTION_CORE,
+    FORBIDDEN_TITLE,
+    MAKE_ACTION,
+    ROLE_MODIFIER,
+    ROLE_MODIFIER_WORDS,
+    clean_title_target,
+    fit_title,
+)
 
 # 하향 평가에서 평가자 지원 절('제가 ~'·'저는 ~')을 찾습니다. 대화 경로 Mock _downward_support
 # (ai/mock.py의 _EVALUEE_SUBJECT·_EVALUATOR_HEAD)와 같은 기준이니 한쪽을 바꾸면 다른 쪽도 봅니다(#106).
@@ -246,24 +255,41 @@ def _segment_blocks(text: str) -> list[str]:
     return [b for b in blocks if not _is_non_work(b)]
 
 
-def _fallback_title(body: str) -> str:
-    stripped = re.sub(
-        r"^(?:제가|저는|내가|나는|팀이|팀에서|팀은|팀원들이|본인이)\s+",
-        "",
-        body.strip(),
+# 주제형(_TOPIC_RE) 앞부분을 제목으로 쓰지 않는 경우(#130): 피평가자 주어('피평가자는 ~'·'피평가자가 맡은 ~')로
+# 시작하거나, 꾸밈말로 시작하거나('맡은 가상 반품 처리는 ~'), '맡은'·'담당하는'의 '은'·'는'에서 잘린 경우입니다.
+_TOPIC_ACTOR_RE = re.compile(r"^피평가자(?:가|는|도)?(?:\s|$)")
+_TOPIC_MODIFIER_END_RE = re.compile(rf"(?:^|\s){ROLE_MODIFIER_WORDS}$")
+
+
+def _plain_topic(match: re.Match) -> bool:
+    head = match.group(1).strip()
+    cut = match.string[match.start(1) : match.end(1) + 1]
+    return not (
+        _TOPIC_ACTOR_RE.match(head)
+        or ROLE_MODIFIER.match(head)
+        or _TOPIC_MODIFIER_END_RE.search(cut)
     )
-    words = stripped.split()
-    picked: list[str] = []
-    length = 0
-    for word in words:
-        added = len(word) + (1 if picked else 0)
-        if length + added > 30:
-            break
-        picked.append(word)
-        length += added
-    while picked and re.fullmatch(r"\d+(?:,\d+)*(?:\.\d+)?", picked[-1]):
-        picked.pop()
-    return " ".join(picked).rstrip(".,")
+
+
+def memo_title(body: str) -> str:
+    """머리말 없는 붙여넣기 줄에서 업무 이름 제목을 만듭니다(#130).
+
+    대화 경로 Mock 제목과 같은 규칙(titles.py)으로 행위자·꾸밈말·수치를 떼고, 목표 문장은 '목표' 앞 업무명,
+    그 밖에는 '~을 대조했'·'~을 만들었' 같은 행동의 대상과 동사로 만듭니다. 만들 수 없으면 빈 문자열을
+    돌려주고, 화면은 초안 제목이나 '업무 수행 내역'을 씁니다. 수치를 넣지 않으므로 제목 근거 검증에 걸리지
+    않습니다(#131)."""
+    first = re.split(r"(?<=[.!?])\s+", body.strip())[0]
+    candidate = ""
+    if "목표" in first and extract_goal_actual(first) != ("", "", ""):
+        target = clean_title_target(first.split("목표", 1)[0])
+        candidate = fit_title(re.sub(r"\s*(?:완료|달성)$", "", target), "")
+    elif m := ACTION_CORE.search(first):
+        candidate = fit_title(clean_title_target(m[1]), m[2])
+    elif "팀이 만든" not in first and (m := MAKE_ACTION.search(first)):
+        candidate = fit_title(clean_title_target(m[1]), "작성")
+    if len(candidate) < 2 or guard(candidate) or FORBIDDEN_TITLE.search(candidate):
+        return ""
+    return candidate
 
 
 def _split_action_and_result(clause: str) -> tuple[str, str]:
@@ -287,6 +313,8 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         EVALUATOR_NAMED_HEAD_RE.match(body) if downward and not colon_match else None
     )
     topic_match = _TOPIC_RE.match(body) if not (colon_match or evaluator) else None
+    if topic_match and not _plain_topic(topic_match):
+        topic_match = None
     if colon_match:
         title = colon_match.group(1).strip()
         content = colon_match.group(2).strip()
@@ -296,7 +324,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         content = topic_match.group(2).strip()
         situation = title
     else:
-        title = _fallback_title(evaluator[1] if evaluator else body)
+        title = memo_title(evaluator[1] if evaluator else body)
         content = body
         situation = ""
 
