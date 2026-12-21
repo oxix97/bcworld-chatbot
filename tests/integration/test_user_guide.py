@@ -178,6 +178,15 @@ def test_user_guide_notes_downward_classify_label():
     assert "`피평가자 행동`" not in GUIDE
 
 
+def test_user_guide_notes_downward_answer_chips():
+    """#114 가이드는 셀프 흐름이지만 하향 단계 답변 칩이 피평가자 관찰 문체로 바뀐다는 점을 알린다."""
+    assert "const downwardAnswerChips" in MAIN_TSX
+    section = GUIDE[GUIDE.index("## 4. 부족한 내용 답하기") : GUIDE.index("## 5. 목표 미달성 가이드")]
+    assert "피평가자 관찰 문체" in section
+    # 하향 칩 원문은 가이드에 싣지 않는다(대조표와 예시는 셀프 흐름만 대조한다).
+    assert "피평가자가 직접 원인을 파악해" not in GUIDE
+
+
 def test_user_guide_states_scope_and_grade_principle():
     for phrase in (
         GRADE_NOTE,
