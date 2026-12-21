@@ -413,3 +413,60 @@ def test_self_import_keeps_self_voice_and_mid_clause_self_voice_still_rejected()
     for stage in ("하향 1차", "하향 2차"):
         res = send(start(stage), P[0], "import", mid_clause, expected=400)
         assert res["detail"] == safety.SELF_VOICE_MESSAGE
+
+
+# 평가자를 3인칭으로 쓴 붙여넣기 메모(가상, #109): 이슈 재현 단계의 콜론형·주제형과, 한 줄 혼합 메모
+NAMED_COLON_MEMO = "가상 대여소 관찰 메모\n- 기준표 공유: 평가자는 대조 기준표를 만들어 공유함"
+NAMED_TOPIC_MEMO = "평가자는 대조 기준표를 만들어 공유했습니다."
+NAMED_MIXED_MEMO = MIXED_SUPPORT_MEMO.replace("제가 대조 기준표를 공유함", "평가자는 대조 기준표를 공유함")
+
+
+def test_downward_import_moves_named_evaluator_sentence_to_team_action():
+    """하향 붙여넣기의 '평가자는 ~' 문장은 피평가자 행동이 아니라 평가자 지원(팀 행동)으로 분류합니다(#109).
+
+    피평가자 행동이 없는 카드는 초안을 비워 두고 행동(주제형은 업무부터)을 묻는 질문으로 이어집니다."""
+    for stage in ("하향 1차", "하향 2차"):
+        for memo, title, situation, gap in (
+            (NAMED_COLON_MEMO, "기준표 공유", "기준표 공유", "행동"),
+            (NAMED_TOPIC_MEMO, "대조 기준표를 만들어 공유했습니다", "", "업무"),
+        ):
+            data = send(start(stage), P[0], "import", memo)
+            assert len(data["imports"]) == 1
+            card = data["imports"][0]
+            assert card["title"] == title
+            assert card["confirmed_fields"]["team_action"] == SUPPORT_TEAM
+            assert "action" not in card["confirmed_fields"]
+            assert "행동" in card["missing_fields"]
+            x = experience(data)
+            assert (x["situation"], x["action"], x["team_action"]) == (situation, "", SUPPORT_TEAM)
+            assert entry(data)["body"] == "" and entry(data)["quality"] == "EMPTY"
+            assert entry(data)["feedback"]["suggestion"] == f"{gap} 근거 보완 권장"
+            assert data["remaining_questions"][P[0]] > 0
+            assert not any("피평가자는 평가자" in t for t in texts(data))
+
+        # 질문에 피평가자 행동을 답하면 평가자 지원은 팀 행동으로 남고 초안은 피평가자 행동부터 씁니다.
+        client = start(stage)
+        send(client, P[0], "import", NAMED_COLON_MEMO)
+        data = send(
+            client, P[0], "chat", "피평가자가 반납 기록과 대여 장부를 대조해 누락 항목을 찾았습니다."
+        )
+        assert entry(data)["body"] == (
+            "피평가자는 반납 기록과 대여 장부를 대조했습니다. 누락 항목을 찾았습니다. "
+            f"{SUPPORT_TEAM}"
+        )
+
+        data = send(start(stage), P[0], "import", NAMED_MIXED_MEMO)
+        assert experience(data)["action"] == "피평가자가 반납 기록과 대여 장부를 대조"
+        assert experience(data)["team_action"] == "평가자는 대조 기준표를 공유했습니다."
+        assert entry(data)["body"] == MIXED_SUPPORT_BODY
+        assert entry(data, P[1])["body"] == "피평가자는 서가 목록을 정리했습니다."
+
+
+def test_self_import_keeps_named_evaluator_sentence_unchanged():
+    """셀프 붙여넣기의 '평가자는 ~' 문장은 #109 범위 밖이라 develop 결과 그대로입니다(회귀 방지)."""
+    data = send(start(), P[0], "import", NAMED_COLON_MEMO)
+    x = experience(data)
+    assert (x["action"], x["team_action"]) == ("평가자는 대조 기준표를 만들어 공유함", "")
+    data = send(start(), P[0], "import", NAMED_TOPIC_MEMO)
+    x = experience(data)
+    assert (x["title"], x["action"], x["team_action"]) == ("평가자", "대조 기준표를 만들어 공유했습니다.", "")

@@ -443,3 +443,52 @@ def test_split_memo_downward_moves_evaluator_support_clause():
 )
 def test_evaluator_support_matches_chat_rule(clause, expected):
     assert evaluator_support(clause) == expected
+
+
+# 하향 붙여넣기에서 평가자를 3인칭('평가자는 ~'·'평가자가 ~')으로 쓴 절의 분리(#109). 셀프 분할 결과는 그대로입니다.
+NAMED_COLON_MEMO = "가상 대여소 관찰 메모\n- 기준표 공유: 평가자는 대조 기준표를 만들어 공유함"
+NAMED_TOPIC_MEMO = "평가자는 대조 기준표를 만들어 공유했습니다."
+NAMED_SUPPORT = "평가자는 대조 기준표를 만들어 공유했습니다."
+
+
+@pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("평가자는 대조 기준표를 만들어 공유함", NAMED_SUPPORT),
+        ("평가자가 대조 기준표를 만들어 공유함", NAMED_SUPPORT),
+        ("평가자는 대조 기준표를 만들어 공유했습니다.", NAMED_SUPPORT),
+        ("평가자는 피평가자의 반납 장부를 검토함", "평가자는 피평가자의 반납 장부를 검토했습니다."),
+        # '피평가자는'·'피평가자가'는 '평가자'를 품고 있어도 평가자 주어가 아닙니다.
+        ("피평가자는 반납 장부를 대조함", ""),
+        ("피평가자가 반납 장부를 대조함", ""),
+        # 피평가자 주어가 함께 있거나 절 첫머리가 아니면 옮기지 않습니다(#106과 같은 기준).
+        ("평가자는 기준표를 주었고 피평가자가 반납 장부를 대조함", ""),
+        ("가상 대여소에서 평가자는 대조 기준표를 공유함", ""),
+        ("평가자 면담에서 피평가자가 반납 장부를 대조함", ""),
+    ],
+)
+def test_evaluator_support_moves_named_evaluator_clause(clause, expected):
+    assert evaluator_support(clause) == expected
+
+
+def test_split_memo_downward_moves_named_evaluator_colon_and_topic():
+    client = MockAIClient()
+    # 셀프는 develop 결과 그대로: 콜론형은 본인 행동, 주제형은 '평가자'를 제목으로 뗍니다.
+    colon_self = client.split_memo(NAMED_COLON_MEMO).cases[0]
+    assert (colon_self.action, colon_self.team_action) == ("평가자는 대조 기준표를 만들어 공유함", "")
+    topic_self = client.split_memo(NAMED_TOPIC_MEMO).cases[0]
+    assert (topic_self.title, topic_self.situation) == ("평가자", "평가자")
+    assert topic_self.action == "대조 기준표를 만들어 공유했습니다."
+    for stage in DOWNWARD_STAGES:
+        result = client.split_memo(NAMED_COLON_MEMO, stage=stage)
+        validate_split_result(result, NAMED_COLON_MEMO)
+        case = result.cases[0]
+        assert (case.title, case.situation) == ("기준표 공유", "기준표 공유")
+        assert (case.action, case.team_action) == ("", NAMED_SUPPORT)
+
+        result = client.split_memo(NAMED_TOPIC_MEMO, stage=stage)
+        validate_split_result(result, NAMED_TOPIC_MEMO)
+        case = result.cases[0]
+        # 주제형으로 '평가자'를 제목으로 떼지 않고, '제가 ~'(#106)처럼 주어를 뺀 앞부분을 제목으로 씁니다.
+        assert (case.title, case.situation) == ("대조 기준표를 만들어 공유했습니다", "")
+        assert (case.action, case.team_action) == ("", NAMED_SUPPORT)
