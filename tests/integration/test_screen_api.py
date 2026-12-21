@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from review_chatbot import api
@@ -468,6 +469,34 @@ def test_shortfall_conversation_api_flow_and_empty_response():
     assert "response" not in res["evidence_sources"][P[0]]
     assert "따로 시도한" not in entry["body"]
     assert send(client, P[0], "confirm")["review"]["entries"][P[0]]["status"] == "CONFIRMED"
+
+
+# #123 이슈 재현 입력: '맡은 가상 …'으로 시작한 목표 미달 대화의 성과 제목은 업무 이름만 남는다. 가상 입력이다.
+@pytest.mark.parametrize(
+    ("role", "stage", "actor", "topic"),
+    [
+        ("직책자", "하향 1차", "피평가자가", "피평가자는"),
+        ("직책자", "하향 2차", "피평가자가", "피평가자는"),
+        ("팀원", "셀프 평가", "제가", "저는"),
+    ],
+)
+def test_shortfall_title_drops_role_modifier_through_api(role, stage, actor, topic):
+    client = TestClient(app)
+    client.get(URL)
+    send(client, P[0], "role", role)
+    send(client, P[0], "stage", stage)
+    turns = [
+        f"{actor} 맡은 가상 반품 처리 목표는 30건이었고 실제 처리는 22건이었습니다.",
+        "원인은 접수가 월말에 몰렸기 때문입니다.",
+        f"{actor} 순서를 재배열했습니다.",
+        f"{topic} 다음 달부터 나눠 처리하겠다고 밝혔습니다.",
+    ]
+    for text in turns:
+        res = send(client, P[0], "chat", text)
+    entry = res["review"]["entries"][P[0]]
+    assert entry["turns"][-1]["action"] == "DRAFT"
+    assert entry["title"] == "반품 처리"
+    assert "30건" in entry["body"] and "22건" in entry["body"]
 
 
 WEB = Path(__file__).resolve().parents[2] / "web/src"

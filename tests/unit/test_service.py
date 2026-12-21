@@ -382,6 +382,31 @@ def test_mock_dynamic_title_from_situation_and_action(
     validate(draft.title, " ".join(filter(None, [x.situation, x.facts])))
 
 
+# #123 일반 대화 제목도 행동·상황 앞의 꾸밈말('맡은'·'담당한'·'진행한')을 떼고 업무 이름만 남긴다.
+# '맡은바'처럼 붙여 쓴 말은 업무 이름으로 남긴다. 모두 가상 입력이다.
+@pytest.mark.parametrize(
+    ("situation", "action", "expected_title"),
+    [
+        ("", "맡은 반품 목록을 대조했습니다.", "반품 목록 대조"),
+        ("", "담당한 반품 목록을 대조했습니다.", "반품 목록 대조"),
+        ("", "진행한 설문 결과를 분석했습니다.", "설문 결과 분석"),
+        ("", "맡은 신청서를 만들었습니다.", "신청서 작성"),
+        ("피평가자가 맡은 반품 목록 누락이 있었습니다.", "순서를 정리했습니다.", "반품 목록 누락 개선"),
+        (
+            "가상 도서관에서 맡은 반납 알림 누락이 있었어요",
+            "반려 사유를 분류했습니다.",
+            "반납 알림 누락 개선",
+        ),
+        ("", "맡은바 반품 목록을 대조했습니다.", "맡은바 반품 목록 대조"),
+    ],
+)
+def test_mock_title_drops_role_modifier(situation, action, expected_title):
+    x = Experience(situation=situation, action=action, result="업무를 처리했습니다.")
+    draft = MockAIClient().generate_performance(x)
+    assert draft.title == expected_title
+    validate(draft.title, " ".join(filter(None, [x.situation, x.facts])))
+
+
 # #118 Mock 행동 판정은 '우선순위를 정하고·정했·정해'와 '일정을 조율'을 본인 행동으로 본다.
 # '일정하게'(형용사)와 '정해진'(꾸밈말)은 행동으로 보지 않는다. 모두 가상 입력이다.
 @pytest.mark.parametrize(
