@@ -26,6 +26,11 @@ _CONTEXT_PREFIX = re.compile(
     r"(?:실습|모의\s*운영|현장|자료실|수리소|공방|가게|도서관|부서|팀)에서\s+"
 )
 _ACTOR_PREFIX = re.compile(r"^(?:제가|저는|직접|가상|피평가자(?:가|는|도))\s+")
+# 제목 대상 앞의 '맡은'·'담당한'·'진행한'·'수행한' 같은 꾸밈말(#123). 뒤에 띄어쓰기가 올 때만 떼므로
+# '맡은바'·'진행 상황'·'담당자'·'수행평가'처럼 업무 이름에 붙은 말은 그대로 둔다.
+_ROLE_MODIFIER = re.compile(
+    r"^(?:맡(?:은|던|았던|고\s+있는)|(?:담당|진행|수행)(?:한|하는|하던|했던))\s+"
+)
 _NUM_OR_PERIOD = re.compile(
     r"\d{4}\s*년|\d{1,2}\s*(?:월|분기|주차)|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
     r"|지난\s*(?:달|주|분기|해)|이번\s*(?:달|주|분기|해)|올해|작년"
@@ -141,7 +146,7 @@ def _apply_shortfall_correction(x, raw: str) -> bool:
 def _clean_title_target(text: str) -> str:
     cleaned = _CONTEXT_PREFIX.sub("", text.strip())
     while True:
-        updated = _ACTOR_PREFIX.sub("", cleaned)
+        updated = _ROLE_MODIFIER.sub("", _ACTOR_PREFIX.sub("", cleaned))
         if updated == cleaned:
             break
         cleaned = updated
