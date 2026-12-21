@@ -112,7 +112,8 @@ def test_draft_panel_moves_to_aside_with_three_column_layout():
     assert "{!startScreen && (\n        <aside" in MAIN_TSX
     assert '<article className="evidenceChecklist">' in aside
     assert "<ShortfallAside" in aside
-    assert '<article className="links">' in main
+    # 성과별 역량 연결 카드는 역량 일괄 추천 화면(#50)으로 바뀌었다.
+    assert "<CompetencyMatch" in main and 'className="links"' not in main
     assert "<AchievementCard" in main and "<ShortfallStepper" in main
 
 

@@ -279,8 +279,17 @@ def test_user_guide_demo_script_reaches_final_review():
     body = draft["review"]["entries"]["성과 2"]["body"]
     assert f"> {body}" in GUIDE
     send(client, "성과 2", "confirm")
-    send(client, "성과 1", "confirm")
-    send(client, "문제해결능력", "link", "", "성과 1")
+    plan = send(client, "성과 1", "confirm")["competency_recommendations"]
+    # 가이드 6단계 3번(#50): 성과 두 개를 확정하면 역량 표가 나오고, 문제해결능력만 질문 필요다.
+    assert plan["counts"] == {"ready": 0, "ask": 1, "none": 6}
+    assert len(plan["items"]) == 7
+    first = plan["items"][0]
+    assert (first["competency"], first["status"], first["source"]) == ("문제해결능력", "ask", "성과 1")
+    assert "문제해결능력만 성과 1 경험으로 `질문 필요`이고 나머지 여섯 역량은 `근거 없음`" in GUIDE
+    # '추천대로 역량 초안 만들기'는 근거 없음이 아니고 아직 연결하지 않은 역량을 link_all로 보낸다.
+    chosen = [i["competency"] for i in plan["items"] if i["status"] != "none"]
+    linked = send(client, "역량 전체", "link_all", "\n".join(chosen))
+    assert linked["review"]["entries"]["문제해결능력"]["turns"][-1]["action"] == "ASK"
     send(client, "문제해결능력", "chat", chip["반복 원인 분석"])
     send(client, "문제해결능력", "confirm")
     send(client, "전문성", "link", "", "성과 2")
