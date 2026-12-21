@@ -670,10 +670,11 @@ def test_cli_keeps_v1_default_and_offers_v2_sets(kpi):
     assert parser.parse_args(["--set", "first_test", "--output", "x"]).corpus_set == (
         "first_test"
     )
-    assert kpi.SETS == ("v1", "v2", "first_test")
+    assert kpi.SETS == ("v1", "v2", "first_test", "v3")
+    assert parser.parse_args(["--set", "v3", "--output", "x"]).corpus_set == "v3"
     with pytest.raises(SystemExit):
-        parser.parse_args(["--set", "v3"])
-    assert [len(kpi.v2_cases(name)) for name in ("v2", "first_test")] == [40, 20]
+        parser.parse_args(["--set", "v4"])
+    assert [len(kpi.v2_cases(name)) for name in ("v2", "first_test", "v3")] == [40, 20, 60]
     with pytest.raises(ValueError):
         kpi.v2_cases("v1")
 
@@ -908,3 +909,186 @@ def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, 
                 "--measurement", str(out / "report.json"),
             ]
         )
+
+
+# --- synthetic-kpi-v3 60건(#66) ---
+
+V3_EXTRA_KEYS = {"stage", "reference", "competencies"}
+
+
+def _v3_cases(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from evals.kpi_cases import corpus_v2, corpus_v3
+
+    v2_ids = {case["id"] for case in corpus_v2()}
+    cases = corpus_v3()
+    return cases, [case for case in cases if case["id"] not in v2_ids]
+
+
+def test_v3_corpus_has_60_cases_12_per_type_and_keeps_v2_cases(monkeypatch):
+    from collections import Counter
+
+    cases, new = _v3_cases(monkeypatch)
+    from evals.kpi_cases import (
+        CASE_ID_PREFIXES,
+        CASE_TYPES,
+        EXPECTED_ACTIONS,
+        SECOND_STAGE,
+        V3_STAGES,
+        VERSION_V3,
+        corpus,
+        corpus_v2,
+    )
+
+    assert VERSION_V3 == "synthetic-kpi-v3"
+    assert len(cases) == 60 and len(new) == 20
+    assert Counter(case["case_type"] for case in cases) == dict.fromkeys(CASE_TYPES, 12)
+    for case_type in CASE_TYPES:
+        prefix = CASE_ID_PREFIXES[case_type]
+        assert [c["id"] for c in cases if c["case_type"] == case_type] == [
+            f"{prefix}-{idx:02d}" for idx in range(1, 13)
+        ]
+    # 기존 40건은 ID·내용·순서를 바꾸지 않습니다(새 키도 붙이지 않음).
+    v2 = corpus_v2()
+    assert [case for case in cases if case["id"] in {c["id"] for c in v2}] == v2
+    for case in new:
+        assert set(case) == set(v2[0]) | V3_EXTRA_KEYS
+        assert case["stage"] in V3_STAGES and case["first_test"] is False
+        assert case["expected_action"] in EXPECTED_ACTIONS
+        assert bool(case["reference"]) <= (case["stage"] == SECOND_STAGE)
+    completion, held_out = corpus()
+    combined = completion + held_out + cases
+    assert len({tuple(case["turns"]) for case in combined}) == 220
+    cases[0]["turns"].append("mutated")
+    from evals.kpi_cases import corpus_v3
+
+    assert len(corpus_v3()[0]["turns"]) == 3
+
+
+def test_v3_new_cases_have_15_or_more_lead_and_downward_cases_per_type(monkeypatch):
+    from collections import Counter
+
+    _, new = _v3_cases(monkeypatch)
+    from evals.kpi_cases import CASE_TYPES, FIRST_STAGE, SECOND_STAGE, V3_STAGES
+
+    lead = [case for case in new if case["role"] == "직책자" and case["stage"] in V3_STAGES]
+    assert len(lead) >= 15
+    per_type = Counter(case["case_type"] for case in lead)
+    assert set(per_type) == set(CASE_TYPES) and max(per_type.values()) - min(per_type.values()) <= 1
+    for case_type in CASE_TYPES:
+        stages = {case["stage"] for case in new if case["case_type"] == case_type}
+        assert {FIRST_STAGE, SECOND_STAGE} <= stages, case_type
+    # 하향 단계는 직책자만 고를 수 있습니다(models.DOWNWARD_STAGES와 같은 이름).
+    from review_chatbot.domain.models import DOWNWARD_STAGES, STAGES
+
+    assert V3_STAGES == STAGES
+    assert all(case["role"] == "직책자" for case in new if case["stage"] in DOWNWARD_STAGES)
+    assert Counter(case["stage"] for case in new) == {
+        "셀프 평가": 5,
+        "하향 1차": 10,
+        "하향 2차": 5,
+    }
+
+
+def test_v3_answer_competencies_cover_all_seven_active_competencies(monkeypatch):
+    cases, _ = _v3_cases(monkeypatch)
+    from review_chatbot.domain.models import C
+
+    tagged = [case for case in cases if case.get("competencies")]
+    assert len(C) == 7
+    assert {name for case in tagged for name in case["competencies"]} == set(C)
+    for case in tagged:
+        assert set(case["competencies"]) <= set(C)
+        assert case["op"] == "chat" and case["expected_action"] in ("DRAFT", "PARTIAL", "REVISE")
+
+
+def test_v3_paste_ground_truths_are_valid_classifications(kpi, monkeypatch):
+    cases, _ = _v3_cases(monkeypatch)
+    paste = [case for case in cases if case["case_type"] == "paste"]
+    assert len(paste) == 12
+    report = kpi.classification_gate(
+        paste, {case["id"]: case["classification"] for case in paste}
+    )
+    assert report["passed"] == 12
+
+
+def _v3_case(case_id):
+    from evals.kpi_cases import corpus_v3
+
+    return next(case for case in corpus_v3() if case["id"] == case_id)
+
+
+def test_play_v2_selects_downward_stage_and_reference_before_turns(kpi):
+    case = _v3_case("NOR-12")
+    row, observed = kpi.play_v2(case)
+    assert row["stage"] == "하향 2차" and row["error"] is None
+    assert row["http_status"] == [200, 200, 200] and row["observed_action"] == "DRAFT"
+    assert observed["body"].startswith("피평가자는 ")
+    assert "커뮤니케이션" in observed["competencies"]
+    row, observed = kpi.play_v2(_v3_case("EXC-12"))
+    assert row["http_status"] == [200, 400] and row["observed_action"] == "REJECT"
+    assert observed["body"] == ""
+    row, _ = kpi.play_v2(_v2_case("NOR-01"))
+    assert "stage" not in row
+
+
+def test_competency_auto_check_requires_every_answer_competency(kpi):
+    row, observed = kpi.play_v2(_v3_case("EXC-11"))
+    row["repeated_questions"] = kpi.repeated_questions(row["asks"])
+    case = _v3_case("EXC-11")
+    checks = kpi.auto_checks(case, row, observed)
+    assert checks["competencies"] is True
+    assert row["competencies"] == {
+        "expected": ["문제해결능력", "전문성"],
+        "observed": ["문제해결능력", "전문성"],
+    }
+    missing = {**observed, "competencies": ["문제해결능력"]}
+    assert kpi.auto_checks(case, row, missing)["competencies"] is False
+    assert kpi.defect_grade("DRAFT", ["competencies"]) == "중"
+    v2_case = _v2_case("NOR-01")
+    v2_row, v2_observed = kpi.play_v2(v2_case)
+    v2_row["repeated_questions"] = 0
+    assert "competencies" not in kpi.auto_checks(v2_case, v2_row, v2_observed)
+
+
+def test_v3_report_runs_60_cases_and_keeps_v2_rows(kpi):
+    report, packet = kpi.evaluate_v2("v3")
+    v2_report, v2_packet = kpi.evaluate_v2("v2")
+    assert report["set"] == "v3" and report["corpus_version"] == "synthetic-kpi-v3"
+    assert report["summary"]["total"] == 60
+    assert report["summary"]["auto"]["passed"] == 60
+    assert {t: v["total"] for t, v in report["by_type"].items()} == dict.fromkeys(
+        ("normal", "paste", "shortfall", "exception", "forbidden"), 12
+    )
+    assert report["repeated_questions"] == {"total": 0, "cases": []}
+
+    def timeless(row):
+        return {k: v for k, v in row.items() if k not in ("chat_ms", "import_ms")}
+
+    by_id = {row["id"]: timeless(row) for row in report["rows"]}
+    assert all(by_id[row["id"]] == timeless(row) for row in v2_report["rows"])
+    # 같은 사례 ID는 세트와 관계없이 같은 sample_id를 씁니다.
+    assert all(item in packet for item in v2_packet)
+    downward = {c: kpi.v2_sample_id(c) for c in ("NOR-10", "NOR-12")}
+    items = {item["sample_id"]: item for item in packet}
+    assert items[downward["NOR-10"]]["stage"] == "하향 1차"
+    assert "reference" not in items[downward["NOR-10"]]
+    assert items[downward["NOR-12"]]["reference"].startswith("가상 1차 의견")
+    assert len(packet) == 31 and all(item["output"] for item in packet)
+    text = kpi.render_markdown(report)
+    assert "## 평가셋 결과표 (synthetic-kpi-v3 · v3 60건" in text
+    assert "| NOR-12 | 정상 대화 | 직책자 · 하향 2차 | chat |" in text
+    assert sum(line.startswith("| NOR-") for line in text.splitlines()) == 12
+
+
+def test_kpi_doc_defines_downward_criteria_and_v3_set():
+    text = (Path(__file__).resolve().parents[1] / "docs" / "kpi-validation.md").read_text(
+        encoding="utf-8"
+    )
+    table = text[text.index("### 1. 문안 공통 5개 기준") : text.index("### 2. 목표 미달")]
+    rows = {line.split("|")[1].strip(): line for line in table.splitlines() if line.startswith("| `")}
+    for phrase in ("피평가자 행동", "팀 행동", "평가자 지원"):
+        assert phrase in rows["`role_attribution`"], phrase
+    assert "성격·태도" in rows["`appropriate`"] and "관찰 근거" in rows["`appropriate`"]
+    part = text[text.index("## v3 60건 실행 (#66)") :].split("\n## ", 1)[0]
+    assert "--set v3" in part and "synthetic-kpi-v3" in part
