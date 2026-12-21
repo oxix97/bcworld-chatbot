@@ -11,8 +11,9 @@ from ..policies.safety import guard, validate
 from ..policies.writing import unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError
 from .corrections import correct
-from .prompts import EXTRACT, OVERALL, REVISE, SYSTEM
-from .schemas import Analysis, Draft, Message, Revision
+from .prompts import EXTRACT, OVERALL, REVISE, SPLIT, SYSTEM
+from .schemas import Analysis, Draft, Message, Revision, SplitResult
+from .splitter import validate_split_result
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,12 @@ class GeminiAIClient:
             p["text"] for p in candidate["content"]["parts"] if not p.get("thought")
         )
         return schema.model_validate_json(raw, strict=True)
+
+    def split_memo(self, text):
+        if not text.strip():
+            return SplitResult(cases=[])
+        result = self.ask(SPLIT, {"input": text}, SplitResult, purpose="split")
+        return validate_split_result(result, text)
 
     def extract_evidence(self, x, text):
         previous = x.model_dump(

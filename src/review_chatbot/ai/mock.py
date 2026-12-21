@@ -3,7 +3,8 @@ import re
 from ..domain.models import C, Feedback
 from ..policies import safety
 from ..policies.writing import formal
-from .schemas import Draft
+from .schemas import Draft, SplitResult
+from .splitter import split_memo_text
 
 _CONTEXT_PREFIX = re.compile(
     r"^(?:가상\s+)?(?:[가-힣A-Za-z0-9]+\s+){0,4}"
@@ -88,6 +89,9 @@ def _derive_title(x) -> str:
 
 
 class MockAIClient:
+    def split_memo(self, text: str) -> SplitResult:
+        return split_memo_text(text)
+
     def extract_evidence(self, x, text):
         t = text.strip().split(". ")[0].rstrip(".")
         find = lambda pattern: re.search(pattern, t)
