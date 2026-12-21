@@ -20,7 +20,7 @@ from .domain.models import (
     P,
     criteria,
 )
-from .examples import EXAMPLES
+from .examples import examples_for
 from .services.review import ReviewService, RoleChangeLocked
 
 app = FastAPI()
@@ -110,7 +110,7 @@ def view(s):
         },
         "count": s.r.count,
         "criteria": criteria,
-        "examples": dict(zip(P, EXAMPLES)),
+        "examples": examples_for(s.r.user.evaluation_type),
         "recommendations": {
             p: s.ai.recommend_competencies(s.r.experiences[s.r.entries[p].source])
             for p in s.confirmed(P)
