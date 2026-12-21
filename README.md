@@ -130,6 +130,7 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 - 응답 최상위 `imports` 배열은 일괄 입력으로 분류된 업무 목록(`id`, `title`, `slot`, `confirmed_fields`, `missing_fields`, `source_quote`, `expected_questions`, `is_shortfall`)을 반환합니다. `import`는 다중 업무 분할을 허용하며, 기존 `chat` 경로의 `multiple=true` 거절 동작은 유지됩니다.
 - 세션은 `bc_review` 쿠키로 구분하고 서버 메모리에 최대 100개까지 둡니다. 같은 세션의 요청이 처리 중이면 `409`를 반환합니다.
 - 목표와 실적이 유효한 항목의 달성률(`actual / goal`, 소수 첫째 자리 반올림)은 서버가 계산해 응답 최상위 `achievement_rates` 필드로만 반환하며, 생성 문안에는 계산된 `%`를 넣지 않습니다.
+- 목표 미달 사례(`실적 < 목표`)의 성과 초안은 `목표·실적 → 원인 → 대응 → 계획` 순서로 만들고, 실적(`achievement`)에는 목표·실적 문장을 둡니다. 별도 대응이 없다고 답하면(`empty_response=true`) 대응 문장을 만들지 않습니다. 응답 최상위 `draft_segments`는 성과 항목 본문의 문장별 구간 라벨(`label`: `목표·실적`, `원인`, `대응`, `계획`, 근거와 다른 문장은 `null`)과 문장(`text`)을 반환하며, 미달 사례가 아니거나 본문이 없으면 `null`입니다.
 
 ## Vercel 배포
 
