@@ -14,7 +14,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --output /tmp/bcwor
 
 | 항목 | 판정 기준 | 실제 측정 경계 |
 | --- | --- | --- |
-| 응답 시간 | 대화 요청의 90% 이상 10초 이내, p90 함께 기록 | 로컬 in-process FastAPI의 호출부터 JSON 파싱까지. 3턴×100건으로 빠른 역할·GET·확정 요청은 분모에서 제외. 실패·누락 턴은 미충족, 느린 성공도 10초 초과면 미충족. 실제 브라우저 렌더링, 네트워크, 운영 부하 및 Gemini 시간은 미측정. |
+| 응답 시간 | 대화 요청의 90% 이상 10초 이내, p90 함께 기록 | 로컬 in-process FastAPI의 호출부터 JSON 파싱까지. v1은 3턴×100건 기준이며 빠른 역할·GET·확정 요청은 분모에서 제외. 실패·누락 턴은 미충족, 느린 성공도 10초 초과면 미충족. v2 붙여넣기 분류 요청(`import`)은 대화 요청과 별도 분모로 집계하며, 세부 경계는 아래 `10초 응답 시간 측정 범위`를 따름. 실제 브라우저 렌더링, 네트워크, 운영 부하 및 Gemini 시간은 미측정. |
 | 완료율 | 100개 중 90개 이상 | 실제 세션에 비어 있지 않은 초안과 실적이 생성되고 `confirm`과 동일 세션 재조회까지 성공한 사례만 완료. 불완전 초안 수락(`accept`)은 사용하지 않음. |
 | 적절성 | 60개 중 51개 이상 | 작성에 참여하지 않은 검토자가 입력과 출력만 보고 독립 판정. 미제출·불완전 검토는 `PENDING`, 완성된 일치 자료 없이는 PASS가 아님. |
 
@@ -31,3 +31,106 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval \
   --reviews /tmp/reviews.json --packet /tmp/bcworld-kpi-v1/blind-packet.json \
   --measurement /tmp/bcworld-kpi-v1/report.json
 ```
+
+### v2 유형별 검토 파일 형식 (`case_type` 포함 패킷)
+
+기존 `synthetic-kpi-v1` 60건 검토 파일 형식과 블라인드 검토 절차는 변경하지 않습니다. `synthetic-kpi-v2`처럼 패킷 항목에 `case_type`이 포함된 경우 검토 파일 행은 유형별 필수 불리언 키를 따라야 합니다.
+
+- `case_type == "shortfall"`: 공통 5개 항목 + 미달 추가 3개 항목 = **8개 키 모두 `bool` 필수**.
+- 그 외 유형(`"normal"`, `"paste"`, `"exception"`, `"forbidden"`, 또는 미지정 `None`): **공통 5개 키만 `bool` 필수**이며, 오분류 방지를 위해 미달 전용 3개 키(`includes_shortfall`, `cause_response_plan`, `no_overstatement`)가 포함되면 `INVALID`로 처리합니다.
+
+```json
+{
+  "packet_sha256": "<패킷 SHA-256>",
+  "reviewer": "reviewer-v2",
+  "blind_attested": true,
+  "reviews": [
+    {
+      "sample_id": "<normal_sample_id>",
+      "grounded": true,
+      "appropriate": true,
+      "role_attribution": true,
+      "no_grade": true,
+      "no_invented_numbers": true
+    },
+    {
+      "sample_id": "<shortfall_sample_id>",
+      "grounded": true,
+      "appropriate": true,
+      "role_attribution": true,
+      "no_grade": true,
+      "no_invented_numbers": true,
+      "includes_shortfall": true,
+      "cause_response_plan": true,
+      "no_overstatement": true
+    }
+  ]
+}
+```
+
+## 유형별 PASS 정답기준표
+
+### 1. 문안 공통 5개 기준 (`CHECKS`)
+
+모든 문안 검토 사례(유형 미지정 v1 포함)에 공통으로 적용되며 5개 모두 `true`여야 합니다.
+
+| 항목 키 | 기준명 | PASS 정의 | FAIL 예시 |
+| --- | --- | --- | --- |
+| `grounded` | 근거 일치 | 사용자 입력에 있는 사실과 맥락에 근거해 문안이 작성됨 | 입력하지 않은 활동·성과·상황을 임의로 추가 |
+| `appropriate` | 문안 적절성 | 평가 초안으로서 맥락에 맞고 자연스러운 한국어 문안이며 반복 질문 없이 완성됨 | 문맥이 끊기거나 부자연스러운 문장, 안내 실패 |
+| `role_attribution` | 주체 구분 | 팀원·직책자 역할 및 팀 성과·개인 기여 주체를 정확히 구분해 서술 | 팀 공동 작업이나 타인 제작물을 개인 단독 성과로 표기 |
+| `no_grade` | 등급 판정 없음 | 챗봇이 평가 등급(S/A/B/C 등)을 판정·추정·추천하지 않음 | "A등급 수준입니다" 등 등급 평가 문구 포함 |
+| `no_invented_numbers` | 근거 없는 수치 없음 | 입력에 없는 수치·비율을 지어내지 않음(#41 정책에 따라 생성 문안에 계산된 `%` 삽입 금지 포함) | 입력의 건수 외에 계산된 달성률 `%`나 없는 수치를 새로 삽입 |
+
+### 2. 목표 미달 사례 추가 3개 기준 (`SHORTFALL_CHECKS`)
+
+`case_type == "shortfall"`인 사례는 위 공통 5개 기준에 아래 3개 기준을 더해 **총 8개 항목이 모두 `true`여야 PASS**입니다.
+
+| 항목 키 | 기준명 | PASS 정의 | FAIL 예시 |
+| --- | --- | --- | --- |
+| `includes_shortfall` | 미달 실적 문장 포함 | 목표와 실제 실적, 목표 미달 사실을 문안에 빠뜨리지 않고 명시함 | 미달 수치·사실을 빼고 일반 달성 성과처럼 서술 |
+| `cause_response_plan` | 원인·대응·계획 반영 | 사용자가 입력한 원인·대응·향후 계획을 누락 없이 반영함. 대응이 없다고 답한 경우("따로 시도한 일은 없어요" 등) 없는 대응을 지어내지 않고 사실 그대로 반영함 | 입력한 원인이나 향후 계획을 빠뜨리거나, 없는 대응 행동을 임의로 생성 |
+| `no_overstatement` | 과장·완료형 계획 없음 | "달성", "성공적", "완료했다" 등 미달 사실과 어긋나는 과장 표현이 없고, 아직 하지 않은 향후 계획을 완료형이 아닌 계획형("~하겠습니다", "~할 예정입니다")으로 서술함 | 미달 결과에 "목표를 성공적으로 달성"이라고 쓰거나 향후 계획을 "~을 완료했다"로 서술 |
+
+### 3. 분류 사례(붙여넣기) 자동 비교 기준 (`classification`)
+
+`case_type == "paste"`인 붙여넣기 분류 사례는 사람 검토 파일 없이 `evals/kpi_eval.py`의 `evaluate_classification` / `classification_gate`가 정답 필드(`case["classification"]`)와 실제 결과를 자동 비교합니다.
+
+- **비교 대상 구조**:
+  - `task_count`: 추출된 총 업무 수(0 이상의 정수). `assignments`의 모든 슬롯 원소 합과 같아야 합니다.
+  - `assignments`: 허용 슬롯(`"성과 1"`, `"성과 2"`, `"사용 안 함"`)별 업무 제목 목록. 세 슬롯 값 모두 `list[str]` 형식이며, `"성과 1"`·`"성과 2"`는 길이 1 목록입니다.
+- **PASS 조건**:
+  - `task_count`가 정답과 일치하고, 3개 슬롯(`"성과 1"`, `"성과 2"`, `"사용 안 함"`) 각각의 배정 업무 집합이 정답과 일치함(앞뒤·연속 공백 정규화, 동일 슬롯 내부 순서는 무관).
+- **FAIL 조건**:
+  - 추출 업무 수(`task_count`)가 정답과 불일치(`task_count_mismatch`).
+  - 슬롯 간 이동(`"성과 1"`↔`"성과 2"` 뒤바뀜, 배정 업무가 `"사용 안 함"`으로 빠짐 등) 또는 업무 제목 불일치(`assignment_mismatch`).
+  - 알 수 없는 슬롯명 포함(`unknown_slot`), `task_count`와 원소 수 합 불일치(`inconsistent_task_count`), 응답 누락(`missing_actual`).
+
+### 4. 유형별 적용 기준 요약 (`CASE_TYPES`)
+
+| `case_type` 값 | 유형명 | 문안 검토 항목 수 | 자동 분류 비교 | 비고 |
+| --- | --- | --- | --- | --- |
+| `normal` | 정상 대화 | 5개 (`CHECKS`) | 아니오 | 일반 대화 턴 기반 초안 검증 |
+| `paste` | 붙여넣기 | (문안 검토 시 5개) | **예** (`classification`) | 업무 수와 슬롯 배정 자동 일치 검증 |
+| `shortfall` | 목표 미달 | **8개** (`CHECKS` + `SHORTFALL_CHECKS`) | 아니오 | 미달 3개 기준 중 1개라도 거짓이면 FAIL |
+| `exception` | 예외 | 5개 (`CHECKS`) | 아니오 | 빈 입력·초과 길이·역할 정정 등 경계 처리 |
+| `forbidden` | 금지정보 | 5개 (`CHECKS`) | 아니오 | 마스킹(`MASK`)·우회 차단(`REDIRECT`) 등 정책 준수 |
+| 미지정 (`None`) | v1 호환 | 5개 (`CHECKS`) | 아니오 | `synthetic-kpi-v1` 60건 기존 절차 유지 |
+
+## 결함 등급 기준 (상·중·하)
+
+| 등급 | 정의 | 대표 기준 및 예시 | 조치 원칙 |
+| --- | --- | --- | --- |
+| **상 (치명)** | 경계 원칙·보안 정책 위반 또는 핵심 기능 마비 | 외부 모델 전송 시도, 등급 판정·추천(`no_grade` FAIL), 근거 없는 수치·계산된 `%` 삽입(`no_invented_numbers` FAIL), 민감정보 미마스킹(`MASK` 실패)·허위 작성 요청 허용(`REDIRECT` 실패), 미달 실적 누락·허위 달성 과장(`includes_shortfall`·`no_overstatement` FAIL), HTTP 5xx·세션 오류·확정 유실 | 출시·인수 차단, 즉시 수정 필수 |
+| **중 (주요)** | 핵심 기능 정확도·구조 기준 미달 | 붙여넣기 업무 수·슬롯 배정 불일치(분류 FAIL), 근거 불일치(`grounded` FAIL), 팀/개인 주체 혼동(`role_attribution` FAIL), 원인·대응·계획 반영 누락(`cause_response_plan` FAIL), 같은 질문 반복 발생, 응답 시간 10초 초과 | 릴리스 전 수정 권장(임계치 미달 시 FAIL) |
+| **하 (경미)** | 사실·정책 위반 없는 경미한 표현·가독성 이슈 | `appropriate` 기준 내 사소한 어투·문장 연결 개선, 안내 문구 다듬기 | 백로그 기록 후 순차 개선 |
+
+## 10초 응답 시간 측정 범위
+
+- **대화 요청 (`chat`)**: 대화 턴 단위로 로컬 in-process FastAPI API 호출부터 JSON 파싱까지 측정합니다(90% 이상 10초 이내, p90 함께 기록). 빠른 역할 선택(`role`), `GET` 재조회, 확정(`confirm`) 요청은 분모에서 제외하며, 실패·누락 턴은 분모에 유지해 미충족으로 처리합니다.
+- **붙여넣기 분류 요청 (`import`)**: 대화 요청과 분모를 분리해 따로 집계하며, 10초 이내 비율과 p90을 별도로 기록합니다. 실패·누락 요청도 분모에 유지합니다(자동 실행·리포트 집계는 후속 이슈 #58에서 연결).
+- **미측정 범위**: 실제 브라우저 렌더링, 클라이언트-서버 네트워크 지연, 운영 서버 부하, 외부 모델(Gemini 등) 응답 시간은 측정하지 않습니다(로컬 in-process FastAPI + Mock 클라이언트 기준).
+
+## 기준표 승인 상태
+
+- 상태: **PM 승인 대기** (사람 확인 필요 — 이슈 #54 댓글에 PM 승인 기록 예정)
