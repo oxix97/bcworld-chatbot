@@ -30,7 +30,16 @@ FLOW_HEADINGS = (
     "## 7. 종합평가",
     "## 8. 최종 검토",
 )
-STEPS = {str(n) for n in range(1, 9)} | {"부록"}
+STEPS = {str(n) for n in range(1, 9)} | {"부록", "하향"}
+# #70 하향 평가 시연과 역량 7개 행동 기준
+DOWNWARD_HEADING = "## 하향 평가 시연"
+FIRST_STAGE_HEADING = "### 하향 1차: 붙여넣기로 시연"
+SECOND_STAGE_HEADING = "### 하향 2차: 1차 의견과 대화로 시연"
+APPENDIX_HEADING = "## 부록. 대화형으로 시작할 때"
+COMPETENCY_HEADING = "### 역량 7개와 가상 행동 기준"
+DOWNWARD_GRADE_NOTE = "등급은 평가자가 선택합니다. AI는 추천하지 않습니다."
+# 셀프 문체 판정은 tests/integration/test_downward_flows.py와 같은 기준이다.
+SELF_VOICE = re.compile(r"(?<![가-힣])(?:제가|저는|저도|저의)(?![가-힣])")
 TOP_LEVEL = re.compile(r"^(?:export )?(?:async )?(?:function|const|type) ", re.MULTILINE)
 LOCATION = re.compile(r"`(\w+)` L(\d+) · `(.+)`")
 PLACEHOLDER = re.compile(r"\$?\{[^}]*\}")
@@ -105,6 +114,29 @@ def paste_demo_lines() -> list[str]:
     return re.findall(r'"([^"]*)"', found.group(1))
 
 
+def paste_downward_lines() -> list[str]:
+    found = re.search(
+        r"export const PASTE_DOWNWARD_DEMO_EXAMPLE = \[(.*?)\]\.join", MAIN_TSX, re.DOTALL
+    )
+    assert found is not None
+    return re.findall(r'"([^"]*)"', found.group(1))
+
+
+def chips(identifier: str) -> dict[str, str]:
+    return dict(
+        re.findall(r'label: "([^"]+)",\s*text: "([^"]+)"', source_block(identifier))
+    )
+
+
+def section(start: str, end: str) -> str:
+    return GUIDE[GUIDE.index(start) : GUIDE.index(end)]
+
+
+def quoted(text: str) -> str:
+    """서버 응답 문구는 코드 글꼴이 아니라 큰따옴표로 인용한다(대조표는 main.tsx 원문만 싣는다)."""
+    return f'"{text}"'
+
+
 def send(client, key, op, text="", source=""):
     res = client.post(
         URL, json={"key": key, "op": op, "text": text, "source": source}
@@ -122,7 +154,9 @@ def test_gitignore_and_readme_track_user_guide():
 def test_user_guide_follows_demo_flow_order():
     positions = [GUIDE.index(heading) for heading in FLOW_HEADINGS]
     assert positions == sorted(positions)
-    assert positions[-1] < GUIDE.index("## 부록. 대화형으로 시작할 때")
+    # #70 하향 평가 시연은 셀프 평가 8단계 뒤, 부록 앞에 둔다.
+    assert positions[-1] < GUIDE.index(DOWNWARD_HEADING) < GUIDE.index(APPENDIX_HEADING)
+    assert GUIDE.index(FIRST_STAGE_HEADING) < GUIDE.index(SECOND_STAGE_HEADING)
     assert GUIDE.index("## 부록. 대화형으로 시작할 때") < GUIDE.index(TABLE_HEADING)
 
 
@@ -147,7 +181,10 @@ def test_user_guide_quotes_only_compared_screen_strings():
 def test_user_guide_examples_are_virtual_cases():
     demo = json.loads((ROOT / "data" / "demo_examples.json").read_text(encoding="utf-8"))
     # tests/integration에서는 evals 패키지 경로가 잡히지 않아 파일을 직접 실행해 읽는다.
-    corpus_v2 = run_path(str(ROOT / "evals" / "kpi_cases.py"))["corpus_v2"]
+    cases = run_path(str(ROOT / "evals" / "kpi_cases.py"))
+    corpus_v2 = cases["corpus_v2"]
+    # #70 하향 시연 예시는 v3 평가셋의 하향 사례(입력 문장과 가상 1차 의견)에서만 가져온다.
+    downward = [c for c in cases["corpus_v3"]() if c.get("stage") in ("하향 1차", "하향 2차")]
     shortfall_turns = {
         turn
         for case in corpus_v2()
@@ -156,6 +193,8 @@ def test_user_guide_examples_are_virtual_cases():
     }
     allowed = set(paste_demo_lines()) | shortfall_turns
     allowed |= {text for texts in demo.values() for text in texts}
+    allowed |= {turn for case in downward for turn in case["turns"]}
+    allowed |= {case["reference"] for case in downward if case["reference"]}
     lines = example_lines()
     assert set(paste_demo_lines()) <= set(lines)
     assert lines and set(lines) <= allowed
@@ -343,3 +382,152 @@ def test_user_guide_demo_script_reaches_final_review():
     assert f"`{pending[0]} 바로 마무리하기`" in GUIDE
     assert f"`{total - done}개 남음`" in GUIDE
     assert f"`본인 선택 {graded}/{total}`" in GUIDE
+
+
+def test_user_guide_drops_week4_only_expressions():
+    """#70 4주차(셀프 평가·활성 역량 2개) 기준 표현이 남지 않는다."""
+    for old in ("4주차", "활성 역량 2개", "시연 역량 2개", "역량 2개", "이 가이드는 셀프 평가 흐름입니다"):
+        assert old not in GUIDE, old
+
+
+def test_user_guide_lists_seven_competencies_with_criteria():
+    """#70 역량 7개의 이름과 가상 행동 기준이 서버 역량 정의(data/competencies.json)와 같다."""
+    criteria = TestClient(app).get(URL).json()["criteria"]
+    part = section(COMPETENCY_HEADING, "## 7. 종합평가")
+    rows = re.findall(r"^\| ([^|`]+?) \| ([^|`]+?) \|$", part, re.MULTILINE)
+    assert rows[0] == ("역량", "가상 행동 기준")
+    assert rows[1:] == list(criteria["active"].items())
+    assert len(rows[1:]) == 7 and not criteria["inactive"]
+    assert criteria["version"] in part
+    # 역량 화면 오른쪽 카드 제목과 함께 안내한다(문구 자체는 대조표가 확인한다).
+    assert "`행동평가기준 · 예시`" in part
+
+
+def test_user_guide_downward_section_states_scope_and_grade_principle():
+    """#70 하향 평가는 평가자 등급 선택, 배정·열람 권한 범위 밖, 피평가자 이름·사번 미입력을 밝힌다."""
+    assert DOWNWARD_GRADE_NOTE in source_block("DOWNWARD_GRADE_NOTE")
+    part = section(DOWNWARD_HEADING, APPENDIX_HEADING)
+    principles = section("## 시연 범위와 원칙", "## 시연 준비")
+    for phrase in (
+        f"`{DOWNWARD_GRADE_NOTE}`",
+        "`하향 평가 배정·열람 권한은 시연 범위가 아닙니다.`",
+        "`피평가자 이름·사번은 입력하지 마세요.`",
+    ):
+        assert phrase in part, phrase
+    assert f"`{DOWNWARD_GRADE_NOTE}`" in principles
+    assert "`피평가자 이름·사번은 입력하지 마세요.`" in principles
+    # 이슈의 흐름 순서: 역할 → 단계 → 관찰 사례 입력 → 질문 → 초안 확정 → 역량 연결 → 종합 → 최종 검토
+    first = section(FIRST_STAGE_HEADING, SECOND_STAGE_HEADING)
+    order = (
+        "`직책자`",
+        "`하향 1차`",
+        "`예시 불러오기`",
+        "`목표에 미치지 못한 원인은 무엇이었나요?`",
+        "`확정하고 다음으로`",
+        "`역량별 경험 연결`",
+        "`커뮤니케이션 마무리하기`",
+        "`피평가자 · 하향 1차 평가`",
+    )
+    positions = [first.index(token) for token in order]
+    assert positions == sorted(positions)
+
+
+def test_user_guide_first_stage_paste_demo_matches_api():
+    """#70 하향 1차 붙여넣기 시연을 API로 재현하면 가이드의 분류·질문·초안·역량 질문이 나온다."""
+    chip = {**chips("answerChips"), **chips("downwardAnswerChips")}
+    part = section(FIRST_STAGE_HEADING, SECOND_STAGE_HEADING)
+    client = TestClient(app)
+    client.get(URL)
+    send(client, "성과 1", "role", "직책자")
+    assert send(client, "성과 1", "stage", "하향 1차")["stage"] == "하향 1차"
+    data = send(client, "성과 1", "import", "\n".join(paste_downward_lines()))
+    # 분류 결과는 셀프 시연(3단계 표)과 같다.
+    for item in data["imports"]:
+        assert f"| {item['title']} | {item['slot']} |" in GUIDE, item["title"]
+    remaining = sum(
+        item["expected_questions"] for item in data["imports"] if item["slot"] != "사용 안 함"
+    )
+    assert f"`부족한 내용만 답하기 · {remaining}개`" in part
+    # 첫 미달 질문은 화면(shortfallSteps)이 보여 주고, 다음 질문부터 서버 응답이다.
+    turns = []
+    for label in ("사전 안내 지연", "사전 안내 앞당기기"):
+        assert f"`{label}`" in part
+        data = send(client, "성과 2", "chat", chip[label])
+        turns.append(data["review"]["entries"]["성과 2"]["turns"][-1])
+    assert turns[0]["action"] == "ASK" and quoted(turns[0]["reply"]) in part
+    assert turns[1]["action"] == "DRAFT"
+    send(client, "성과 2", "grade", "B")
+    body = send(client, "성과 2", "confirm")["review"]["entries"]["성과 2"]["body"]
+    assert f"> {body}" in part
+    plan = send(client, "성과 1", "confirm")["competency_recommendations"]
+    assert plan["counts"] == {"ready": 0, "ask": 1, "none": 6}
+    chosen = [item["competency"] for item in plan["items"] if item["status"] != "none"]
+    assert chosen == ["문제해결능력"]
+    linked = send(client, "역량 전체", "link_all", "\n".join(chosen))
+    asked = linked["review"]["entries"]["문제해결능력"]["turns"][-1]
+    assert asked["action"] == "ASK" and quoted(asked["reply"]) in part
+    send(client, "문제해결능력", "chat", chip["반복 원인 분석"])
+    send(client, "문제해결능력", "confirm")
+    asked = send(client, "전문성", "link", "", "성과 2")["review"]["entries"]["전문성"]["turns"][-1]
+    assert asked["action"] == "ASK" and quoted(asked["reply"]) in part
+    send(client, "전문성", "chat", chip["업무 기준 대조"])
+    entries = send(client, "전문성", "confirm")["review"]["entries"]
+    assert entries["성과 1"]["status"] == entries["성과 2"]["status"] == "NEEDS_REVIEW"
+    send(client, "성과 1", "confirm")
+    send(client, "성과 2", "confirm")
+    assert send(client, "종합평가", "overall")["overall_scope"]["partial"] is True
+    entries = send(client, "종합평가", "accept")["review"]["entries"]
+    first = next(k for k in entries if k != "종합평가" and entries[k]["status"] != "CONFIRMED")
+    assert f"`{first} 마무리하기`" in part
+    # 하향 초안에는 셀프 문체가 없고, 등급은 평가자가 고른 성과 2에만 있다.
+    bodies = [item["body"] for item in entries.values() if item["body"]]
+    assert len(bodies) == 5 and not any(SELF_VOICE.search(text) for text in bodies)
+    assert {k: item["grade"] for k, item in entries.items() if item["grade"]} == {"성과 2": "B"}
+
+
+def test_user_guide_second_stage_chat_demo_matches_api():
+    """#70 하향 2차: 1차 의견은 참고 자료로만 쓰고, 가이드의 입력 순서대로 질문과 초안이 나온다."""
+    part = section(SECOND_STAGE_HEADING, APPENDIX_HEADING)
+    lines = [
+        line.strip()
+        for lang, content in FENCE.findall(part)
+        if lang == "text"
+        for line in content.splitlines()
+        if line.strip()
+    ]
+    reference, *turns = lines
+    client = TestClient(app)
+    client.get(URL)
+    send(client, "성과 1", "role", "직책자")
+    send(client, "성과 1", "stage", "하향 2차")
+    data = send(client, "성과 1", "reference", reference)
+    assert data["review"]["reference"] == reference
+    assert data["role_change_allowed"] is False
+    copied = reference.split(": ", 1)[1]
+    res = client.post(URL, json={"key": "성과 1", "op": "chat", "text": copied, "source": ""})
+    assert res.status_code == 400 and quoted(res.json()["detail"]) in part
+    for index, turn in enumerate(turns):
+        data = send(client, "성과 1", "chat", turn)
+        last = data["review"]["entries"]["성과 1"]["turns"][-1]
+        if index < len(turns) - 1:
+            assert last["action"] == "ASK" and quoted(last["reply"]) in part, turn
+    assert last["action"] == "DRAFT"
+    body = data["review"]["entries"]["성과 1"]["body"]
+    assert f"> {body}" in part
+    assert copied not in body and not SELF_VOICE.search(body)
+
+
+def test_user_guide_keeps_self_voice_chat_examples_out_of_downward_demo():
+    """#70 대화 예시(가상 예시 · 순서대로 클릭)는 셀프 문체라 하향 시연에 쓰지 않는다고 안내한다."""
+    examples = TestClient(app).get(URL).json()["examples"]
+    texts = {text for items in examples.values() for text in items}
+    assert any(SELF_VOICE.search(text) for text in texts)
+    part = section(DOWNWARD_HEADING, APPENDIX_HEADING)
+    assert "`가상 예시 · 순서대로 클릭`" in part
+    used = {
+        line.strip()
+        for lang, content in FENCE.findall(part)
+        if lang == "text"
+        for line in content.splitlines()
+    }
+    assert not used & texts

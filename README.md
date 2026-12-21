@@ -201,7 +201,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_history table evals/hist
 - [기술 부채 점검](docs/tech-debt.md): 개발 속도·위험 기준 기술 부채 점검 결과
 - [현업 실무자 인터뷰 질문지](docs/interview-questionnaire.md): 성과리뷰 작성 흐름 개선을 위한 실무자 사전 인터뷰 질문지
 - [핵심 기능 F1~F3 정의와 기능 명세 15개 대조표](docs/core-features-spec.md): 핵심 기능 3개 정의와 기능 명세 15개 대조표
-- [중간발표 사용 가이드](docs/user-guide.md): 중간발표 시연 순서(작성 방식 선택 → 최종 검토)별 화면 사용법과 화면 문구 대조표
+- [중간발표 사용 가이드](docs/user-guide.md): 셀프 평가 시연 순서(작성 방식 선택 → 최종 검토)별 화면 사용법, 역량 7개의 가상 행동 기준과 역량별 경험 연결 방법, 직책자 하향 평가(하향 1차 붙여넣기·하향 2차 1차 의견과 대화) 시연 순서, 화면 문구 대조표
 
 ## 현재 한계
 
