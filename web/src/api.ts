@@ -55,6 +55,12 @@ export type ImportItem = {
   expected_questions: number;
   is_shortfall: boolean;
 };
+// 종합평가 반영 범위(#40): 종합 생성 전에는 null입니다.
+export type OverallScope = {
+  items: string[];
+  pending: string[];
+  partial: boolean;
+};
 export type Data = {
   role_change_allowed?: boolean;
   stage?: EvaluationStage;
@@ -84,6 +90,7 @@ export type Data = {
   achievement_rates: Record<string, AchievementRate | null>;
   imports: ImportItem[];
   draft_segments: Record<string, DraftSegment[] | null>;
+  overall_scope: OverallScope | null;
 };
 export class SessionExpired extends Error {}
 

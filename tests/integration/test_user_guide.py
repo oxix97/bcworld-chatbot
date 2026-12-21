@@ -284,6 +284,15 @@ def test_user_guide_demo_script_reaches_final_review():
     assert overall["overall_scope"]["partial"] is True
     assert overall["overall_scope"]["items"] == ["성과 1", "성과 2", "문제해결능력", "전문성"]
     assert len(overall["overall_scope"]["pending"]) == 5
+    # 가이드 7단계 3·4번(#51): 반영 항목 표와 첫 미확정 항목으로 가는 주 버튼.
+    scope = overall["overall_scope"]
+    for key in scope["items"]:
+        assert key in GUIDE, key
+    after = overall["review"]["entries"]
+    # 화면 규칙과 같이 성과·역량 순서에서 확정하지 않은 첫 항목을 고른다.
+    first = next(k for k in after if k != "종합평가" and after[k]["status"] != "CONFIRMED")
+    assert first == "커뮤니케이션"
+    assert f"`{first} 마무리하기`" in GUIDE
     res = client.post(URL, json={"key": "종합평가", "op": "confirm", "text": "", "source": ""})
     assert res.status_code == 400
     final = send(client, "종합평가", "accept")

@@ -41,6 +41,7 @@ import {
   type Experience,
   type ImportItem,
   type ImportSlot,
+  type OverallScope,
 } from "./api";
 import grades from "../../data/grades.json";
 import "./style.css";
@@ -132,6 +133,37 @@ const status = (e: Entry) =>
       : e.body || e.turns.length
         ? "작성 중"
         : "작성 전";
+export type OverallScopeRow = {
+  key: string;
+  evidence: string;
+  reflected: boolean;
+};
+// 종합평가 반영 항목 표(#51): 반영 여부는 서버 overall_scope.items 기준입니다.
+function OverallScopeTable({ rows }: { rows: OverallScopeRow[] }) {
+  return (
+    <article className="overallScope" aria-label="종합 반영 항목">
+      <h5>반영 항목</h5>
+      <table className="factTable">
+        <thead>
+          <tr>
+            <th scope="col">항목</th>
+            <th scope="col">요약에 쓴 근거</th>
+            <th scope="col">반영 여부</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key}>
+              <th scope="row">{row.key}</th>
+              <td>{row.reflected ? row.evidence : "—"}</td>
+              <td>{row.reflected ? "반영" : "미반영"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </article>
+  );
+}
 function ReviewText({
   item,
   label = "셀프 코멘트",
@@ -1473,6 +1505,30 @@ function App() {
   const canSummarize =
     performances.some((k) => entries[k].status === "CONFIRMED") &&
     active.some((k) => entries[k].status === "CONFIRMED");
+  // 종합평가 반영 범위(#51): 반영 여부는 서버 overall_scope만 따릅니다.
+  const scope: OverallScope | null = data.overall_scope ?? null;
+  const scopeKeys = [...performances, ...active];
+  const unfinished = scopeKeys.filter((k) => entries[k].status !== "CONFIRMED");
+  const scopeEvidence = (k: string) => {
+    if (performances.includes(k)) return entries[k].title || "제목 없는 사례";
+    const from = sourceOf(k);
+    return from ? `${from} 경험` : "새 사례";
+  };
+  const scopeRows: OverallScopeRow[] = scope
+    ? scopeKeys.map((k) => ({
+        key: k,
+        evidence: scopeEvidence(k),
+        reflected: scope.items.includes(k),
+      }))
+    : [];
+  // 임시 요약이거나 재검토가 필요한 종합: 미확정 항목이 있으면 첫 항목으로 보내고,
+  // 모두 확정했으면 종합을 다시 만들게 합니다.
+  const overallOpen =
+    key === overall && Boolean(scope?.partial || e.status === "NEEDS_REVIEW");
+  const finishTarget: string | undefined = overallOpen
+    ? unfinished[0]
+    : undefined;
+  const rebuild = overallOpen && !finishTarget;
   function go(k: string, m: AppMode = "chat") {
     choose(k);
     modeTo(m);
@@ -1787,12 +1843,14 @@ function App() {
               : "AI 질문에 답해 주세요. 답하기 어려우면 '이 질문 건너뛰기'를 누르세요."
             : e.status === "NEEDS_REVIEW" && e.body
               ? key === overall
-                ? "근거가 바뀌었습니다. '종합 생성'을 다시 눌러 주세요."
+                ? finishTarget
+                  ? "근거가 바뀌었습니다. 확정하지 않은 항목을 마무리한 뒤 '종합 다시 만들기'를 눌러 주세요."
+                  : "근거가 바뀌었습니다. '종합 다시 만들기'를 눌러 주세요."
                 : "근거가 바뀌었습니다. 문안을 다시 확인하고 확정하세요."
               : e.body
                 ? key === overall
                   ? e.quality === "PARTIAL"
-                    ? "확정한 항목 범위로 만든 임시 요약입니다. 항목을 더 확정한 뒤 다시 생성하거나 '현재 내용으로 완료'를 누르세요."
+                    ? "확정한 항목 범위로 만든 임시 요약입니다. 남은 항목을 마무리한 뒤 종합을 다시 만들거나 '현재 내용으로 완료'를 누르세요."
                     : "초안 패널의 종합 코멘트를 확인하고 '확정하고 다음으로'를 누르세요. 고칠 점은 '직접 수정'을 쓰세요."
                   : e.quality === "PARTIAL"
                     ? "일부 근거로 만든 초안입니다. 아래 입력창에 내용을 보완하거나 '현재 내용으로 완료'를 누르세요."
@@ -2347,11 +2405,11 @@ function App() {
             )}
             {key === overall && (
               <button
-                className="primary"
+                className={e.body ? undefined : "primary"}
                 disabled={!canSummarize}
                 onClick={() => act("overall")}
               >
-                {e.body ? "종합 다시 생성" : "종합 생성"}
+                {e.body ? "종합 다시 만들기" : "종합 생성"}
               </button>
             )}
             {e.turns.map((t, i) => {
@@ -2558,6 +2616,12 @@ function App() {
               {drafting ? draftHeading : ready ? "확정 근거" : "수집 정보"}
               <em className="right">{drafting ? status(e) : questionStage}</em>
             </strong>
+            {drafting && key === overall && scope?.partial && (
+              <p className="amber" role="status">
+                임시 요약입니다. 미반영 항목을 확정한 뒤 종합을 다시 만들면 모든
+                항목이 반영됩니다.
+              </p>
+            )}
             {drafting && (
               <article
                 className={"draftPanel" + (ready ? " confirmedCard" : "")}
@@ -2584,6 +2648,28 @@ function App() {
                         <ArrowRight />
                       </button>
                     )
+                  ) : finishTarget ? (
+                    <>
+                      <button
+                        className="primary"
+                        onClick={() => go(finishTarget)}
+                      >
+                        {finishTarget} 마무리하기 <ArrowRight />
+                      </button>
+                      {e.status !== "NEEDS_REVIEW" && (
+                        <button onClick={() => act("accept")}>
+                          현재 내용으로 완료
+                        </button>
+                      )}
+                    </>
+                  ) : rebuild ? (
+                    <button
+                      className="primary"
+                      disabled={!canSummarize}
+                      onClick={() => act("overall")}
+                    >
+                      종합 다시 만들기 <ArrowRight />
+                    </button>
                   ) : (
                     <button
                       disabled={
@@ -2627,6 +2713,9 @@ function App() {
                   </details>
                 </div>
               </article>
+            )}
+            {drafting && key === overall && scope && (
+              <OverallScopeTable rows={scopeRows} />
             )}
             {drafting && gradePicker}
             {skill && (
@@ -2715,11 +2804,9 @@ function App() {
                 ))}
               </article>
             )}
-            {e.quality === "PARTIAL" && (
+            {e.quality === "PARTIAL" && key !== overall && (
               <p className="amber">
-                {key === overall
-                  ? "입력한 사례 범위의 임시 요약입니다."
-                  : "일부 근거로 만든 초안입니다. 확인되지 않은 내용은 넣지 않았습니다."}
+                일부 근거로 만든 초안입니다. 확인되지 않은 내용은 넣지 않았습니다.
               </p>
             )}
             {e.feedback.suggestion && (
