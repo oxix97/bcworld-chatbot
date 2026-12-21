@@ -514,6 +514,7 @@ def test_gemini_split_memo_returns_three_grounded_cases(caplog):
                 "result": "누락 3건을 사전에 찾음",
                 "goal": "",
                 "actual": "",
+                "unit": "",
                 "source_quote": "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음",
             },
             {
@@ -525,6 +526,7 @@ def test_gemini_split_memo_returns_three_grounded_cases(caplog):
                 "result": "오배송을 줄임",
                 "goal": "",
                 "actual": "",
+                "unit": "",
                 "source_quote": "- 반품 표식 정비: 회수 기록과 보관 표식을 통일해 오배송을 줄임",
             },
             {
@@ -536,6 +538,7 @@ def test_gemini_split_memo_returns_three_grounded_cases(caplog):
                 "result": "",
                 "goal": "",
                 "actual": "",
+                "unit": "",
                 "source_quote": "- 비품 위치 확인: 창고 선반 라벨 위치만 메모함",
             },
         ],
@@ -612,6 +615,29 @@ def test_gemini_split_memo_empty_and_no_task_memo():
             ],
             "reject": False,
         },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "goal": "40",
+                    "actual": "20",
+                    "unit": "건",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
+        {
+            "cases": [
+                {
+                    "title": "증빙 목록 대조",
+                    "goal": "40",
+                    "unit": "명",
+                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
+                }
+            ],
+            "reject": False,
+        },
         {},
     ],
 )
@@ -627,3 +653,28 @@ def test_gemini_split_memo_blocks_mask_before_transport():
     with pytest.raises(ValueError, match="민감정보"):
         ai.split_memo("- 정산 대조: [가상계좌-9012] 입금 확인")
     assert ai.usage["attempts"] == 0
+
+
+def test_gemini_split_memo_returns_shortfall_goal_actual_unit():
+    memo = "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나 사전 리마인드를 적용함"
+    ai = client_for(
+        {
+            "cases": [
+                {
+                    "title": "설명회 참석자 모집",
+                    "situation": "설명회 참석자 모집",
+                    "action": "사전 리마인드를 적용함",
+                    "result": "목표 30명 중 22명만 참석해 미달했으나",
+                    "goal": "30",
+                    "actual": "22",
+                    "unit": "명",
+                    "source_quote": memo,
+                }
+            ],
+            "reject": False,
+        }
+    )
+    result = ai.split_memo(memo)
+    assert len(result.cases) == 1
+    case = result.cases[0]
+    assert (case.goal, case.actual, case.unit) == ("30", "22", "명")

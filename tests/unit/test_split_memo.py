@@ -6,6 +6,8 @@ from review_chatbot.ai import prompts
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.schemas import SplitCase, SplitResult
 from review_chatbot.ai.splitter import validate_split_result
+from review_chatbot.domain.models import Experience
+from review_chatbot.policies.questions import is_shortfall
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,7 +21,7 @@ def _load_v2_cases(monkeypatch):
 
 def test_prompt_version_is_v8_and_split_prompt_defined():
     assert prompts.VERSION == "v8"
-    for keyword in ("cases", "team_action", "goal", "actual", "source_quote"):
+    for keyword in ("cases", "team_action", "goal", "actual", "unit", "source_quote"):
         assert keyword in prompts.SPLIT
 
 
@@ -74,7 +76,12 @@ def test_split_memo_three_work_items_fields_match_source(memo):
     assert result.cases[2].result == ""
     for case in result.cases:
         assert case.source_quote in memo
-        assert case.goal == "" and case.actual == "" and case.team_action == ""
+        assert (
+            case.goal == ""
+            and case.actual == ""
+            and case.unit == ""
+            and case.team_action == ""
+        )
 
 
 def test_split_memo_distinguishes_self_and_team_actors():
@@ -102,27 +109,42 @@ def test_split_memo_distinguishes_self_and_team_actors():
 
 
 @pytest.mark.parametrize(
-    ("memo", "expected_goal", "expected_actual"),
+    ("memo", "expected_goal", "expected_actual", "expected_unit"),
     [
         (
             "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, 일정 공지가 늦은 원인을 파악함",
-            "30명",
-            "22명",
+            "30",
+            "22",
+            "명",
         ),
         (
             "- 설명회 참석자 모집: 목표 40명 → 실제 28명 참석",
-            "40명",
-            "28명",
+            "40",
+            "28",
+            "명",
         ),
         (
             "- 설명회 참석자 모집: 40명 목표, 28명 달성",
-            "40명",
-            "28명",
+            "40",
+            "28",
+            "명",
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22건 처리",
+            "30",
+            "22",
+            "",
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30 중 22 달성",
+            "30",
+            "22",
+            "",
         ),
     ],
 )
 def test_split_memo_extracts_goal_and_actual_without_invented_pct(
-    memo, expected_goal, expected_actual
+    memo, expected_goal, expected_actual, expected_unit
 ):
     result = MockAIClient().split_memo(memo)
     validate_split_result(result, memo)
@@ -130,6 +152,7 @@ def test_split_memo_extracts_goal_and_actual_without_invented_pct(
     case = result.cases[0]
     assert case.goal == expected_goal
     assert case.actual == expected_actual
+    assert case.unit == expected_unit
     joined = (
         f"{case.title} {case.situation} {case.task} "
         f"{case.team_action} {case.action} {case.result}"
@@ -150,6 +173,7 @@ def test_split_memo_does_not_invent_missing_fields():
     assert case.result == ""
     assert case.goal == ""
     assert case.actual == ""
+    assert case.unit == ""
     assert case.team_action == ""
 
 
@@ -177,8 +201,21 @@ def test_split_memo_kpi_v2_paste_cases(monkeypatch, case_id):
         assert result.cases[2].team_action != ""
         assert result.cases[2].action == ""
     if case_id == "PST-08":
-        assert result.cases[0].goal == "30명"
-        assert result.cases[0].actual == "22명"
+        first = result.cases[0]
+        assert first.goal == "30"
+        assert first.actual == "22"
+        assert first.unit == "명"
+        exp = Experience(
+            situation=first.situation,
+            task=first.task,
+            team_action=first.team_action,
+            action=first.action,
+            result=first.result,
+            goal=first.goal,
+            actual=first.actual,
+            unit=first.unit,
+        )
+        assert is_shortfall(exp) is True
         assert result.cases[2].result == ""
 
 
@@ -224,9 +261,52 @@ def test_split_memo_kpi_v2_exc_08_no_task_memo(monkeypatch):
                     SplitCase(
                         title="설명회 참석자 모집",
                         result="달성률 73%를 기록함",
-                        goal="30명",
-                        actual="22명",
+                        goal="30",
+                        actual="22",
+                        unit="명",
                         source_quote="- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        goal="99",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30명 중 22명만 참석",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30건 중 22건 처리",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        goal="30",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30건 중 22건 처리",
+                    )
+                ]
+            ),
+        ),
+        (
+            "- 설명회 참석자 모집: 목표 30명 중 22건 처리",
+            SplitResult(
+                cases=[
+                    SplitCase(
+                        title="설명회 참석자 모집",
+                        goal="30",
+                        actual="22",
+                        unit="명",
+                        source_quote="- 설명회 참석자 모집: 목표 30명 중 22건 처리",
                     )
                 ]
             ),
