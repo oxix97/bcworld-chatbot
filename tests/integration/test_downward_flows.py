@@ -384,6 +384,25 @@ def test_downward_import_period_ended_result_drafts_polite_sentences():
         assert entry(data)["achievement"] == "차이 3건을 찾았습니다."
 
 
+# '함'으로 끝나는 명사로 끝난 결과 절(가상, #128 재현 단계): '결함'은 명사로 남고 '보관함'(메모체)만 바뀝니다.
+HAM_MEMO = (
+    "- 출력 점검: 피평가자가 시험 출력물을 확인해 원인은 인쇄 결함\n"
+    "- 보관 정리: 피평가자가 서류를 정리해 보관함"
+)
+HAM_BODY = "피평가자는 시험 출력물을 확인해 원인은 인쇄 결함."
+
+
+def test_downward_import_keeps_noun_ending_in_ham():
+    """하향 붙여넣기에서 '결함'으로 끝난 절이 '결했습니다'로 바뀌지 않습니다(#128)."""
+    for stage in ("하향 1차", "하향 2차"):
+        for memo in (HAM_MEMO, HAM_MEMO.replace("결함\n", "결함.\n") + "."):
+            data = send(start(stage), P[0], "import", memo)
+            assert entry(data)["body"] == HAM_BODY
+            assert entry(data)["achievement"] == HAM_BODY
+            assert entry(data, P[1])["body"] == "피평가자는 서류를 정리해 보관했습니다."
+            assert not any("결했습니다" in t for t in texts(data))
+
+
 # 평가자 지원 문장이 든 붙여넣기 메모(가상, #106): 이슈 재현 메모와, 한 줄에 평가자 지원과 피평가자 관찰이 함께 있는 메모
 SUPPORT_MEMO = "가상 대여소 관찰 메모\n- 기준표 공유: 제가 대조 기준표를 만들어 공유함"
 SUPPORT_TEAM = "평가자는 대조 기준표를 만들어 공유했습니다."
