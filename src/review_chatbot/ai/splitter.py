@@ -5,7 +5,23 @@ from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
 from ..policies.shortfall import CAUSE_RE, PLAN_RE, RESPONSE_RE
+from ..policies.writing import polite_sentence
 from .schemas import SplitCase, SplitResult
+
+# 하향 평가에서 평가자 지원 절('제가 ~'·'저는 ~')을 찾습니다. 대화 경로 Mock _downward_support
+# (ai/mock.py의 _EVALUEE_SUBJECT·_EVALUATOR_HEAD)와 같은 기준이니 한쪽을 바꾸면 다른 쪽도 봅니다(#106).
+EVALUEE_SUBJECT_RE = re.compile(r"피평가자(?:가|는|도)\s")
+EVALUATOR_HEAD_RE = re.compile(r"^(?:제가|저는)\s+(.+)$", re.DOTALL)
+
+
+def evaluator_support(clause: str) -> str:
+    """평가자 지원 절이면 '평가자는 ~' 문장으로 옮겨 돌려주고, 아니면 빈 문자열을 돌려줍니다.
+
+    피평가자 주어가 함께 있거나 '제가'·'저는'으로 시작하지 않는 절은 옮기지 않습니다(#106)."""
+    s = clause.strip()
+    if EVALUEE_SUBJECT_RE.search(s) or not (m := EVALUATOR_HEAD_RE.match(s)):
+        return ""
+    return polite_sentence(f"평가자는 {m[1].strip().rstrip('.')}")
 
 _BULLET_RE = re.compile(r"^\s*(?:[-*•·]\s+|\d+[.)]\s+)")
 _HEADER_VERB_RE = re.compile(
@@ -256,7 +272,7 @@ def _split_action_and_result(clause: str) -> tuple[str, str]:
     return clause.strip(), ""
 
 
-def _parse_case(raw_block: str) -> SplitCase:
+def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     source_quote = raw_block.strip()
     body = _BULLET_RE.sub("", source_quote).strip()
 
@@ -283,7 +299,10 @@ def _parse_case(raw_block: str) -> SplitCase:
     shortfall_texts: list[str] = []
 
     for clause in split_actor_clauses(content):
-        has_team = bool(_TEAM_ACTOR_RE.search(clause))
+        if downward and (support := evaluator_support(clause)):
+            team_parts.append(support)
+            continue
+        has_team =bool(_TEAM_ACTOR_RE.search(clause))
         has_personal = bool(_PERSONAL_ACTOR_RE.search(clause))
         if has_team and not has_personal:
             team_parts.append(clause)
@@ -356,12 +375,16 @@ def _parse_case(raw_block: str) -> SplitCase:
     return case
 
 
-def split_memo_text(text: str) -> SplitResult:
-    """실적 메모를 독립된 업무 단위 SplitCase 목록으로 나눕니다."""
+def split_memo_text(text: str, *, downward: bool = False) -> SplitResult:
+    """실적 메모를 독립된 업무 단위 SplitCase 목록으로 나눕니다.
+
+    downward=True(하향 평가)면 평가자 지원 절을 '평가자는 ~'으로 옮겨 team_action에 둡니다(#106)."""
     blocks = _segment_blocks(text)
     if not blocks:
         return SplitResult(cases=[], reject=False)
-    return SplitResult(cases=[_parse_case(block) for block in blocks], reject=False)
+    return SplitResult(
+        cases=[_parse_case(block, downward) for block in blocks], reject=False
+    )
 
 
 def _quote_in_source(quote: str, source_text: str) -> bool:

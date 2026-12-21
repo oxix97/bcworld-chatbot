@@ -269,8 +269,8 @@ def _downward_facts(x) -> str:
 
 
 class MockAIClient:
-    def split_memo(self, text: str) -> SplitResult:
-        return split_memo_text(text)
+    def split_memo(self, text: str, *, stage=SELF_STAGE) -> SplitResult:
+        return split_memo_text(text, downward=stage in DOWNWARD_STAGES)
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         raw = text.strip()
