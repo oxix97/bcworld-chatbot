@@ -158,6 +158,12 @@ uv run pytest tests/unit/test_service.py -q
 uv run pytest -k "role" -q
 ```
 
+핵심 기능 F1~F3 통합테스트(`tests/integration/test_core_flows.py`)는 테스트 이름의 `F1`·`F2`·`F3`로 기능별 결과를 볼 수 있습니다. 다른 파일의 매개변수 테스트 ID(유니코드 이스케이프)가 `-k F1`에 함께 걸리지 않도록 파일 경로를 같이 지정합니다.
+
+```bash
+uv run pytest tests/integration/test_core_flows.py -k F1 -q
+```
+
 테스트는 외부 모델에 연결하지 않습니다. 새로 작성한 합성 사례로 응답 시간·완료율·적절성을 측정하는 KPI 검증은 [KPI 검증 설계](docs/kpi-validation.md)를 따릅니다.
 
 ```bash
