@@ -5,9 +5,11 @@ import {
   PanelLeft,
   Search,
   BrainCog,
-  ClipboardList,
+  FileText,
+  MessageSquare,
+  ChevronDown,
   ArrowRight,
-  UserPen,
+  ArrowLeft,
   Info,
   SendHorizontal,
   Bot,
@@ -22,6 +24,25 @@ import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
 const writingRoles = ["팀원", "직책자"] as const;
+export type StartMethod = "paste" | "chat";
+export type AppMode = "home" | "paste" | "chat" | "edit" | "final";
+
+export type StartScreenProps = {
+  role: string;
+  roleChangeAllowed: boolean | undefined;
+  disabled: boolean;
+  roleDisabled: boolean;
+  onRoleChange: (nextRole: string) => void;
+  onSelectStartMethod: (method: StartMethod) => void;
+};
+
+export type PasteHandoffProps = {
+  startMethod: StartMethod | null;
+  role: string;
+  disabled: boolean;
+  onBackToHome: () => void;
+  onSwitchToChat: () => void;
+};
 const hasWork = (data: Data) =>
   data.role_change_allowed === false ||
   Object.keys(data.review.experiences).length > 0;
@@ -57,9 +78,161 @@ function formatted(item: Entry) {
     .filter(Boolean)
     .join("\n\n");
 }
+function StartScreen({
+  role,
+  roleChangeAllowed,
+  disabled,
+  roleDisabled,
+  onRoleChange,
+  onSelectStartMethod,
+}: StartScreenProps) {
+  return (
+    <section className="welcome">
+      <i>
+        <BrainCog />
+      </i>
+      <strong>어떤 방식으로 역량리뷰를 시작할까요?</strong>
+      <p>
+        기존 업무 자료를 한 번에 정리하거나, AI 질문에 답하며 셀프 평가
+        코멘트 초안을 작성할 수 있습니다.
+      </p>
+      {roleChangeAllowed !== undefined && (
+        <>
+          <label className="roleBar">
+            <span>작성 역할</span>
+            <select
+              aria-label="작성 역할"
+              value={role}
+              disabled={roleDisabled}
+              onChange={(event) => onRoleChange(event.target.value)}
+            >
+              {writingRoles.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+          <small className="roleHint">
+            질문 흐름만 바뀌며 시연의 평가 기준은 동일합니다.
+          </small>
+        </>
+      )}
+      <div className="methodGrid" role="group" aria-label="작성 방식 선택">
+        <button
+          type="button"
+          className="methodCard recommended"
+          disabled={disabled}
+          aria-label="기존 실적 자료로 시작하기 (추천)"
+          onClick={() => onSelectStartMethod("paste")}
+        >
+          <div className="methodTop">
+            <i>
+              <FileText />
+            </i>
+            <em className="recommendBadge">추천</em>
+          </div>
+          <strong>기존 실적 자료로 시작하기</strong>
+          <p>
+            업무일지·주간보고 같은 기존 메모를 붙여넣으면, AI가 업무별로
+            나누고 부족한 내용만 질문합니다.
+          </p>
+          <span className="methodAction">
+            자료로 시작하기 <ArrowRight />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="methodCard"
+          disabled={disabled}
+          aria-label="AI와 대화하며 시작하기"
+          onClick={() => onSelectStartMethod("chat")}
+        >
+          <div className="methodTop">
+            <i>
+              <MessageSquare />
+            </i>
+            <em>대화형</em>
+          </div>
+          <strong>AI와 대화하며 시작하기</strong>
+          <p>
+            {role === "직책자"
+              ? "AI 질문에 차례대로 답하며 팀이 한 일과 본인의 판단·조치를 구분해 초안을 작성합니다."
+              : "정리해 둔 자료가 없어도 AI 질문에 답하며 직접 수행한 업무와 성과를 초안으로 정리합니다."}
+          </p>
+          <span className="methodAction">
+            대화로 시작하기 <ArrowRight />
+          </span>
+        </button>
+      </div>
+      <details className="note scopeNotice">
+        <summary>
+          <Info />
+          <span>시연 범위 안내</span>
+          <small>가상 사례 전용 · 현재 웹 세션 임시 보관</small>
+          <ChevronDown className="chevron" />
+        </summary>
+        <div className="scopeBody">
+          <p>
+            작성 역할은 질문 흐름만 바꿉니다. 실제 조직, 사내 계정 인증,
+            평가 권한을 확인하지 않습니다. 가상 사례만 입력하세요.
+          </p>
+          <p>
+            작성 내용은 현재 웹 세션에만 임시 보관합니다. 외부 DB를 사용하지
+            않으며 Lemonbase·Works 연동이나 실제 평가 제출을 지원하지
+            않습니다.
+          </p>
+          <p>
+            세션이 유효하면 같은 브라우저에서 새로고침 후에도 내용이 남을 수
+            있습니다. 세션 만료나 서버 재시작 후에는 복구할 수 없으니, 필요한
+            문안은 미리 복사하세요.
+          </p>
+        </div>
+      </details>
+    </section>
+  );
+}
+function PasteHandoff({
+  startMethod,
+  role,
+  disabled,
+  onBackToHome,
+  onSwitchToChat,
+}: PasteHandoffProps) {
+  return (
+    <section
+      className="welcome pasteHandoff"
+      data-start-method={startMethod ?? ""}
+    >
+      <i>
+        <FileText />
+      </i>
+      <strong>기존 실적 자료로 시작하기를 선택했습니다</strong>
+      <p>
+        작성 역할 · {role}. 기존 실적 붙여넣기 입력 화면은 다음 단계(#45)에서
+        연결됩니다. 지금은 AI와 대화하며 바로 초안을 작성하거나 방식 선택으로
+        돌아갈 수 있습니다.
+      </p>
+      <div className="handoffActions">
+        <button
+          type="button"
+          className="primary"
+          disabled={disabled}
+          onClick={onSwitchToChat}
+        >
+          AI와 대화하며 시작하기 <ArrowRight />
+        </button>
+        <button type="button" disabled={disabled} onClick={onBackToHome}>
+          <ArrowLeft /> 작성 방식 다시 선택
+        </button>
+      </div>
+    </section>
+  );
+}
 function App() {
   const [data, set] = useState<Data>(),
-    [mode, modeTo] = useState("home"),
+    [mode, modeTo] = useState<AppMode>("home"),
+    [startMethod, setStartMethod] = useState<StartMethod | null>(null),
     [key, choose] = useState("성과 1"),
     [input, type] = useState(""),
     [edit, write] = useState(""),
@@ -99,10 +272,11 @@ function App() {
     count,
   } = data;
   const keys = Object.keys(entries),
-    skills = [...Object.keys(criteria.active).reverse(), ...criteria.inactive],
     e = entries[key],
     x = experiences[e.source],
     home = mode === "home",
+    pasting = mode === "paste",
+    startScreen = home || pasting,
     editing = mode === "edit",
     final = mode === "final",
     skill = key in criteria.active;
@@ -141,13 +315,21 @@ function App() {
   const canSummarize =
     performances.some((k) => entries[k].status === "CONFIRMED") &&
     active.some((k) => entries[k].status === "CONFIRMED");
-  function go(k: string, m = "chat") {
+  function go(k: string, m: AppMode = "chat") {
     choose(k);
     modeTo(m);
     type("");
     msg("");
     write(entries[k].body);
     if (window.innerWidth < 900) toggle(true);
+  }
+  function selectStartMethod(method: StartMethod) {
+    setStartMethod(method);
+    go("성과 1", method === "paste" ? "paste" : "chat");
+  }
+  function backToStartMethod() {
+    setStartMethod(null);
+    go("성과 1", "home");
   }
   async function act(op: string, text = "", source = "", k = key) {
     if (busy) return;
@@ -166,6 +348,7 @@ function App() {
       if (op === "chat") type("");
       if (op === "reset") {
         setExpired(false);
+        setStartMethod(null);
         go("성과 1", "home");
         search("");
         toggle(window.innerWidth < 900);
@@ -205,7 +388,21 @@ function App() {
     }
   }
   const hasReview = hasWork(data);
-  const layout = home ? "home" : editing ? "edit" : final ? "final" : "chat";
+  const layout = home
+    ? "home"
+    : pasting
+      ? "paste"
+      : editing
+        ? "edit"
+        : final
+          ? "final"
+          : "chat";
+  const mockBadgeLabel =
+    data.provider === "mock"
+      ? preview
+        ? "Mock · 화면 미리보기"
+        : `${data.model} · 시연`
+      : `${data.model}${data.level ? ` ${data.level}` : ""}`;
   const index = keys.indexOf(key);
   const next = [...keys.slice(index + 1), ...keys.slice(0, index)].find(
     (k) => entries[k].status !== "CONFIRMED" || entries[k].proposal,
@@ -277,12 +474,12 @@ function App() {
               ? confirm(
                   "현재 세션의 작성 내용을 모두 지우고 새로 시작할까요?",
                 ) && act("reset")
-              : go("성과 1")
+              : backToStartMethod()
           }
         >
           ＋ 새 리뷰 작성
         </button>
-        {home ? (
+        {startScreen ? (
           <>
             <label className="search">
               <Search />
@@ -373,8 +570,11 @@ function App() {
           </>
         )}
         <footer>
-          <span className="right blue">셀프 전용</span>● 작성 역할 · {role} ·{" "}
-          {data.model} {data.level}
+          <span className="modeBadge" data-provider={data.provider}>
+            <span className="dot" aria-hidden="true" />
+            {mockBadgeLabel}
+          </span>
+          <small className="footerMeta">셀프 전용 · 작성 역할 {role}</small>
           {data.provider === "gemini" && (
             <details>
               <summary>세션 API 사용량</summary>시도 {data.usage.attempts}회 ·
@@ -398,11 +598,13 @@ function App() {
           <strong>
             {home
               ? "역량리뷰 작성 시작"
-              : editing
-                ? key + " 코멘트 개선"
-                : final
-                  ? "전체 코멘트 검토"
-                  : key + (ready ? " · 완료" : " 작성")}
+              : pasting
+                ? "기존 실적 자료로 시작"
+                : editing
+                  ? key + " 코멘트 개선"
+                  : final
+                    ? "전체 코멘트 검토"
+                    : key + (ready ? " · 완료" : " 작성")}
           </strong>
           {final ? (
             <button disabled={!complete} onClick={() => finish(true)}>
@@ -410,15 +612,11 @@ function App() {
             </button>
           ) : (
             <small className="pill">
-              {home
-                ? "시연용 평가"
-                : editing
-                  ? "등급 미변경"
-                  : "작성 역할 · " + role}
+              {editing ? "등급 미변경" : "작성 역할 · " + role}
             </small>
           )}
         </header>
-        {!home && (
+        {!startScreen && (
           <div className="guide">
             <ol className="steps" aria-label="작성 단계">
               {stages.map(({ label, list }, i) => {
@@ -510,71 +708,22 @@ function App() {
           </div>
         )}
         {home ? (
-          <section className="welcome">
-            <i>
-              <BrainCog />
-            </i>
-            <strong>어떤 역량리뷰를 작성하시겠습니까?</strong>
-            <p>
-              본인의 업무 수행 경험과 행동 사례를 이야기해 주시면, AI가 역량별
-              행동평가기준에 맞춰 객관적인 셀프 평가 코멘트로 정리해 드립니다.
-            </p>
-            {data.role_change_allowed !== undefined && (
-              <label>
-                작성 역할{" "}
-                <select
-                  aria-label="작성 역할"
-                  value={role}
-                  disabled={writingPaused || !data.role_change_allowed}
-                  onChange={(event) => void act("role", event.target.value)}
-                >
-                  {writingRoles.map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <button
-              className="start"
-              disabled={busy || expired}
-              onClick={() => go("성과 1")}
-            >
-              <i>
-                <UserPen />
-              </i>
-              <div>
-                <strong>셀프 평가 시작하기</strong>　<em>본인 작성</em>
-                <p>
-                  {lead
-                    ? "팀이 한 일과 본인이 직접 내린 판단·조치를 구분해 코멘트를 작성합니다."
-                    : "직접 수행한 업무를 바탕으로 성과와 역량 코멘트를 작성합니다."}
-                </p>
-              </div>
-              <ArrowRight />
-            </button>
-            <article className="note">
-              <Info />
-              <div>
-                시연 범위 안내
-                <p>
-                  작성 역할은 질문 흐름만 바꿉니다. 실제 조직, 사내 계정 인증,
-                  평가 권한을 확인하지 않습니다. 가상 사례만 입력하세요.
-                </p>
-                <p>
-                  작성 내용은 현재 웹 세션에만 임시 보관합니다. 외부 DB를
-                  사용하지 않으며 Lemonbase·Works 연동이나 실제 평가 제출을
-                  지원하지 않습니다.
-                </p>
-                <p>
-                  세션이 유효하면 같은 브라우저에서 새로고침 후에도 내용이 남을
-                  수 있습니다. 세션 만료나 서버 재시작 후에는 복구할 수 없으니,
-                  필요한 문안은 미리 복사하세요.
-                </p>
-              </div>
-            </article>
-          </section>
+          <StartScreen
+            role={role}
+            roleChangeAllowed={data.role_change_allowed}
+            disabled={busy || expired}
+            roleDisabled={writingPaused || !data.role_change_allowed}
+            onRoleChange={(nextRole) => void act("role", nextRole)}
+            onSelectStartMethod={selectStartMethod}
+          />
+        ) : pasting ? (
+          <PasteHandoff
+            startMethod={startMethod}
+            role={role}
+            disabled={busy || expired}
+            onBackToHome={backToStartMethod}
+            onSwitchToChat={() => selectStartMethod("chat")}
+          />
         ) : final ? (
           <section>
             <button
@@ -868,7 +1017,7 @@ function App() {
             <div ref={end} />
           </section>
         )}
-        {(home || (mode === "chat" && key !== overall)) && (
+        {mode === "chat" && key !== overall && (
           <div className="composer">
             <form
               onSubmit={(ev) => {
@@ -879,13 +1028,13 @@ function App() {
               <textarea
                 disabled={writingPaused}
                 maxLength={3000}
-                rows={home ? 2 : 1}
+                rows={1}
                 placeholder={
-                  home
-                    ? lead
+                  e.turns.length
+                    ? "추가 행동 사례나 정정 내용을 입력해 주세요…"
+                    : lead
                       ? "본인이 직접 내린 판단이나 취한 조치를 입력해 주세요."
-                      : "작성할 역량이나 수행한 업무 경험을 입력해 주세요."
-                    : "추가 행동 사례나 정정 내용을 입력해 주세요…"
+                      : "수행한 업무 경험을 입력해 주세요."
                 }
                 value={input}
                 onChange={(ev) => type(ev.target.value)}
@@ -904,42 +1053,16 @@ function App() {
                 전송 <SendHorizontal />
               </button>
             </form>
-            {home && (
-              <small>
-                Enter로 전송 · Shift + Enter로 줄바꿈　 AI는 평가 등급을
-                확정하지 않습니다.
-              </small>
-            )}
+            <small>
+              Enter로 전송 · Shift + Enter로 줄바꿈　 AI는 평가 등급을 확정하지
+              않습니다.
+            </small>
           </div>
         )}
       </main>
-      <aside ref={sidebar}>
-        {home ? (
-          <>
-            <strong>
-              역량리뷰 작성 현황<span className="pill right">대기 중</span>
-            </strong>
-            <article className="empty">
-              <i>
-                <ClipboardList />
-              </i>
-              아직 선택된 평가가 없습니다
-              <p>
-                셀프 평가를 시작하면 공통 역량 항목과 행동평가기준, 코멘트
-                초안이 이곳에 표시됩니다.
-              </p>
-            </article>
-            <h5>예정된 공통 역량 항목 (7개)</h5>
-            {skills.map((k, i) => (
-              <div key={k} className="row">
-                <small className="right">
-                  {entries[k] ? "작성 가능" : "준비 중"}
-                </small>
-                {i + 1}. {k}
-              </div>
-            ))}
-          </>
-        ) : final ? (
+      {!startScreen && (
+        <aside ref={sidebar}>
+          {final ? (
           <>
             <strong>완료 조건 체크리스트</strong>
             {[
@@ -1063,16 +1186,15 @@ function App() {
             )}
           </>
         )}
-        <article className="bottom">
-          {home
-            ? "역할은 질문 흐름에만 반영됩니다. 시연의 평가 기준은 동일합니다."
-            : editing
+          <article className="bottom">
+            {editing
               ? "작성자 선택 등급 · " + gradeLabel(key, e.grade)
               : final
                 ? "작성 완료는 이 화면의 검토 상태이며 실제 평가 제출이 아닙니다."
                 : "셀프 평가에서는 본인이 직접 수행한 행동과 기여도를 중심으로 정리합니다."}
-        </article>
-      </aside>
+          </article>
+        </aside>
+      )}
     </div>
   );
 }
