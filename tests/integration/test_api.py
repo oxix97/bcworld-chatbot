@@ -35,8 +35,11 @@ def test_web():
             run(P[i], "confirm")
         run(C[i], "grade", "A")
         run(C[i], "confirm")
-    run(O, "overall")
-    assert run(O, "confirm")["count"] == 2
+    # 성과 2개와 역량 2개만 확정했으므로 종합은 임시(PARTIAL)이고 '확정'은 거절됩니다.
+    overall = run(O, "overall")["review"]["entries"][O]
+    assert overall["quality"] == "PARTIAL"
+    run(O, "confirm", expected=400)
+    assert run(O, "accept")["count"] == 2
     result = run(P[1], text=EXAMPLES[1][1])
     assert result["count"] == 1
     assert result["review"]["entries"][O]["status"] == "NEEDS_REVIEW"

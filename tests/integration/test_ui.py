@@ -12,7 +12,8 @@ def test_demo(iteration):
     def click(label):
         next(b for b in a.button if b.label == label).click().run()
         assert not a.exception and all(
-            "부분 초안" in w.value or "연결 항목" in w.value for w in a.warning
+            "부분 초안" in w.value or "연결 항목" in w.value or "임시 요약" in w.value
+            for w in a.warning
         ), [w.value for w in a.warning]
 
     def page(k):
@@ -37,9 +38,15 @@ def test_demo(iteration):
         click("취소")
         click("문안 확정")
         assert a.session_state["review"].count == i + 1
+    def complete_partial_overall():
+        # 성과 2개·역량 2개만 확정했으므로 종합은 임시 요약이고 '문안 확정' 대신 '현재 내용으로 완료'만 나옵니다.
+        assert any("임시 요약" in w.value for w in a.warning)
+        assert not any(b.label == "문안 확정" for b in a.button)
+        click("현재 내용으로 완료")
+
     page(O)
     click("종합 생성")
-    click("문안 확정")
+    complete_partial_overall()
     page(P[1])
     click(EXAMPLES[1][1])
     click("문안 확정")
@@ -47,7 +54,7 @@ def test_demo(iteration):
     click("문안 확정")
     page(O)
     click("종합 생성")
-    click("문안 확정")
+    complete_partial_overall()
     page("최종 검토")
     assert (
         len(a.code) == 5 and "1건" in a.code[-1].value and "2건" not in a.code[-1].value
