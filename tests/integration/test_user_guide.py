@@ -187,6 +187,15 @@ def test_user_guide_notes_downward_answer_chips():
     assert "피평가자가 직접 원인을 파악해" not in GUIDE
 
 
+def test_user_guide_notes_downward_paste_guide_copy():
+    """#115 가이드는 셀프 흐름이지만 하향 단계의 붙여넣기 안내 문구가 피평가자·평가자 기준으로 바뀐다는 점을 알린다."""
+    section = GUIDE[GUIDE.index("## 2. 실적 붙여넣기") : GUIDE.index("## 3. 업무별 분류 확인")]
+    for phrase in ("피평가자가 직접 한 일과 결과", "피평가자가 직접 수행한 행동", "평가자가 등급을 선택"):
+        assert phrase in section, phrase
+    # 대조표는 카드 제목만 대조한다. 하향 안내 문장은 코드 글꼴로 쓰지 않는다.
+    assert "`피평가자가 직접 한 일과 결과`" not in GUIDE
+
+
 def test_user_guide_states_scope_and_grade_principle():
     for phrase in (
         GRADE_NOTE,
