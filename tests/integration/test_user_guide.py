@@ -11,6 +11,7 @@ from runpy import run_path
 
 from fastapi.testclient import TestClient
 
+from review_chatbot.ai.prompts import DOWNWARD_QUESTIONS
 from review_chatbot.api import app
 
 URL = "/api/review"
@@ -422,7 +423,7 @@ def test_user_guide_downward_section_states_scope_and_grade_principle():
         "`직책자`",
         "`하향 1차`",
         "`예시 불러오기`",
-        "`목표에 미치지 못한 원인은 무엇이었나요?`",
+        "`목표에 미치지 못한 원인으로 확인하신 사실은 무엇인가요?`",
         "`확정하고 다음으로`",
         "`역량별 경험 연결`",
         "`커뮤니케이션 마무리하기`",
@@ -448,7 +449,8 @@ def test_user_guide_first_stage_paste_demo_matches_api():
         item["expected_questions"] for item in data["imports"] if item["slot"] != "사용 안 함"
     )
     assert f"`부족한 내용만 답하기 · {remaining}개`" in part
-    # 첫 미달 질문은 화면(shortfallSteps)이 보여 주고, 다음 질문부터 서버 응답이다.
+    # 첫 미달 질문은 화면(shortfallSteps.downwardQuestion)이 서버 DOWNWARD_QUESTIONS와 같은 문구로 보여 주고, 다음 질문부터 서버 응답이다.
+    assert f"`{DOWNWARD_QUESTIONS['원인']}`" in part
     turns = []
     for label in ("사전 안내 지연", "사전 안내 앞당기기"):
         assert f"`{label}`" in part
