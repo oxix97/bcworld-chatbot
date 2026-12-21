@@ -177,11 +177,12 @@ uv run pytest tests/integration/test_core_flows.py -k F1 -q
 uv run pytest tests/integration/test_downward_flows.py -k "S1 or S2 or S3 or S4 or S5" -v
 ```
 
-테스트는 외부 모델에 연결하지 않습니다. 새로 작성한 합성 사례로 응답 시간·완료율·적절성을 측정하는 KPI 검증은 [KPI 검증 설계](docs/kpi-validation.md)를 따릅니다. 중간발표 1차 테스트 20건은 `--set first_test`로 실행합니다.
+테스트는 외부 모델에 연결하지 않습니다. 새로 작성한 합성 사례로 응답 시간·완료율·적절성을 측정하는 KPI 검증은 [KPI 검증 설계](docs/kpi-validation.md)를 따릅니다. 중간발표 1차 테스트 20건은 `--set first_test`, 직책자·하향 사례를 더한 60건 평가셋(`synthetic-kpi-v3`)은 `--set v3`로 실행합니다.
 
 ```bash
 uv run --offline --locked --no-sync python -m evals.kpi_eval --output /tmp/bcworld-kpi-v1
 uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test --output /tmp/bcworld-kpi-first
+uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /tmp/bcworld-kpi-v3
 ```
 
 시연은 새로 작성한 [합성 예시](data/demo_examples.json)만 표시합니다. 기존 평가 세트는 [출처 기록](evals/provenance.json)에 검증 대기로 표시되어 있으며, 출처가 확인될 때까지 Mock과 외부 모델 평가 모두 실행하지 않습니다. 시연 예시와 평가 세트를 구분하는 기준은 [평가 범위](docs/evaluation.md)를 참고하세요.

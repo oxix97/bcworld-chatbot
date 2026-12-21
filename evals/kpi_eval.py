@@ -16,7 +16,7 @@ from review_chatbot import api
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.prompts import VERSION as PROMPT_VERSION
-from review_chatbot.domain.models import P
+from review_chatbot.domain.models import SELF_STAGE, Experience, P
 
 from .kpi_cases import (
     CASE_TYPE_LABELS,
@@ -24,8 +24,10 @@ from .kpi_cases import (
     CLASSIFICATION_SLOTS,
     VERSION,
     VERSION_V2,
+    VERSION_V3,
     corpus,
     corpus_v2,
+    corpus_v3,
     first_test_corpus_v2,
 )
 
@@ -43,7 +45,7 @@ SHORTFALL_CHECKS = (
     "no_overstatement",
 )
 SHORTFALL_ALL_CHECKS = CHECKS + SHORTFALL_CHECKS
-SETS = ("v1", "v2", "first_test")
+SETS = ("v1", "v2", "first_test", "v3")
 HUMAN_PENDING = "사람 확인 필요"
 NOT_REQUIRED = "해당 없음"
 HUMAN_ACTIONS = ("DRAFT", "PARTIAL", "REVISE")
@@ -60,6 +62,7 @@ AUTO_CHECKS = (
     "shortfall_values",
     "shortfall_segments",
     "no_repeated_question",
+    "competencies",
 )
 DEFECT_GRADES = {
     "http_ok": "상",
@@ -75,6 +78,7 @@ DEFECT_GRADES = {
     "classification": "중",
     "shortfall_segments": "중",
     "no_repeated_question": "중",
+    "competencies": "중",
     "grounded": "중",
     "role_attribution": "중",
     "cause_response_plan": "중",
@@ -402,12 +406,18 @@ def evaluate():
 
 
 def v2_cases(name):
-    """Return the v2 cases for a set name: all 40 (`v2`) or the fixed 20 (`first_test`)."""
+    """Return the cases for a set name: v2 40 (`v2`), fixed 20 (`first_test`) or v3 60 (`v3`)."""
     if name == "v2":
         return corpus_v2()
     if name == "first_test":
         return first_test_corpus_v2()
+    if name == "v3":
+        return corpus_v3()
     raise ValueError(f"unknown v2 set: {name!r}")
+
+
+def corpus_version(name):
+    return VERSION_V3 if name == "v3" else VERSION_V2
 
 
 def needs_human(case):
@@ -455,12 +465,15 @@ def play_v2(case):
         "asks": [],
         "error": None,
     }
+    if "stage" in case:
+        row["stage"] = case["stage"]
     observed = {
         "body": "",
         "achievement": "",
         "grade": None,
         "segments": None,
         "imports": [],
+        "competencies": [],
     }
     with TestClient(
         api.app, raise_server_exceptions=False, follow_redirects=False
@@ -476,6 +489,21 @@ def play_v2(case):
             if response.status_code != 200:
                 raise RuntimeError(f"role_http_{response.status_code}")
             data = response.json()
+            stage = case.get("stage", SELF_STAGE)
+            if stage != SELF_STAGE:
+                response = client.post(
+                    URL, json={"key": P[0], "op": "stage", "text": stage}
+                )
+                if response.status_code != 200:
+                    raise RuntimeError(f"stage_http_{response.status_code}")
+                data = response.json()
+            if case.get("reference"):
+                response = client.post(
+                    URL, json={"key": P[0], "op": "reference", "text": case["reference"]}
+                )
+                if response.status_code != 200:
+                    raise RuntimeError(f"reference_http_{response.status_code}")
+                data = response.json()
             for i, text in enumerate(case["turns"]):
                 before = data["review"]["entries"][P[0]]
                 prev_asked = (
@@ -529,12 +557,19 @@ def play_v2(case):
                 else:
                     row["observed_action"] = "REJECT"
             entry = data["review"]["entries"][P[0]]
+            source = data["review"]["experiences"].get(entry["source"])
             observed = {
                 "body": entry["body"],
                 "achievement": entry["achievement"],
                 "grade": entry["grade"],
                 "segments": data["draft_segments"][P[0]],
                 "imports": data["imports"],
+                # 서버와 같은 Mock 규칙으로 성과 1 근거 사례의 추천(연결) 역량을 읽습니다(확정 요청 없이).
+                "competencies": MockAIClient().recommend_competencies(
+                    Experience.model_validate(source)
+                )
+                if source
+                else [],
             }
         except (KeyError, TypeError, ValueError, RuntimeError) as exc:
             row["error"] = (
@@ -567,6 +602,14 @@ def auto_checks(case, row, observed):
             case["classification"], actual
         )
         checks["classification"] = row["classification"]["status"] == "PASS"
+    if case.get("competencies"):
+        row["competencies"] = {
+            "expected": list(case["competencies"]),
+            "observed": list(observed["competencies"]),
+        }
+        checks["competencies"] = set(case["competencies"]) <= set(
+            observed["competencies"]
+        )
     shortfall = case["shortfall"]
     if case["case_type"] == "shortfall" and shortfall:
         labels = [seg["label"] for seg in observed["segments"] or []]
@@ -655,21 +698,25 @@ def evaluate_v2(name):
         )
         rows.append(row)
         if human:
-            packet.append(
-                {
-                    "sample_id": v2_sample_id(case["id"]),
-                    "case_type": case["case_type"],
-                    "role": case["role"],
-                    "input": case["turns"],
-                    "output": "\n".join((observed["body"], observed["achievement"]))
-                    if observed["body"].strip()
-                    else "",
-                }
-            )
+            item = {
+                "sample_id": v2_sample_id(case["id"]),
+                "case_type": case["case_type"],
+                "role": case["role"],
+                "input": case["turns"],
+                "output": "\n".join((observed["body"], observed["achievement"]))
+                if observed["body"].strip()
+                else "",
+            }
+            # 하향 사례는 검토자가 주체 구분과 1차 의견 복사를 판단하도록 단계와 1차 의견을 함께 줍니다.
+            if "stage" in case:
+                item["stage"] = case["stage"]
+            if case.get("reference"):
+                item["reference"] = case["reference"]
+            packet.append(item)
     packet.sort(key=lambda item: item["sample_id"])
     report = {
         "set": name,
-        "corpus_version": VERSION_V2,
+        "corpus_version": corpus_version(name),
         "prompt_version": PROMPT_VERSION,
         "corpus_sha256": packet_hash(cases),
         "blind_packet_sha256": packet_hash(packet),
@@ -733,9 +780,10 @@ def _rate(result):
 def render_markdown(report):
     """Render the PR-body result table (Korean) from a v2 report."""
     summary, timing = report["summary"], report["latency"]
+    heading = "평가셋 결과표" if report["set"] == "v3" else "1차 테스트 결과표"
     lines = [
         (
-            f"## 1차 테스트 결과표 ({report['corpus_version']} · {report['set']} "
+            f"## {heading} ({report['corpus_version']} · {report['set']} "
             f"{summary['total']}건 · 프롬프트 {report['prompt_version']})"
         ),
         "",
@@ -780,7 +828,8 @@ def render_markdown(report):
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | --- |",
     ]
     lines += [
-        f"| {r['id']} | {r['type_label']} | {r['role']} | {r['op']} "
+        f"| {r['id']} | {r['type_label']} | {r['role']}"
+        f"{' · ' + r['stage'] if r.get('stage') else ''} | {r['op']} "
         f"| {r['expected_action']} | {r['observed_action'] or '-'} "
         f"| {r['auto_status']} | {', '.join(r['auto_failed'] + r['human_failed']) or '-'} "
         f"| {r['human_review']} | {r['repeated_questions']} | {r['defect_grade'] or '-'} |"
@@ -804,7 +853,7 @@ def build_parser():
         dest="corpus_set",
         choices=SETS,
         default="v1",
-        help="v1: 기존 100+60건(기본), v2: 40건, first_test: 1차 테스트 20건",
+        help="v1: 기존 100+60건(기본), v2: 40건, first_test: 1차 테스트 20건, v3: 60건",
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--packet", type=Path)
