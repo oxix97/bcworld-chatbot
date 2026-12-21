@@ -129,6 +129,17 @@ class ReviewService:
         x = self.r.experiences.get(e.source)
         return shortfall_policy.segments(e.body, x) if x else None
 
+    def overall_scope(self) -> dict | None:
+        o = self.r.entries[O]
+        if not o.sources:
+            return None
+        pending = [k for k in P + C if k not in o.sources]
+        return {
+            "items": list(o.sources),
+            "pending": pending,
+            "partial": bool(pending),
+        }
+
     def run(self, k, op="chat", text="", source=""):
         if op == "role":
             if text not in WRITING_ROLES:
@@ -427,7 +438,7 @@ class ReviewService:
             safety.validate(d.body, "\n".join(items.values()))
             e.sources = keys
             e.status = "EDITING"
-            e.quality = "SUFFICIENT" if len(keys) == 4 else "PARTIAL"
+            e.quality = "PARTIAL" if self.overall_scope()["partial"] else "SUFFICIENT"
             return self.offer(e, formal(d.body))
         if op in ("confirm", "accept", "edit", "apply", "revise"):
             if k == O and e.status == "NEEDS_REVIEW":
