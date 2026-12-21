@@ -1022,3 +1022,54 @@ def test_competency_questions_share_three_question_limit():
     # 같은 사례로 네 번째 역량을 연결하면 질문하지 않고 부분 상태로 둡니다.
     assert s.run("조직문화개선", "link", source=P[0]) == "PARTIAL"
     assert s.r.experiences[x.id].asked == asked
+
+
+class AllSkills(MockAIClient):
+    """모든 활성 역량을 추천하는 Mock: 역량 개수와 무관하게 전부 확정하기 위한 테스트용."""
+
+    def recommend_competencies(self, x):
+        return list(C)
+
+
+def test_overall_scope_is_none_before_overall():
+    assert ReviewService().overall_scope() is None
+
+
+def test_overall_partial_until_all_items_confirmed_and_regenerated():
+    s = ReviewService(client=AllSkills())
+    for t in ["결산을 개선했어요", "제가 반려 사유를 분석했어요", "누락을 미리 발견했어요"]:
+        s.run(P[0], text=t)
+    s.run(P[0], "confirm")
+    s.run(P[1], text=EXAMPLES[1][0])  # 초안만 두고 확정하지 않음
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "accept")
+
+    s.run(O, "overall")
+    o = s.r.entries[O]
+    first = [P[0], C[0]]
+    assert s.overall_scope() == {
+        "items": first,
+        "pending": [k for k in [*P, *C] if k not in first],
+        "partial": True,
+    }
+    assert (o.status, o.quality) == ("EDITING", "PARTIAL")
+    s.run(O, "accept")
+    assert s.r.entries[O].status == "CONFIRMED"
+
+    # 미확정이던 항목을 확정하면 종합은 재검토, 반영 범위는 다시 만들 때까지 그대로
+    s.run(P[1], "confirm")
+    assert s.r.entries[O].status == "NEEDS_REVIEW"
+    assert s.overall_scope()["pending"][0] == P[1]
+    assert s.overall_scope()["partial"] is True
+    with pytest.raises(ValueError, match="종합을 다시 생성하세요"):
+        s.run(O, "accept")
+
+    for k in C[1:]:
+        s.run(k, "link", source=P[0])
+        s.run(k, "accept")
+    s.run(O, "overall")
+    o = s.r.entries[O]
+    assert s.overall_scope() == {"items": [*P, *C], "pending": [], "partial": False}
+    assert (o.status, o.quality) == ("EDITING", "SUFFICIENT")
+    s.run(O, "confirm")
+    assert s.r.entries[O].status == "CONFIRMED"

@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.prompts import QUESTIONS
 from review_chatbot.api import app
-from review_chatbot.domain.models import GRADES, UNUSED_SLOT, O, P
+from review_chatbot.domain.models import GRADES, UNUSED_SLOT, C, O, P
 from review_chatbot.policies import safety
 
 URL = "/api/review"
@@ -443,3 +443,32 @@ def test_F3_unrelated_case_change_keeps_other_confirmations(cases):
     assert data["review"]["entries"][P[0]]["status"] == "CONFIRMED"
     assert data["review"]["entries"][skill]["status"] == "CONFIRMED"
     assert data["count"] == 1
+
+
+def test_F3_overall_scope_marks_partial_until_pending_items_are_reflected(cases):
+    client = start()
+    assert client.get(URL).json()["overall_scope"] is None
+    data, skill = finish_review(client, cases)
+    first = [P[0], skill]
+    assert data["overall_scope"] == {
+        "items": first,
+        "pending": [k for k in [*P, *C] if k not in first],
+        "partial": True,
+    }
+    assert data["overall_scope"]["items"] == data["review"]["entries"][O]["sources"]
+
+    # 종합 생성 때 미확정이던 성과 2를 확정하면 종합은 재검토로 돌아갑니다.
+    data = send(client, P[1], "accept")
+    assert data["review"]["entries"][O]["status"] == "NEEDS_REVIEW"
+    assert P[1] in data["overall_scope"]["pending"]
+
+    data = send(client, O, "overall")
+    overall = data["review"]["entries"][O]
+    second = [P[0], P[1], skill]
+    assert data["overall_scope"]["items"] == second
+    assert data["overall_scope"]["pending"] == [k for k in C if k != skill]
+    # 역량이 2개 이상이므로 추천 역량 하나만 확정한 종합은 여전히 임시입니다.
+    assert data["overall_scope"]["partial"] is True
+    assert (overall["status"], overall["quality"]) == ("EDITING", "PARTIAL")
+
+    assert client.delete(URL).json()["overall_scope"] is None
