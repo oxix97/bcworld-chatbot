@@ -1090,3 +1090,60 @@ def test_gemini_downward_rejects_self_voice_trait_and_grade(updates):
     with pytest.raises(ValueError):
         s.run(P[0], text="피평가자가 결산 원인을 분석해 누락을 발견했습니다.")
     assert s.r.model_dump() == before
+
+
+def test_gemini_split_memo_carries_shortfall_cause_response_plan():
+    """#95: 분할 응답 스키마에 cause·response·plan이 있고, import가 그대로 사례에 옮긴다."""
+    from review_chatbot.ai.schemas import SplitResult
+
+    props = SplitResult.model_json_schema()["$defs"]["SplitCase"]["properties"]
+    assert {"cause", "response", "plan"} <= set(props)
+
+    memo = (
+        "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, "
+        "일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용함"
+    )
+    payload = {
+        "cases": [
+            {
+                "title": "설명회 참석자 모집",
+                "situation": "설명회 참석자 모집",
+                "action": "일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용함",
+                "result": "목표 30명 중 22명만 참석해 미달했으나",
+                "goal": "30",
+                "actual": "22",
+                "unit": "명",
+                "cause": "일정 공지가 늦은 원인을 파악함",
+                "response": "사전 리마인드를 적용함",
+                "plan": "",
+                "source_quote": memo,
+            }
+        ],
+        "reject": False,
+    }
+    s = ReviewService(client=client_for(payload))
+    assert s.run(P[0], "import", memo) == "IMPORT"
+    item = s.imports_view()[0]
+    assert item["missing_fields"] == ["계획"]
+    x = s.r.experiences[item["id"]]
+    assert (x.cause, x.response, x.plan) == (
+        "일정 공지가 늦은 원인을 파악함",
+        "사전 리마인드를 적용함",
+        "",
+    )
+    assert x.evidence_sources["cause"] == "memo"
+
+
+def test_gemini_split_memo_rejects_ungrounded_shortfall_fields():
+    memo = "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, 사전 리마인드를 적용함"
+    case = {
+        "title": "설명회 참석자 모집",
+        "goal": "30",
+        "actual": "22",
+        "unit": "명",
+        "response": "참석자 99명에게 리마인드를 적용함",
+        "source_quote": memo,
+    }
+    ai = client_for({"cases": [case], "reject": False})
+    with pytest.raises((ValueError, ProviderError)):
+        ai.split_memo(memo)

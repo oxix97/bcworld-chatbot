@@ -217,7 +217,7 @@ def test_user_guide_demo_script_reaches_final_review():
     client = TestClient(app)
     client.get(URL)
     send(client, "성과 1", "import", "\n".join(paste_demo_lines()))
-    for label in ("사전 안내 지연", "개별 안내 재발송", "사전 안내 앞당기기"):
+    for label in ("사전 안내 지연", "사전 안내 앞당기기"):
         assert f"`{label}`" in GUIDE
         send(client, "성과 2", "chat", chip[label])
     draft = send(client, "성과 2", "grade", "B")

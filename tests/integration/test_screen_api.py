@@ -579,7 +579,7 @@ def test_paste_demo_example_imports_cleanly_via_api():
         "실습 안내 설명회 모집",
         "공방 안내문 보관",
     ]
-    assert [item["expected_questions"] for item in imports] == [0, 3, 1]
+    assert [item["expected_questions"] for item in imports] == [0, 2, 1]
     assert [item["is_shortfall"] for item in imports] == [False, True, False]
     assert data["role_change_allowed"] is False
 
