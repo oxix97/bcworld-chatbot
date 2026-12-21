@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -489,6 +490,75 @@ def test_split_memo_downward_moves_named_evaluator_colon_and_topic():
         result = client.split_memo(NAMED_TOPIC_MEMO, stage=stage)
         validate_split_result(result, NAMED_TOPIC_MEMO)
         case = result.cases[0]
-        # 주제형으로 '평가자'를 제목으로 떼지 않고, '제가 ~'(#106)처럼 주어를 뺀 앞부분을 제목으로 씁니다.
-        assert (case.title, case.situation) == ("대조 기준표를 만들어 공유했습니다", "")
+        # 주제형으로 '평가자'를 제목으로 떼지 않습니다. 문장 조각도 제목으로 쓰지 않고, 업무 이름을 만들 수
+        # 없으면 빈 제목으로 둡니다(#130).
+        assert (case.title, case.situation) == ("", "")
         assert (case.action, case.team_action) == ("", NAMED_SUPPORT)
+
+
+# 머리말('업무명:') 없는 붙여넣기 줄의 제목(#130·#131). 행위자·꾸밈말·수치·문장 끝을 떼고 업무 이름만 남기며,
+# 업무 이름을 만들 수 없으면 빈 제목으로 둔다(화면은 초안 제목이나 '업무 수행 내역'). 모두 가상 입력이다.
+# '제가 ~'는 셀프, '피평가자가 ~'는 하향 단계에서 확인한다(하향의 '제가 ~'는 평가자 지원 절, #106).
+SELF_ONLY = (SELF_STAGE,)
+ALL_STAGES = (SELF_STAGE, *DOWNWARD_STAGES)
+
+
+@pytest.mark.parametrize(
+    ("line", "stages", "expected"),
+    [
+        ("- 피평가자가 맡은 가상 반품 처리 목표는 30건이었는데 실제 처리는 22건이었습니다.", DOWNWARD_STAGES, "반품 처리"),
+        ("- 제가 맡은 가상 반품 처리 목표는 30건이었는데 실제 처리는 22건이었습니다.", SELF_ONLY, "반품 처리"),
+        ("- 맡은 가상 반품 처리는 목표 30건 중 22건을 처리했습니다.", ALL_STAGES, "반품 처리"),
+        ("- 담당하는 반품 처리는 목표 30건 중 22건을 처리했습니다.", ALL_STAGES, "반품 처리"),
+        ("- 피평가자가 담당한 반품 목록을 대조해 차이를 찾았습니다.", DOWNWARD_STAGES, "반품 목록 대조"),
+        ("- 제가 반품 목록을 대조해 차이를 찾았습니다.", SELF_ONLY, "반품 목록 대조"),
+        ("- 제가 반품 목록을 대조해 차이 3건을 찾았습니다.", SELF_ONLY, "반품 목록 대조"),
+        ("- 피평가자가 반품 목록을 대조해 차이 3건을 찾았습니다.", DOWNWARD_STAGES, "반품 목록 대조"),
+        ("1. 제가 입고 일지 12건을 정리했습니다.", SELF_ONLY, "입고 일지 정리"),
+        ("제가 대여 신청서를 만들었습니다.", SELF_ONLY, "대여 신청서 작성"),
+        ("- 피평가자는 가상 고객 문의 20건에 답변했습니다.", ALL_STAGES, ""),
+        ("- 제가 직접 했습니다.", SELF_ONLY, ""),
+        ("- 제가 3건을 처리했습니다.", SELF_ONLY, ""),
+    ],
+)
+def test_split_memo_headerless_line_title_is_work_name(line, stages, expected):
+    client = MockAIClient()
+    for stage in stages:
+        result = client.split_memo(line, stage=stage)
+        validate_split_result(result, line)
+        assert [case.title for case in result.cases] == [expected]
+        assert not re.search(r"\d|피평가자|제가|맡은|담당한|습니다", result.cases[0].title)
+
+
+# 주제형('○○는 ~')과 머리말 있는 줄('○○: ~')은 사용자가 적은 업무명을 그대로 제목으로 쓴다(#130 전과 같음).
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("- 가상 반품 처리는 목표 30건 중 22건을 처리했습니다.", ("가상 반품 처리", "가상 반품 처리")),
+        ("- 정산 업무에서는 제가 중복 전표 4건을 찾아 삭제했습니다.", ("정산", "정산")),
+        ("- 맡은바 반품 처리는 목표 30건 중 22건을 처리했습니다.", ("맡은바 반품 처리", "맡은바 반품 처리")),
+        ("- 진행 상황 점검은 제가 주간 목록을 대조해 마쳤습니다.", ("진행 상황 점검", "진행 상황 점검")),
+        ("- 반품 목록 대조: 제가 반품 목록을 대조해 차이 3건을 찾았습니다.", ("반품 목록 대조", "반품 목록 대조")),
+        ("- 반품 처리: 피평가자가 맡은 가상 반품 처리 목표는 30건이었는데 실제 처리는 22건이었습니다.", ("반품 처리", "반품 처리")),
+    ],
+)
+def test_split_memo_topic_and_header_titles_unchanged(line, expected):
+    for stage in (SELF_STAGE, *DOWNWARD_STAGES):
+        result = MockAIClient().split_memo(line, stage=stage)
+        validate_split_result(result, line)
+        assert [(c.title, c.situation) for c in result.cases] == [expected]
+
+
+def test_split_memo_headerless_title_keeps_number_grounding_check():
+    """제목에서 수치를 뺐어도 입력에 없는 수치는 그대로 거절한다(#131)."""
+    line = "- 제가 반품 목록을 대조해 차이 3건을 찾았습니다."
+    result = MockAIClient().split_memo(line)
+    validate_split_result(result, line)
+    case = result.cases[0]
+    assert (case.title, case.result) == ("반품 목록 대조", "차이 3건을 찾았습니다.")
+    for bad in (
+        case.model_copy(update={"title": "반품 목록 5건 대조"}),
+        case.model_copy(update={"result": "차이 5건을 찾았습니다."}),
+    ):
+        with pytest.raises(ValueError, match="수치의 항목과 기간"):
+            validate_split_result(SplitResult(cases=[bad]), line)

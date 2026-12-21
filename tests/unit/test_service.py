@@ -1303,3 +1303,21 @@ def test_overall_partial_until_all_items_confirmed_and_regenerated():
     assert (o.status, o.quality) == ("EDITING", "SUFFICIENT")
     s.run(O, "confirm")
     assert s.r.entries[O].status == "CONFIRMED"
+
+
+def test_headerless_import_still_rejects_invented_draft_number():
+    """머리말 없는 수치 메모는 분류되지만(#131), 입력에 없는 수치가 든 초안은 그대로 거절한다."""
+    line = "- 제가 반품 목록을 대조해 차이 3건을 찾았습니다."
+    s = ReviewService()
+    assert s.run(P[0], "import", line) == "IMPORT"
+    assert s.r.entries[P[0]].title == "반품 목록 대조"
+
+    class InventedNumberDraft(MockAIClient):
+        def generate_performance(self, x, **kw):
+            return Draft(achievement="차이 5건을 찾았습니다.", body="반품 목록을 대조했습니다.")
+
+    s = ReviewService(client=InventedNumberDraft())
+    before = s.r.model_dump()
+    with pytest.raises(ValueError, match="수치의 항목과 기간"):
+        s.run(P[0], "import", line)
+    assert s.r.model_dump() == before
