@@ -1,6 +1,6 @@
 import re
 
-from .grounding import normalized, require_grounded_numbers
+from .grounding import evaluator_voice, normalized, require_grounded_numbers
 
 _GRADE = re.compile(
     r"(?<![A-Za-z])[SABCD](?:[+-])?\s*(?:등급|로\s*(?:평가|판정|추천|채점|부여))"
@@ -114,7 +114,9 @@ def validate(
             raise ValueError(TRAIT_MESSAGE)
         if reference and copies_reference(text, reference):
             raise ValueError(REFERENCE_MESSAGE)
-    require_grounded_numbers(text, facts, previous=previous, correction=correction)
+    # 하향 평가는 원문의 평가자 1인칭을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
+    grounds = f"{facts}\n{evaluator_voice(facts)}" if downward and facts else facts
+    require_grounded_numbers(text, grounds, previous=previous, correction=correction)
     if re.search(r"감소|줄었|줄어들|줄어든|줄였", text):
         observed = re.search(
             r"줄었|줄어들었|줄어든|줄였|감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))",

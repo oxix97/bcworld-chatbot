@@ -158,7 +158,9 @@ class GeminiAIClient:
         if not text.strip():
             return SplitResult(cases=[])
         result = self.ask(SPLIT, {"input": text}, SplitResult, purpose="split")
-        return validate_split_result(result, text)
+        return validate_split_result(
+            result, text, downward=stage in DOWNWARD_STAGES
+        )
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         downward = stage in DOWNWARD_STAGES

@@ -25,6 +25,12 @@ _REPLACEMENT = re.compile(
 )
 
 
+# 하향 평가에서 '제가'·'저는'은 평가자 자신입니다. 평가자 지원 절은 '평가자는 ~'으로 옮겨 쓰므로(#106·#109),
+# 원문의 이 말을 '평가자는'으로 읽은 사본도 근거로 씁니다(#139). '평가자는' 바로 뒤 수치에만 '평가자 …'
+# 항목이 더해지고, 피평가자 문장의 항목은 바뀌지 않습니다.
+_EVALUATOR_SELF = re.compile(r"(?<![가-힣])(?:제가|저는)(?=\s)")
+
+
 def normalized(text):
     return unicodedata.normalize("NFKC", text).replace("−", "-")
 
@@ -62,6 +68,13 @@ def bindings(text):
                 continue
             values.add((token(number.group()), metric(clause[: number.start()]), names))
     return values, periods
+
+
+def evaluator_voice(text):
+    """하향 평가 원문의 '제가'·'저는'을 '평가자는'으로 바꾼 사본을 돌려줍니다(#139).
+
+    평가자가 입력한 수치는 '평가자는 ~' 문장에서만 같은 항목으로 묶이고, 피평가자 문장의 근거로 넓어지지 않습니다."""
+    return _EVALUATOR_SELF.sub("평가자는", text)
 
 
 def unit(value):

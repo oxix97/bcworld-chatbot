@@ -346,7 +346,13 @@ class MockAIClient:
             _correct_count(x, t, n[2])
             x.conflict = False
             return x
-        if n and re.search(r"\d+" + n[2], x.facts) and n[0] not in x.facts:
+        # 하향 평가에서 팀 행동·평가자 지원(team_action)의 수치는 피평가자 수치와 견주지 않습니다(#139).
+        own = (
+            " ".join(filter(None, (x.action, x.result, x.cause, x.response, x.plan)))
+            if stage in DOWNWARD_STAGES
+            else x.facts
+        )
+        if n and re.search(r"\d+" + n[2], own) and n[0] not in own:
             x.conflict = True
             return x
         if (

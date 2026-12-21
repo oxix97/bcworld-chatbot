@@ -1,6 +1,6 @@
 import re
 
-from ..policies.grounding import bindings, normalized, token
+from ..policies.grounding import bindings, evaluator_voice, normalized, token
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
@@ -328,14 +328,19 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         content = body
         situation = ""
 
-    goal, actual, unit = extract_goal_actual(content)
+    clauses = split_actor_clauses(content)
+    # 하향 평가에서 평가자 지원 절의 목표·실적은 피평가자의 목표·실적이 아닙니다(#139).
+    evaluee_clauses = [c for c in clauses if not (downward and evaluator_support(c))]
+    goal, actual, unit = extract_goal_actual(
+        content if len(evaluee_clauses) == len(clauses) else " ".join(evaluee_clauses)
+    )
     task_parts: list[str] = []
     team_parts: list[str] = []
     action_parts: list[str] = []
     result_parts: list[str] = []
     shortfall_texts: list[str] = []
 
-    for clause in split_actor_clauses(content):
+    for clause in clauses:
         if downward and (support := evaluator_support(clause)):
             team_parts.append(support)
             continue
@@ -518,8 +523,12 @@ def _check_field_grounding(
             raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
-def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
-    """분할 추출 결과가 원문 메모의 사실·수치·주체·안전 정책을 지키는지 검증합니다."""
+def validate_split_result(
+    result: SplitResult, source_text: str, *, downward: bool = False
+) -> SplitResult:
+    """분할 추출 결과가 원문 메모의 사실·수치·주체·안전 정책을 지키는지 검증합니다.
+
+    downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139)."""
     if result.reject:
         raise ValueError("실제로 수행한 업무를 입력하세요.")
 
@@ -575,12 +584,20 @@ def validate_split_result(result: SplitResult, source_text: str) -> SplitResult:
         ):
             raise ValueError("제작 주체를 확인하세요.")
 
-        allowed_bindings, allowed_periods = bindings(case.source_quote)
-        quote_body = _BULLET_RE.sub("", case.source_quote).strip()
-        if colon_quote := _COLON_RE.match(quote_body):
-            content_bindings, content_periods = bindings(colon_quote.group(2))
-            allowed_bindings = allowed_bindings | content_bindings
-            allowed_periods = allowed_periods | content_periods
+        allowed_bindings: set[tuple[str, str, frozenset[str]]] = set()
+        allowed_periods: set[str] = set()
+        quotes = [case.source_quote]
+        if downward:
+            quotes.append(evaluator_voice(case.source_quote))
+        for quote in quotes:
+            quote_bindings, quote_periods = bindings(quote)
+            allowed_bindings |= quote_bindings
+            allowed_periods |= quote_periods
+            quote_body = _BULLET_RE.sub("", quote).strip()
+            if colon_quote := _COLON_RE.match(quote_body):
+                content_bindings, content_periods = bindings(colon_quote.group(2))
+                allowed_bindings |= content_bindings
+                allowed_periods |= content_periods
         allowed_numbers = {num for num, _, _ in allowed_bindings}
         _check_quantity_grounding(
             case.goal,
