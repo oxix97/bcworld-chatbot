@@ -982,6 +982,49 @@ const answerChips: Record<string, readonly { label: string; text: string }[]> =
       },
     ],
   };
+// 하향 단계 답변 칩: '제가 …' 문장은 서버가 평가자 지원(팀 행동)으로 분리하므로(#106)
+// 피평가자 관찰 문체로 바꿉니다(#114). 라벨은 셀프 칩과 같고, 나머지 칩은 그대로 씁니다.
+const downwardAnswerChips: Record<
+  string,
+  readonly { label: string; text: string }[]
+> = {
+  ...answerChips,
+  업무: [
+    {
+      label: "담당 배경·과제",
+      text: "맡은 업무는 …이고, 해결해야 했던 과제는 …입니다.",
+    },
+    {
+      label: "협업 상황·역할",
+      text: "당시 상황은 …였고, 피평가자가 맡은 역할은 …입니다.",
+    },
+  ],
+  행동: [
+    {
+      label: "원인 파악·기준 정리",
+      text: "피평가자가 직접 원인을 파악해 확인 기준과 절차를 정리했습니다.",
+    },
+    {
+      label: "항목 대조·공유",
+      text: "피평가자가 항목을 대조해 오류를 확인하고 담당자에게 공유했습니다.",
+    },
+    {
+      label: "우선순위·일정 조율",
+      text: "팀 업무와 구분해 피평가자가 우선순위를 정리하고 일정을 조율했습니다.",
+    },
+  ],
+  default: [
+    {
+      label: "직접 수행한 행동 적기",
+      text: "피평가자가 직접 수행한 구체적인 행동은 …입니다.",
+    },
+    {
+      label: "확인된 결과 적기",
+      text: "그 결과 확인된 변화는 …입니다.",
+    },
+  ],
+};
+
 function ConfirmedEvidenceBox({ items }: { items: ConfirmedEvidenceItem[] }) {
   if (!items.length) return null;
   return (
@@ -1705,7 +1748,9 @@ function App() {
       ? shortfallSteps.find((s) => s.gap === pendingShortfallGap)
       : undefined;
   const currentGap = latestAsked || pendingShortfallGap;
-  const chips = answerChips[currentGap] ?? answerChips.default;
+  // 하향 단계는 피평가자 관찰 문체 칩을 씁니다(#114). 셀프 칩은 그대로입니다.
+  const chipSet = downward ? downwardAnswerChips : answerChips;
+  const chips = chipSet[currentGap] ?? chipSet.default;
   function pickChip(text: string) {
     type(text);
     composer.current?.focus();
