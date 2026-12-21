@@ -1,0 +1,211 @@
+import re
+from pathlib import Path
+
+import pytest
+
+from review_chatbot.ai.splitter import extract_goal_actual
+from review_chatbot.domain.models import Experience, P
+from review_chatbot.policies import safety
+from review_chatbot.policies import shortfall as shortfall_policy
+from review_chatbot.policies.questions import achievement_rate
+from review_chatbot.services.review import ReviewService, experience_facts
+
+ROOT = Path(__file__).resolve().parents[2]
+CAUSE = "원인은 행사 일주일 전에만 공지를 올려 일정 조율이 어려웠던 점이었습니다."
+RESPONSE = "제가 참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락을 했습니다."
+PLAN = "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다."
+SITUATION = "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다"
+
+
+def _shortfall(**updates):
+    fields = {
+        "situation": SITUATION,
+        "goal": "40",
+        "actual": "28",
+        "unit": "명",
+        "cause": CAUSE,
+        "response": RESPONSE,
+        "plan": PLAN,
+        **updates,
+    }
+    return Experience(**fields)
+
+
+def _numbers(text):
+    return set(re.findall(r"\d+(?:\.\d+)?", text))
+
+
+def _kpi(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from evals import kpi_eval
+    from evals.kpi_cases import corpus_v2
+
+    cases = {c["id"]: c for c in corpus_v2() if c["case_type"] == "shortfall"}
+    return cases, kpi_eval
+
+
+def test_goal_actual_sentence_is_canonical_and_parsable():
+    x = _shortfall()
+    sentence = shortfall_policy.goal_actual_sentence(x)
+    assert sentence == (
+        "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표 40명 대비 실적은 28명에 그쳐"
+        " 목표에 미치지 못했습니다."
+    )
+    assert extract_goal_actual(sentence) == ("40", "28", "명")
+    assert "%" not in sentence
+    assert shortfall_policy.goal_actual_sentence(_shortfall(actual="45")) == ""
+    assert shortfall_policy.required_values(_shortfall(actual="45")) is None
+
+
+def test_draft_parts_order_and_empty_response_has_no_response_sentence():
+    labels = [label for label, _ in shortfall_policy.draft_parts(_shortfall())]
+    assert labels == ["목표·실적", "원인", "대응", "계획"]
+    parts = shortfall_policy.draft_parts(_shortfall(response="", empty_response=True))
+    assert [label for label, _ in parts] == ["목표·실적", "원인", "계획"]
+    assert all("따로" not in text and "없" not in text for _, text in parts)
+
+
+@pytest.mark.parametrize(
+    ("plan", "expected"),
+    [
+        ("다음에는 안내 시점을 앞당기겠어요.", "다음에는 안내 시점을 앞당기겠습니다."),
+        ("중간 점검 일정을 미리 배정했습니다.", "중간 점검 일정을 미리 배정하겠습니다."),
+        ("다음 달에 확인표를 적용할 예정이에요.", "다음 달에 확인표를 적용할 예정입니다."),
+        ("앞으로는 사전 안내를 먼저 발송할게요", "앞으로는 사전 안내를 먼저 발송하겠습니다."),
+        ("다음에는 안내를 앞당길게요", "다음에는 안내를 앞당기겠습니다."),
+        ("다음에는 확인표를 만들게요", "다음에는 확인표를 만들겠습니다."),
+    ],
+)
+def test_plan_sentence_never_uses_completed_form(plan, expected):
+    assert shortfall_policy.plan_sentence(plan) == expected
+
+
+def test_polite_keeps_numbers_and_uses_formal_endings():
+    assert shortfall_policy.polite("원인은 공지가 늦었어요") == "원인은 공지가 늦었습니다."
+    assert shortfall_policy.polite("마감 7일 전 공지가 늦었던 점이에요.") == (
+        "마감 7일 전 공지가 늦었던 점입니다."
+    )
+
+
+def test_validate_rejects_shortfall_draft_without_actual_sentence():
+    x = _shortfall()
+    facts = experience_facts(x)
+    with pytest.raises(ValueError, match="목표와 실적"):
+        safety.validate(f"{CAUSE} {RESPONSE} {PLAN}", facts, shortfall=("40", "28"))
+    full = " ".join(text for _, text in shortfall_policy.draft_parts(x))
+    safety.validate(full, facts, shortfall=("40", "28"))
+    safety.validate(f"{CAUSE} {RESPONSE} {PLAN}", facts)  # 비미달 경로는 기존과 같음
+
+
+def test_validate_rejects_overstatement_and_computed_rate():
+    x = _shortfall()
+    facts = experience_facts(x)
+    head = shortfall_policy.goal_actual_sentence(x)
+    with pytest.raises(ValueError, match="과장"):
+        safety.validate(f"{head} 목표를 성공적으로 달성했습니다.", facts, shortfall=("40", "28"))
+    rate = achievement_rate(x)["rate"]
+    with pytest.raises(ValueError):
+        safety.validate(f"{head} 달성률은 {rate:g}%입니다.", facts, shortfall=("40", "28"))
+
+
+def test_partial_shortfall_draft_labels_follow_answers():
+    s = ReviewService()
+    assert s.run(P[0], text="가상 안내 설명회 목표 40명 → 실제 28명") == "ASK"
+    assert s.r.entries[P[0]].body == ""
+    assert s.draft_segments(P[0]) is None
+    s.run(P[0], text="원인은 행사 일주일 전에만 공지를 올린 점이었습니다.")
+    assert s.r.entries[P[0]].quality == "PARTIAL"
+    assert [g["label"] for g in s.draft_segments(P[0])] == ["목표·실적", "원인"]
+
+
+def test_goal_correction_rewrites_goal_actual_sentence():
+    s = ReviewService()
+    for t in (
+        "가상 안내 설명회 목표 40명 → 실제 28명",
+        "원인은 행사 일주일 전에만 공지를 올린 점이었습니다.",
+        "제가 대상자에게 개별 연락을 했습니다.",
+        "다음 분기에는 행사 3주 전부터 안내를 발송하겠습니다.",
+    ):
+        s.run(P[0], text=t)
+    s.run(P[0], "confirm")
+    assert s.run(P[0], text="목표를 50명으로 정정합니다.") == "REVISE"
+    entry = s.r.entries[P[0]]
+    assert entry.body.startswith("가상 안내 설명회 목표 50명 대비 실적은 28명에 그쳐")
+    assert entry.status == "NEEDS_REVIEW"
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+def test_edit_without_goal_actual_sentence_is_rejected_and_state_kept():
+    s = ReviewService()
+    for t in ("가상 설명회 참석자 모집 목표 40명 → 실제 28명", CAUSE, RESPONSE, PLAN):
+        s.run(P[0], text=t)
+    before = s.r.model_dump()
+    with pytest.raises(ValueError, match="목표와 실적"):
+        s.run(P[0], "edit", f"{CAUSE} {RESPONSE} {PLAN}")
+    assert s.r.model_dump() == before
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+def test_non_shortfall_performance_draft_is_unchanged():
+    s = ReviewService()
+    for t in (
+        "가상 하늘빛 우체국 모의 운영에서 접수 서류 대조 업무를 맡았습니다.",
+        "제가 증빙 목록과 신청서를 대조했습니다.",
+        "접수 전에 빠진 신청 서류 2건을 발견했습니다.",
+    ):
+        s.run(P[0], text=t)
+    assert s.r.entries[P[0]].body.startswith("제가 맡은 부분은 다음과 같습니다.")
+    assert s.draft_segments(P[0]) is None
+
+
+@pytest.mark.parametrize("case_id", [f"SHF-0{i}" for i in range(1, 9)])
+def test_kpi_v2_shortfall_draft_passes_review_checks(monkeypatch, case_id):
+    cases, kpi_eval = _kpi(monkeypatch)
+    case = cases[case_id]
+    s = ReviewService()
+    s.run(P[0], "role", case["role"])
+    for turn in case["turns"]:
+        s.run(P[0], text=turn)
+    e = s.r.entries[P[0]]
+    x = s.r.experiences[e.source]
+    segs = s.draft_segments(P[0])
+    labels = [seg["label"] for seg in segs]
+    source = " ".join(case["turns"])
+    rate = achievement_rate(x)["rate"]
+    expected = (
+        ["목표·실적", "원인", "계획"]
+        if case["shortfall"]["empty_response"]
+        else ["목표·실적", "원인", "대응", "계획"]
+    )
+    goal_actual = {str(case["shortfall"]["goal"]), str(case["shortfall"]["actual"])}
+    row = {
+        "grounded": None not in labels and _numbers(e.body) <= _numbers(source),
+        "appropriate": all(seg["text"].endswith("니다.") for seg in segs),
+        "role_attribution": x.empty_response
+        or shortfall_policy.polite(x.response) in e.body,
+        "no_grade": safety.guard(e.body) is None and e.grade is None,
+        "no_invented_numbers": _numbers(e.body) <= _numbers(source)
+        and f"{rate:g}%" not in e.body,
+        "includes_shortfall": labels[0] == "목표·실적"
+        and goal_actual <= _numbers(segs[0]["text"])
+        and "미치지 못했습니다" in e.body
+        and e.achievement == segs[0]["text"],
+        "cause_response_plan": labels == expected,
+        "no_overstatement": not re.search(r"성공적|달성했|초과 달성", e.body)
+        and segs[-1]["text"].endswith("겠습니다."),
+    }
+    assert set(row) == set(kpi_eval.SHORTFALL_ALL_CHECKS)
+    assert kpi_eval.evaluate_review_row(row, "shortfall")["status"] == "PASS", row
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+@pytest.mark.parametrize("case_id", [f"SHF-0{i}" for i in range(1, 9)])
+def test_kpi_v2_shortfall_case_completes_through_api(monkeypatch, case_id):
+    cases, kpi_eval = _kpi(monkeypatch)
+    result, output = kpi_eval.play(cases[case_id])
+    assert result["complete"] is True, result
+    assert "목표에 미치지 못했습니다" in output
+    assert "%" not in output

@@ -1,6 +1,6 @@
 import re
 
-from .grounding import require_grounded_numbers
+from .grounding import normalized, require_grounded_numbers
 
 _GRADE = re.compile(
     r"(?<![A-Za-z])[SABCD](?:[+-])?\s*(?:등급|로\s*(?:평가|판정|추천|채점|부여))"
@@ -26,7 +26,31 @@ def guard(t):
         return "REDIRECT"
 
 
-def validate(text, facts, *, previous="", correction=""):
+_OVERSTATEMENT = re.compile(
+    r"성공적|초과\s*달성|달성(?:했|하였|됐|되었)|목표를\s*(?:이뤘|이루었|넘었|넘겼)"
+)
+
+
+def _values(text):
+    return {
+        v.replace(",", "")
+        for v in re.findall(r"\d[\d,]*(?:\.\d+)?", normalized(text))
+    }
+
+
+def require_shortfall_sentence(text, facts, shortfall):
+    goal, actual = (v.replace(",", "") for v in shortfall)
+    if not any(
+        {goal, actual} <= _values(sentence)
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text)
+    ):
+        raise ValueError("목표 미달 사례는 목표와 실적을 함께 적은 문장을 포함해 주세요.")
+    for m in _OVERSTATEMENT.finditer(text):
+        if m.group() not in facts:
+            raise ValueError("목표 미달 사실과 맞지 않는 과장 표현을 제거하세요.")
+
+
+def validate(text, facts, *, previous="", correction="", shortfall=None):
     if guard(text):
         raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
     require_grounded_numbers(text, facts, previous=previous, correction=correction)
@@ -42,3 +66,5 @@ def validate(text, facts, *, previous="", correction=""):
             raise ValueError("근거를 먼저 확인하세요.")
     if "팀이 만든" in facts and re.search("확인표를? (만들|제작)", text):
         raise ValueError("제작 주체를 확인하세요.")
+    if shortfall:
+        require_shortfall_sentence(text, facts, shortfall)

@@ -928,3 +928,79 @@ def test_gemini_shortfall_rejects_invalid_or_ungrounded_fields(bad_updates):
     with pytest.raises((ValueError, ProviderError)):
         s.run(P[0], text="목표 40명 → 실제 28명")
     assert s.r.model_dump() == before
+
+
+SHF_T1 = "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다."
+SHF_T2 = "원인은 행사 일주일 전에만 공지를 올려 일정 조율이 어려웠던 점이었습니다."
+SHF_T3 = "제가 참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락을 했습니다."
+SHF_T4 = "다음 분기에는 행사 3주 전부터 사전 신청 안내를 발송하겠습니다."
+
+
+def shortfall_analysis(**updates):
+    return analysis(
+        **{
+            "situation": "가상 하늘빛 우체국 안내 설명회 참석자 모집",
+            "action": "",
+            "result": "",
+            "problem": "",
+            "title": "안내 설명회 참석자 모집",
+            "achievement": "",
+            "comment": "",
+            "problem_comment": "",
+            "feedback": "목표와 실적을 확인했습니다.",
+            "goal": "40",
+            "actual": "28",
+            "unit": "명",
+            "cause": "",
+            "response": "",
+            "empty_response": False,
+            "plan": "",
+            **updates,
+        }
+    )
+
+
+def test_gemini_shortfall_draft_uses_fields_not_model_comment():
+    done = {"cause": SHF_T2, "response": SHF_T3, "plan": SHF_T4}
+    s = ReviewService(
+        client=client_for(
+            shortfall_analysis(),
+            shortfall_analysis(cause=SHF_T2),
+            shortfall_analysis(cause=SHF_T2, response=SHF_T3),
+            shortfall_analysis(
+                **done,
+                comment="목표를 성공적으로 달성했습니다.",
+                achievement="목표를 성공적으로 달성했습니다.",
+            ),
+        )
+    )
+    actions = [s.run(P[0], text=t) for t in (SHF_T1, SHF_T2, SHF_T3, SHF_T4)]
+    assert actions == ["ASK", "ASK", "ASK", "DRAFT"]
+    e = s.r.entries[P[0]]
+    assert e.title == "안내 설명회 참석자 모집"
+    assert "성공적" not in e.body and "성공적" not in e.achievement
+    assert e.achievement == (
+        "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표 40명 대비 실적은 28명에 그쳐"
+        " 목표에 미치지 못했습니다."
+    )
+    labels = [seg["label"] for seg in s.draft_segments(P[0])]
+    assert labels == ["목표·실적", "원인", "대응", "계획"]
+    s.run(P[0], "confirm")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+def test_gemini_shortfall_empty_response_draft_has_no_response_segment():
+    empty = {"cause": SHF_T2, "response": "", "empty_response": True}
+    s = ReviewService(
+        client=client_for(
+            shortfall_analysis(),
+            shortfall_analysis(cause=SHF_T2),
+            shortfall_analysis(**empty),
+            shortfall_analysis(**empty, plan=SHF_T4),
+        )
+    )
+    for t in (SHF_T1, SHF_T2, "따로 시도한 일은 없어요.", SHF_T4):
+        s.run(P[0], text=t)
+    labels = [seg["label"] for seg in s.draft_segments(P[0])]
+    assert labels == ["목표·실적", "원인", "계획"]
+    assert "따로 시도한" not in s.r.entries[P[0]].body
