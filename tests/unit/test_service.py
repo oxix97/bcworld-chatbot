@@ -2,10 +2,19 @@ from pathlib import Path
 
 import pytest
 
-from review_chatbot.ai.mock import MockAIClient
-from review_chatbot.ai.prompts import QUESTIONS
+from review_chatbot.ai.mock import COMPETENCY_EVIDENCE, MockAIClient
+from review_chatbot.ai.prompts import CRITERIA, EXTRACT, QUESTIONS
 from review_chatbot.ai.schemas import Draft, SplitCase, SplitResult
-from review_chatbot.domain.models import UNUSED_SLOT, C, Experience, O, P
+from review_chatbot.domain.models import (
+    UNUSED_SLOT,
+    C,
+    Experience,
+    O,
+    P,
+    Review,
+    criteria,
+    grade_label,
+)
 from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
 from review_chatbot.services.review import ReviewService
@@ -922,3 +931,94 @@ def test_import_kpi_v2_paste_classification_and_exc08(monkeypatch):
     last_turn = s_exc.r.entries[P[0]].turns[-1]
     assert last_turn.action == "ASK"
     assert last_turn.reply
+
+
+# 역량 7개 각각의 근거가 되는 가상 사례입니다. 본인 행동(action)에는 해당 역량 키워드만 들어갑니다.
+COMPETENCY_CASES = {
+    "문제해결능력": "제가 가상 실습 자료의 반복 오류 원인을 분석해 확인 순서를 바꿔 오류가 줄었습니다.",
+    "전문성": "제가 가상 비품 대장을 점검 기준과 대조해 누락 항목을 찾았습니다.",
+    "커뮤니케이션": "제가 가상 동아리 행사 변경 사항을 회의록으로 정리해 참여자 문의가 줄었습니다.",
+    "도전성": "제가 가상 공방 재고표에 새 도구를 처음 적용해 정리 시간이 줄었습니다.",
+    "책임감": "제가 가상 도서관 대출 목록을 기한 안에 끝까지 확인해 반납 누락을 찾았습니다.",
+    "조직문화개선": "제가 가상 팀의 회고 진행 방식을 개선해 의견 공유가 가능해졌습니다.",
+    "Integrity": "제가 가상 비품 반출 내역을 규정에 따라 있는 그대로 작성해 확인 요청이 줄었습니다.",
+}
+# 근거 없이 시작한 새 역량 질문에 답하는 가상 답변입니다(기존 두 역량은 기존 테스트가 다룹니다).
+COMPETENCY_ANSWERS = {
+    "커뮤니케이션": "변경 내용을 참여자에게 직접 설명했습니다.",
+    "도전성": "새 도구를 처음 시도했습니다.",
+    "책임감": "기한 안에 끝까지 마무리했습니다.",
+    "조직문화개선": "팀 회고 진행 방식을 제안했습니다.",
+    "Integrity": "규정에 따라 사실대로 기록했습니다.",
+}
+
+
+def test_review_has_ten_entries_and_competency_d_label():
+    review = Review()
+    assert list(review.entries) == [*P, *C, O] and len(review.entries) == 10
+    # gemini.py·api.py의 zip(C, [problem, expertise])가 기대하는 앞 두 역량 순서를 고정합니다.
+    assert C[:2] == ["문제해결능력", "전문성"] and len(C) == 7
+    assert set(COMPETENCY_EVIDENCE) == set(C) == set(COMPETENCY_CASES)
+    assert all(grade_label(k, "D") == "개선필요" for k in C)
+    assert all(grade_label(k, "D") == "미흡" for k in (*P, O))
+
+
+def test_prompts_read_competency_criteria_from_data():
+    assert "공식 확인 전" in criteria["version"] and criteria["inactive"] == []
+    for k, v in criteria["active"].items():
+        assert f"- {k}: {v}" in CRITERIA and f"- {k}: {v}" in EXTRACT
+        assert QUESTIONS[k]
+        validate(QUESTIONS[k], "")
+
+
+@pytest.mark.parametrize("skill", list(COMPETENCY_CASES))
+def test_each_competency_drafts_validates_and_confirms(skill):
+    s = ReviewService()
+    assert s.run(P[0], text=COMPETENCY_CASES[skill]) == "DRAFT"
+    s.run(P[0], "confirm")
+    x = s.r.experiences[s.r.entries[P[0]].source]
+    # 근거 키워드가 있는 역량 하나만 추천하고 나머지 여섯 개는 추천하지 않습니다.
+    assert s.ai.recommend_competencies(x) == [skill]
+    assert s.run(skill, "link", source=P[0]) == "DRAFT"
+    e = s.r.entries[skill]
+    assert e.quality == "SUFFICIENT" and e.body.startswith(f"{skill} 관련 행동입니다.")
+    validate(e.body, x.facts)
+    assert e.feedback.evidence == x.action and e.feedback.suggestion
+    s.run(skill, "confirm")
+    assert s.r.entries[skill].status == "CONFIRMED" and s.r.count == 1
+    other = next(k for k in C if k != skill)
+    s.run(other, "link", source=P[0])
+    assert s.r.entries[other].body == "" and s.r.entries[other].quality == "EMPTY"
+
+
+@pytest.mark.parametrize("skill", list(COMPETENCY_ANSWERS))
+def test_new_competency_question_answer_drafts(skill):
+    s = ReviewService()
+    s.run(skill, "new")
+    assert (
+        s.run(skill, text="제가 가상 자료실 서가 목록을 정리해 찾는 시간이 줄었습니다.")
+        == "ASK"
+    )
+    assert s.r.entries[skill].turns[-1].reply == QUESTIONS[skill]
+    # 답변으로 행동 근거가 바뀌면 기존 두 역량과 같이 REVISE로 정정 문안을 보여 줍니다.
+    assert s.run(skill, text=COMPETENCY_ANSWERS[skill]) == "REVISE"
+    e = s.r.entries[skill]
+    x = s.r.experiences[e.source]
+    assert skill in s.ai.recommend_competencies(x) and e.body
+    validate(e.body, x.facts)
+    s.run(skill, "confirm")
+    assert s.r.entries[skill].status == "CONFIRMED"
+
+
+def test_competency_questions_share_three_question_limit():
+    s = ReviewService()
+    assert s.run(P[0], text=COMPETENCY_CASES["도전성"]) == "DRAFT"
+    s.run(P[0], "confirm")
+    asked = ["커뮤니케이션", "책임감", "Integrity"]
+    for skill in asked:
+        assert s.run(skill, "link", source=P[0]) == "ASK"
+    x = s.r.experiences[s.r.entries[P[0]].source]
+    assert x.asked == asked
+    # 같은 사례로 네 번째 역량을 연결하면 질문하지 않고 부분 상태로 둡니다.
+    assert s.run("조직문화개선", "link", source=P[0]) == "PARTIAL"
+    assert s.r.experiences[x.id].asked == asked

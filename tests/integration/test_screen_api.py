@@ -30,10 +30,8 @@ def test_start_and_reset():
     send(client, P[0], "chat", "결산", expected=409)
     first = client.get(URL).json()
     assert first["count"] == 0 and not first["review"]["experiences"]
-    assert (
-        len(first["criteria"]["active"]) == 2
-        and len(first["criteria"]["inactive"]) == 5
-    )
+    assert list(first["criteria"]["active"]) == C and len(C) == 7
+    assert first["criteria"]["inactive"] == []
     send(client, P[1], "chat", EXAMPLES[1][0])
     assert client.get(URL).json()["review"]["experiences"]
     reset = client.delete(URL).json()

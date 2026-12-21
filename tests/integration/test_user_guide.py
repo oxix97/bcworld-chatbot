@@ -207,7 +207,7 @@ def test_user_guide_demo_numbers_match_api():
 
 
 def test_user_guide_demo_script_reaches_final_review():
-    """가이드 5~7단계의 클릭 순서를 API로 재현하면 다섯 항목이 모두 확정된다."""
+    """가이드 5~7단계의 클릭 순서를 API로 재현하면 시연 다섯 항목이 확정되고 나머지 역량 다섯 개는 비어 있다."""
     chip = {
         label: text
         for label, text in re.findall(
@@ -246,5 +246,12 @@ def test_user_guide_demo_script_reaches_final_review():
     send(client, "종합평가", "overall")
     final = send(client, "종합평가", "confirm")
     entries = final["review"]["entries"]
-    assert all(e["status"] == "CONFIRMED" and not e["proposal"] for e in entries.values())
+    demo = ("성과 1", "성과 2", "문제해결능력", "전문성", "종합평가")
+    assert all(
+        entries[k]["status"] == "CONFIRMED" and not entries[k]["proposal"] for k in demo
+    )
+    # 가이드 6단계 6번: 나머지 역량 다섯 개는 비워 두므로 최종 검토는 미완료 안내를 보여 준다.
+    rest = [k for k in entries if k not in demo]
+    assert len(rest) == 5
+    assert all(entries[k]["status"] == "EDITING" and not entries[k]["body"] for k in rest)
     assert entries["성과 2"]["grade"] == "B"
