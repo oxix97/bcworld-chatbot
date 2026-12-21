@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
@@ -85,3 +88,50 @@ def test_leadership_draft_uses_only_explicit_personal_action():
         assert "코칭했습니다" in entry["body"]
         assert "절차를 만들었습니다" not in entry["body"]
         assert not reviewed["experiences"][entry["source"]]["result"]
+
+
+def test_stage_api_limits_downward_to_leader_and_locks_after_writing():
+    preview = json.loads(
+        (Path(__file__).resolve().parents[2] / "web/src/preview.json").read_text(encoding="utf-8")
+    )
+    assert preview["stage"] == "셀프 평가"
+    with TestClient(app) as client:
+        initial = client.get(URL).json()
+        assert initial["stage"] == initial["review"]["user"]["evaluation_type"] == "셀프 평가"
+        assert initial["review"]["reference"] == ""
+        member = send(client, "stage", "하향 1차")
+        assert member.status_code == 400 and "직책자" in member.json()["detail"]
+        assert send(client, "stage", "상향 평가").status_code == 422
+        with_source = client.post(
+            URL, json={"key": KEY, "op": "stage", "text": "셀프 평가", "source": KEY}
+        )
+        assert with_source.status_code == 422
+        assert send(client, "role", "직책자").status_code == 200
+        selected = send(client, "stage", "하향 1차")
+        assert selected.status_code == 200, selected.text
+        assert selected.json()["stage"] == "하향 1차"
+        assert send(client, "reference", "가상 1차 의견입니다.").status_code == 400
+        assert send(client, "role", "팀원").status_code == 400
+        wrote = send(client, "chat", "제가 가상 비품 대장을 점검 기준과 대조해 누락 항목을 찾았습니다.")
+        assert wrote.status_code == 200 and not wrote.json()["role_change_allowed"]
+        assert send(client, "stage", "하향 2차").status_code == 409
+        after = client.get(URL).json()
+        assert after["stage"] == "하향 1차"
+        assert after["review"]["user"]["role"] == "직책자"
+        assert after["review"] == wrote.json()["review"]
+
+
+def test_reference_api_accepts_first_opinion_only_in_second_stage():
+    with TestClient(app) as client:
+        client.get(URL)
+        assert send(client, "role", "직책자").status_code == 200
+        assert send(client, "stage", "하향 2차").status_code == 200
+        text = "가상 1차 의견: 피평가자는 가상 비품 점검표를 정리했습니다."
+        saved = send(client, "reference", text)
+        assert saved.status_code == 200, saved.text
+        data = saved.json()
+        assert data["review"]["reference"] == text and data["review"]["experiences"] == {}
+        assert data["stage"] == "하향 2차" and not data["role_change_allowed"]
+        assert send(client, "reference", "가상계좌 번호를 적었습니다.").status_code == 400
+        assert client.get(URL).json()["review"]["reference"] == text
+        assert send(client, "stage", "하향 1차").status_code == 409

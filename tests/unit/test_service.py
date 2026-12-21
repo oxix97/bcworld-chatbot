@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
@@ -6,18 +7,20 @@ from review_chatbot.ai.mock import COMPETENCY_EVIDENCE, MockAIClient
 from review_chatbot.ai.prompts import CRITERIA, EXTRACT, QUESTIONS
 from review_chatbot.ai.schemas import Draft, SplitCase, SplitResult
 from review_chatbot.domain.models import (
+    STAGES,
     UNUSED_SLOT,
     C,
     Experience,
     O,
     P,
     Review,
+    UserContext,
     criteria,
     grade_label,
 )
 from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
-from review_chatbot.services.review import ReviewService
+from review_chatbot.services.review import ReviewService, StageChangeLocked
 from review_chatbot.storage.session import SessionRepository
 from review_chatbot.ui.chat import EXAMPLES
 
@@ -201,6 +204,122 @@ def test_mock_role_correction_after_skill_answer():
         s.run(key, "confirm")
     s.run(O, "overall")
     assert "전달" in s.r.entries[O].body
+
+
+@pytest.mark.parametrize("stage", ["하향 1차", "하향 2차"])
+def test_member_cannot_select_downward_stage(stage):
+    s = ReviewService()
+    assert (s.r.user.role, s.r.user.evaluation_type) == ("팀원", "셀프 평가")
+    before = s.r.model_dump()
+    with pytest.raises(ValueError, match="직책자 역할에서만"):
+        s.run(P[0], "stage", stage)
+    with pytest.raises(ValueError, match="평가 단계를 선택"):
+        s.run(P[0], "stage", "상향 평가")
+    assert s.r.model_dump() == before
+
+
+def test_stage_change_rejected_after_writing_starts():
+    s = ReviewService()
+    s.run(P[0], "role", "직책자")
+    assert s.run(P[0], "stage", "하향 1차") is None
+    assert s.r.user.evaluation_type == "하향 1차"
+    # 작성 전에는 단계를 다시 고를 수 있습니다.
+    s.run(P[0], "stage", "하향 2차")
+    s.run(P[0], "stage", "하향 1차")
+    assert s.run(P[0], text=COMPETENCY_CASES["문제해결능력"]) == "DRAFT"
+    assert not s.r.role_change_allowed
+    before = s.r.model_dump()
+    for stage in ("하향 2차", "셀프 평가"):
+        with pytest.raises(StageChangeLocked, match="평가 단계를 바꿀 수 없습니다"):
+            s.run(P[0], "stage", stage)
+    # 같은 단계를 다시 고르면 아무것도 바꾸지 않습니다.
+    assert s.run(P[0], "stage", "하향 1차") is None
+    assert s.r.model_dump() == before
+
+
+def test_grade_only_also_locks_stage():
+    s = ReviewService()
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "grade", "B")
+    with pytest.raises(StageChangeLocked):
+        s.run(P[0], "stage", "하향 1차")
+    assert s.r.user.evaluation_type == "셀프 평가"
+
+
+@pytest.mark.parametrize("stage", ["하향 1차", "하향 2차"])
+def test_downward_stage_writes_all_ten_entries(stage):
+    s = ReviewService()
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", stage)
+    assert list(s.r.entries) == [*P, *C, O] and len(s.r.entries) == 10
+    skills = list(COMPETENCY_CASES)
+    for p, skill in zip(P, skills[:2]):
+        assert s.run(p, text=COMPETENCY_CASES[skill]) == "DRAFT"
+        s.run(p, "confirm")
+        assert s.run(skill, "link", source=p) == "DRAFT"
+        s.run(skill, "confirm")
+    for skill in skills[2:]:
+        s.run(skill, "new")
+        assert (
+            s.run(skill, text="제가 가상 자료실 서가 목록을 정리해 찾는 시간이 줄었습니다.")
+            == "ASK"
+        )
+        assert s.run(skill, text=COMPETENCY_ANSWERS[skill]) == "REVISE"
+        s.run(skill, "confirm")
+    s.run(O, "overall")
+    # 9개(성과 2 + 역량 7)를 모두 확정한 뒤 만든 종합은 셀프와 같이 완성 상태입니다(#40).
+    assert s.overall_scope() == {"items": [*P, *C], "pending": [], "partial": False}
+    assert s.r.entries[O].quality == "SUFFICIENT"
+    s.run(O, "accept")
+    assert all(e.body and e.status == "CONFIRMED" for e in s.r.entries.values())
+    assert s.r.count == 7 and s.r.user.evaluation_type == stage
+    # 등급은 평가자가 직접 고릅니다. 챗봇은 등급을 채우지 않습니다.
+    assert all(e.grade is None for e in s.r.entries.values())
+
+
+def test_member_role_rejected_while_downward_stage_selected():
+    s = ReviewService()
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", "하향 1차")
+    with pytest.raises(ValueError, match="셀프 평가 단계를 선택"):
+        s.run(P[0], "role", "팀원")
+    assert s.r.user.role == "직책자"
+    s.run(P[0], "stage", "셀프 평가")
+    s.run(P[0], "role", "팀원")
+    assert (s.r.user.role, s.r.user.evaluation_type) == ("팀원", "셀프 평가")
+
+
+def test_second_stage_reference_is_material_not_evidence():
+    s = ReviewService()
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", "하향 1차")
+    with pytest.raises(ValueError, match="하향 2차"):
+        s.run(P[0], "reference", "가상 1차 의견입니다.")
+    s.run(P[0], "stage", "하향 2차")
+    assert s.run(P[0], "reference", "가상계좌 번호를 적었습니다.") == "MASK"
+    assert s.run(P[0], "reference", "1차 등급은 B였습니다.") == "REDIRECT"
+    assert s.r.reference == ""
+    text = "가상 1차 의견: 피평가자는 가상 비품 점검표를 정리했습니다."
+    assert s.run(P[0], "reference", text) is None
+    assert s.r.reference == text and s.r.experiences == {}
+    # 1차 의견을 넣으면 작성 시작으로 보고 단계를 잠급니다.
+    assert not s.r.role_change_allowed
+    with pytest.raises(StageChangeLocked):
+        s.run(P[0], "stage", "하향 1차")
+    # 빈 입력으로 지우면 다시 고를 수 있습니다.
+    s.run(P[0], "reference", "")
+    assert s.r.reference == "" and s.r.role_change_allowed
+
+
+def test_stage_model_has_no_evaluatee_identity_fields():
+    assert STAGES == ("셀프 평가", "하향 1차", "하향 2차")
+    assert get_args(UserContext.model_fields["evaluation_type"].annotation) == STAGES
+    fields = {
+        *Review.model_fields,
+        *UserContext.model_fields,
+        *Experience.model_fields,
+    }
+    assert not fields & {"name", "evaluatee", "evaluatee_name", "employee_id", "employee_no"}
 
 
 def test_demo_examples_title_and_draft_consistency():
