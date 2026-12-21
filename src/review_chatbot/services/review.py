@@ -3,8 +3,21 @@ import re
 from ..ai.client import AIClient
 from ..ai.mock import MockAIClient
 from ..ai.prompts import QUESTIONS
-from ..ai.schemas import Draft
-from ..domain.models import WRITING_ROLES, C, Experience, O, P, Review, Turn
+from ..ai.schemas import Draft, SplitResult
+from ..ai.splitter import validate_split_result
+from ..domain.enums import EvidenceSource
+from ..domain.models import (
+    IMPORT_SLOTS,
+    UNUSED_SLOT,
+    WRITING_ROLES,
+    C,
+    Experience,
+    Feedback,
+    O,
+    P,
+    Review,
+    Turn,
+)
 from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies.role_questions import explicit_lead_action, role_question
@@ -57,6 +70,22 @@ def evidence(entry):
     return entry.body
 
 
+def _merge_text(a: str, b: str, sep: str = " ") -> str:
+    left, right = a.strip(), b.strip()
+    if not left:
+        return right
+    if not right:
+        return left
+    if right in left:
+        return left
+    if left in right:
+        return right
+    if sep == "\n":
+        return f"{left}\n{right}"
+    end = "" if left[-1] in ".!?" else "."
+    return f"{left}{end} {right}"
+
+
 class RoleChangeLocked(RuntimeError):
     pass
 
@@ -101,6 +130,11 @@ class ReviewService:
                 raise RoleChangeLocked("작성 내용이 있어 역할을 바꿀 수 없습니다. 기존 사례를 유지합니다.")
             self.r.user.role = text
             return
+        if op == "import":
+            if not text.strip():
+                raise ValueError("정리할 실적 메모를 입력하세요.")
+            if code := safety.guard(text):
+                return code
         if op in ("chat", "edit", "revise"):
             if op != "revise" and not text.strip():
                 return
@@ -111,6 +145,220 @@ class ReviewService:
         self.r = work.r
         return result
 
+    def imports_view(self) -> list[dict]:
+        slot_by_id = {
+            self.r.entries[p].source: p
+            for p in P
+            if self.r.entries[p].source
+        }
+        items: list[dict] = []
+        for exp_id in self.r.import_ids:
+            x = self.r.experiences.get(exp_id)
+            if x is None:
+                continue
+            slot = slot_by_id.get(x.id, UNUSED_SLOT)
+            recs = self.ai.recommend_competencies(x)
+            entry_title = (
+                getattr(self.r.entries[slot], "title", "")
+                if slot in P
+                else ""
+            )
+            items.append(
+                {
+                    "id": x.id,
+                    "title": x.title or entry_title or "업무 수행 내역",
+                    "slot": slot,
+                    "confirmed_fields": {
+                        field: getattr(x, field)
+                        for field in evidence_policy.EVIDENCE_FIELDS
+                        if getattr(x, field, "")
+                    },
+                    "missing_fields": evidence_policy.missing_gaps(x, None, recs),
+                    "source_quote": x.source_quote,
+                    "expected_questions": (
+                        self.remaining_questions(slot)
+                        if slot in P
+                        else evidence_policy.remaining_questions(
+                            x, None, recs, active_ask=False
+                        )
+                    ),
+                    "is_shortfall": questions.is_shortfall(x),
+                }
+            )
+        return items
+
+    def _clear_performance(self, slot: str) -> None:
+        self.invalidate(slot)
+        e = self.r.entries[slot]
+        e.source = ""
+        e.title = ""
+        e.achievement = ""
+        e.body = ""
+        e.proposal = ""
+        e.edited = False
+        e.grade = None
+        e.status = "EDITING"
+        e.quality = "EMPTY"
+        e.turns = []
+        e.feedback = Feedback()
+
+    def _bind_performance(self, slot: str, x: Experience) -> None:
+        self._clear_performance(slot)
+        self.r.entries[slot].source = x.id
+        self.render(slot, x)
+
+    def _rank_import(self, x: Experience) -> tuple[int, int, int]:
+        return (
+            1 if x.action else 0,
+            1 if (x.result or questions.is_shortfall(x)) else 0,
+            1 if self.ai.recommend_competencies(x) else 0,
+        )
+
+    def _import_memo(self, k: str, text: str) -> str:
+        if k not in P:
+            raise ValueError("성과 항목에서 실적 메모를 정리하세요.")
+        split_result = SplitResult.model_validate(self.ai.split_memo(text))
+        validate_split_result(split_result, text)
+        if not split_result.cases:
+            reply = "메모에서 직접 수행한 업무를 찾지 못했습니다. 어떤 업무를 맡아 직접 어떤 일을 하셨는지 알려 주세요."
+            safety.validate(reply, "")
+            self.r.entries[k].turns.append(
+                Turn(message=text, action="ASK", reply=reply)
+            )
+            return "ASK"
+        previous_imports = set(self.r.import_ids)
+        created: list[Experience] = []
+        for case in split_result.cases:
+            x = Experience(
+                title=case.title,
+                situation=case.situation,
+                task=case.task,
+                team_action=case.team_action,
+                action=case.action,
+                result=case.result,
+                goal=case.goal,
+                actual=case.actual,
+                unit=case.unit,
+                source_quote=case.source_quote,
+            )
+            evidence_policy.mark_memo(x)
+            self.r.experiences[x.id] = x
+            created.append(x)
+        self.r.import_ids = [x.id for x in created]
+        ranked = sorted(
+            range(len(created)),
+            key=lambda i: tuple(-v for v in self._rank_import(created[i])),
+        )
+        chosen = sorted(ranked[: len(P)])
+        assigned = {P[idx]: created[case_idx] for idx, case_idx in enumerate(chosen)}
+        for slot in P:
+            if slot in assigned:
+                self._bind_performance(slot, assigned[slot])
+            elif self.r.entries[slot].source in previous_imports:
+                self._clear_performance(slot)
+        return "IMPORT"
+
+    def _assign_import(self, target_slot: str, exp_id: str) -> None:
+        if target_slot not in IMPORT_SLOTS:
+            raise ValueError("배정할 성과 슬롯을 확인하세요.")
+        if (
+            not exp_id
+            or exp_id not in self.r.import_ids
+            or exp_id not in self.r.experiences
+        ):
+            raise ValueError("분류된 업무를 찾을 수 없습니다.")
+        current_slot = next(
+            (p for p in P if self.r.entries[p].source == exp_id), None
+        )
+        if target_slot == current_slot or (
+            target_slot == UNUSED_SLOT and current_slot is None
+        ):
+            return
+        if target_slot == UNUSED_SLOT:
+            self._clear_performance(current_slot)
+            return
+        if current_slot is not None:
+            self._clear_performance(current_slot)
+        self._bind_performance(target_slot, self.r.experiences[exp_id])
+
+    def _merge_imports(self, k: str, keep_id: str, absorb_id: str) -> None:
+        if k not in P:
+            raise ValueError("성과 항목에서 업무를 합치세요.")
+        if not keep_id or not absorb_id or keep_id == absorb_id:
+            raise ValueError("합칠 서로 다른 두 업무를 선택하세요.")
+        if (
+            keep_id not in self.r.import_ids
+            or absorb_id not in self.r.import_ids
+            or keep_id not in self.r.experiences
+            or absorb_id not in self.r.experiences
+        ):
+            raise ValueError("분류된 업무를 찾을 수 없습니다.")
+        target = self.r.experiences[keep_id]
+        other = self.r.experiences[absorb_id]
+        target_sources = evidence_policy.field_sources(target)
+        other_sources = evidence_policy.field_sources(other)
+
+        target.title = target.title or other.title
+        target.source_quote = _merge_text(
+            target.source_quote, other.source_quote, "\n"
+        )
+        for field in (
+            "situation",
+            "task",
+            "team_action",
+            "action",
+            "result",
+            "cause",
+            "response",
+            "plan",
+        ):
+            merged = _merge_text(getattr(target, field), getattr(other, field))
+            setattr(target, field, merged)
+        if not (target.goal or target.actual):
+            target.goal = other.goal
+            target.actual = other.actual
+            target.unit = other.unit
+        target.empty_response = (
+            target.empty_response or other.empty_response
+        ) and not bool(target.response)
+        target.asked = list(dict.fromkeys([*target.asked, *other.asked]))[:3]
+        merged_sources: dict[str, EvidenceSource] = {}
+        for field in evidence_policy.EVIDENCE_FIELDS:
+            if getattr(target, field, ""):
+                if (
+                    target_sources.get(field) == "answer"
+                    or other_sources.get(field) == "answer"
+                ):
+                    merged_sources[field] = "answer"
+                else:
+                    merged_sources[field] = "memo"
+        target.evidence_sources = merged_sources
+        target.analysis = None
+        target.revision += 1
+
+        keep_slot = next(
+            (p for p in P if self.r.entries[p].source == keep_id), None
+        )
+        absorb_slot = next(
+            (p for p in P if self.r.entries[p].source == absorb_id), None
+        )
+        if absorb_slot is not None:
+            self._clear_performance(absorb_slot)
+        for key in C:
+            if self.r.entries[key].source in (keep_id, absorb_id):
+                self.r.entries[key].source = keep_id
+                self.invalidate(key)
+                self.render(key, target)
+        self.r.import_ids = [i for i in self.r.import_ids if i != absorb_id]
+        self.r.experiences.pop(absorb_id, None)
+        target_slot = keep_slot or absorb_slot
+        if target_slot is not None:
+            if keep_slot is None:
+                self._bind_performance(target_slot, target)
+            else:
+                self.invalidate(target_slot)
+                self.render(target_slot, target)
+
     def invalidate(self, k):
         e = self.r.entries[k]
         if e.status == "CONFIRMED":
@@ -120,6 +368,12 @@ class ReviewService:
             o.status = "NEEDS_REVIEW"
 
     def change(self, k, op, t, source):
+        if op == "import":
+            return self._import_memo(k, t)
+        if op == "assign":
+            return self._assign_import(k, source)
+        if op == "merge":
+            return self._merge_imports(k, source, t)
         r = self.r
         e = r.entries[k]
         x = r.experiences.get(e.source)
@@ -434,10 +688,11 @@ class ReviewService:
             if k in P
             else self.ai.generate_competency(x, k)
         )
-        for generated in (d.title, d.body, d.achievement):
+        title = (x.title or d.title) if k in P else d.title
+        for generated in (title, d.body, d.achievement):
             safety.validate(generated, experience_facts(x))
         if k in P:
-            e.title, e.achievement = d.title, formal(d.achievement)
+            e.title, e.achievement = title, formal(d.achievement)
         self.offer(e, formal(d.body))
 
     def offer(self, e, body):

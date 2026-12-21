@@ -1,8 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 from fastapi.testclient import TestClient
 
-from review_chatbot.api import app
-from review_chatbot.domain.models import C, O, P
+from review_chatbot import api
+from review_chatbot.domain.models import UNUSED_SLOT, C, O, P
 from review_chatbot.examples import EXAMPLES
+
+app = api.app
 
 
 def test_web():
@@ -40,3 +45,130 @@ def test_web():
     assert "1건" in run(O, "overall")["review"]["entries"][O]["body"]
     assert not TestClient(app).get(url).json()["review"]["experiences"]
     assert client.delete(url).json()["review"]["id"] != initial
+
+
+def test_import_response_structure_assign_merge_and_exc08():
+    client = TestClient(app)
+    url = "/api/review"
+    init_data = client.get(url).json()
+    assert init_data["imports"] == []
+
+    def run(key, op="chat", text="", source="", expected=200):
+        result = client.post(
+            url, json={"key": key, "op": op, "text": text, "source": source}
+        )
+        assert result.status_code == expected, result.text
+        return result.json()
+
+    memo = (
+        "가상 이슬 온실 하반기 기록\n"
+        "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, 일정 공지가 늦은 원인을 파악하고 사전 리마인드를 적용해 차기 회차 준비를 보완함\n"
+        "- 장비 안전 점검: 온실 센서 15곳을 전수 점검해 노후 배선 2건을 사전 교체함\n"
+        "- 안내 포스터 보관: 행사 종료 후 남는 포스터를 보관함에 정리"
+    )
+    data = run(P[0], "import", text=memo)
+    imports = data["imports"]
+    assert len(imports) == 3
+
+    expected_keys = {
+        "id",
+        "title",
+        "slot",
+        "confirmed_fields",
+        "missing_fields",
+        "source_quote",
+        "expected_questions",
+        "is_shortfall",
+    }
+    for item in imports:
+        assert set(item.keys()) == expected_keys
+        assert isinstance(item["id"], str) and item["id"]
+        assert isinstance(item["title"], str) and item["title"]
+        assert isinstance(item["slot"], str)
+        assert isinstance(item["confirmed_fields"], dict)
+        assert isinstance(item["missing_fields"], list)
+        assert isinstance(item["source_quote"], str) and item["source_quote"]
+        assert isinstance(item["expected_questions"], int)
+        assert isinstance(item["is_shortfall"], bool)
+
+    assert data["evidence_sources"][P[0]]
+    assert all(v == "memo" for v in data["evidence_sources"][P[0]].values())
+    assert data["remaining_questions"][P[0]] == imports[0]["expected_questions"]
+
+    p0_body_before = data["review"]["entries"][P[0]]["body"]
+    id0 = imports[0]["id"]
+    unused_id = imports[2]["id"]
+
+    reassigned = run(P[1], "assign", source=unused_id)
+    assert reassigned["review"]["entries"][P[0]]["body"] == p0_body_before
+    by_id = {item["id"]: item for item in reassigned["imports"]}
+    assert by_id[unused_id]["slot"] == P[1]
+
+    excluded = run(UNUSED_SLOT, "assign", source=unused_id)
+    assert excluded["review"]["entries"][P[1]]["body"] == ""
+
+    merged = run(P[0], "merge", text=unused_id, source=id0)
+    assert len(merged["imports"]) == 2
+
+    run(P[0], "import", text="- 정산: [가상계좌-9012] 입금 확인", expected=400)
+    run(P[0], "import", text="   ", expected=400)
+    run(P[0], "import", text="가" * 3001, expected=422)
+    run(C[0], "import", text="- 업무: 테스트", expected=400)
+
+    exc_client = TestClient(app)
+    exc_client.get(url)
+    exc_resp = exc_client.post(
+        url,
+        json={
+            "key": P[0],
+            "op": "import",
+            "text": "2026년 가상 메모\n회의실 예약 확인 필요\n점심 식사 장소 공유",
+            "source": "",
+        },
+    )
+    assert exc_resp.status_code == 200
+    exc_data = exc_resp.json()
+    assert exc_data["imports"] == []
+    assert exc_data["review"]["entries"][P[0]]["turns"][-1]["action"] == "ASK"
+
+    cleared = client.delete(url).json()
+    assert cleared["imports"] == []
+
+
+def test_import_concurrent_request_returns_409():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    sid = client.cookies["bc_review"]
+    service = api.sessions[sid][1]
+
+    started, release = Event(), Event()
+    orig_split = service.ai.split_memo
+
+    def slow_split(text):
+        started.set()
+        assert release.wait(5)
+        return orig_split(text)
+
+    service.ai.split_memo = slow_split
+    memo = "- 증빙 목록 대조: 신청서 40건을 대조해 누락 3건을 사전에 찾음"
+
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(
+            client.post,
+            url,
+            json={"key": P[0], "op": "import", "text": memo, "source": ""},
+        )
+        try:
+            assert started.wait(3)
+            second = client.post(
+                url,
+                json={"key": P[0], "op": "import", "text": memo, "source": ""},
+            )
+            assert second.status_code == 409
+        finally:
+            release.set()
+        first_resp = first.result()
+        assert first_resp.status_code == 200
+        assert len(first_resp.json()["imports"]) == 1
+    assert sid not in api.pending

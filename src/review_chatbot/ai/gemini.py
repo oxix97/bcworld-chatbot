@@ -232,6 +232,19 @@ class GeminiAIClient:
 
     def generate_performance(self, x):
         a = x.analysis
+        if a is None:
+            body = unique_sentences(x.action or x.facts)
+            achievement = unique_sentences(
+                " ".join(filter(None, [x.team_action, x.result])) or x.facts,
+                exclude=body,
+            )
+            if not achievement:
+                achievement = unique_sentences(x.result or x.facts)
+            return Draft(
+                body=body,
+                title=x.title or "업무 수행 내역",
+                achievement=achievement,
+            )
         achievement = unique_sentences(a.achievement)
         comment = unique_sentences(a.comment, exclude=achievement)
         if not comment:
