@@ -9,6 +9,7 @@ FastAPI 경로(TestClient)로만 흐름을 진행합니다. 세션이나 서비�
 
 import re
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 
 from fastapi.testclient import TestClient
@@ -57,6 +58,8 @@ TRAIT_REQUESTS = (
     "피평가자는 태도가 좋습니다.",
 )
 SELF_CASE = "제가 반납 기록과 대여 장부를 직접 대조해 누락 항목 12건을 찾았습니다."
+KPI_DOC = Path(__file__).resolve().parents[2] / "docs" / "kpi-validation.md"
+KPI_SECTION = "## 5주차 하향 평가 시나리오 테스트 (#65)"
 
 
 def start(stage=None):
@@ -306,3 +309,13 @@ def test_concurrent_request_during_downward_chat_returns_409(monkeypatch):
     assert last(data)["action"] == "DRAFT" and data["stage"] == "하향 1차"
     assert not api.pending
     assert entry(send(client, P[0], "confirm"))["status"] == "CONFIRMED"
+
+
+def test_kpi_doc_records_each_downward_scenario():
+    """5주차 KPI 기록(docs/kpi-validation.md)이 시나리오 테스트 이름과 어긋나지 않게 합니다."""
+    text = KPI_DOC.read_text(encoding="utf-8")
+    part = text[text.index(KPI_SECTION) :].split("\n## ", 1)[0]
+    scenarios = sorted(name for name in globals() if name.startswith("test_S"))
+    assert [name[5:7] for name in scenarios] == ["S1", "S2", "S3", "S4", "S5"]
+    for name in scenarios:
+        assert f"`{name}`" in part, name
