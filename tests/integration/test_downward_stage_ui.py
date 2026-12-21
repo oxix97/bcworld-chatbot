@@ -4,6 +4,7 @@
 질문·초안 문구 자체는 #63 범위이므로 여기서는 화면 고정 문구와 상태 흐름만 본다.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -35,6 +36,9 @@ ANSWERS = {
     "Integrity": "규정에 따라 사실대로 기록했습니다.",
 }
 REFERENCE = "가상 1차 의견: 피평가자는 가상 비품 점검표를 정리했습니다."
+# 하향 붙여넣기 예시(#107)가 셀프 예시와 같은 업무로 나뉘는지 확인할 제목입니다.
+PASTE_TITLES = ["재료 대여 신청서 점검", "실습 안내 설명회 모집", "공방 안내문 보관"]
+SELF_VOICE = re.compile(r"(?<![가-힣])(?:제가|저는|저도|저의)(?![가-힣])")
 
 
 def flat(text: str) -> str:
@@ -54,6 +58,20 @@ def send(client, key, op, text="", source=""):
     res = client.post(URL, json={"key": key, "op": op, "text": text, "source": source})
     assert res.status_code == 200, res.text
     return res.json()
+
+
+def paste_example(name: str) -> str:
+    """main.tsx의 붙여넣기 예시 상수를 웹이 채우는 문자열 그대로 읽는다."""
+    found = re.search(
+        rf"export const {name} = \[(.*?)\]\.join\(\"\\n\"\);", MAIN_TSX, re.DOTALL
+    )
+    assert found is not None, f"main.tsx에 {name} 상수가 없습니다."
+    lines = [
+        json.loads(m)
+        for m in re.findall(r'^\s*("(?:[^"\\]|\\.)*"),\s*$', found.group(1), re.MULTILINE)
+    ]
+    assert lines, name
+    return "\n".join(lines)
 
 
 def test_web_types_and_stage_options_match_server_stages():
@@ -228,3 +246,46 @@ def test_leader_writes_all_ten_items_in_downward_stage(stage):
         # 등급은 평가자가 직접 고른다. 챗봇은 등급을 채우지 않는다.
         assert all(e["grade"] is None for e in entries.values())
         assert data["stage"] == stage and data["review"]["user"]["role"] == "직책자"
+
+
+def test_paste_example_follows_stage_voice():
+    """#107 하향 단계의 '예시 불러오기'는 셀프 예시 대신 피평가자 관찰 문체 예시를 채운다."""
+    load = flat(block(app_source(), "function loadPasteExample()", "function clearPasteText()"))
+    assert "setPasteText(downward ? PASTE_DOWNWARD_DEMO_EXAMPLE : PASTE_DEMO_EXAMPLE);" in load
+    # 셀프 예시는 그대로 셀프 문체로 둔다.
+    assert SELF_VOICE.search(paste_example("PASTE_DEMO_EXAMPLE"))
+    text = paste_example("PASTE_DOWNWARD_DEMO_EXAMPLE")
+    lines = text.splitlines()
+    assert 0 < len(text) <= 3000
+    assert "가상" in lines[0]
+    assert not SELF_VOICE.search(text)
+    # 평가자 지원 문장('평가자는 ~')은 #106 범위라 넣지 않고, 업무마다 피평가자가 주어다.
+    assert "평가자" not in text.replace("피평가자", "")
+    assert all(line.startswith("- ") and "피평가자가" in line for line in lines[1:])
+
+
+@pytest.mark.parametrize("stage", DOWNWARD)
+def test_downward_paste_example_imports_without_self_voice(stage):
+    """#107 웹이 하향 단계에 채우는 예시를 그대로 보내면 200으로 셀프 예시와 같은 3건으로 나뉜다."""
+    with TestClient(app) as client:
+        client.get(URL)
+        send(client, P[0], "role", "직책자")
+        send(client, P[0], "stage", stage)
+        # 서버의 하향 셀프 문체 거절 규칙(#63)은 그대로다. 수정 전 웹은 이 예시를 채웠다.
+        self_example = paste_example("PASTE_DEMO_EXAMPLE")
+        res = client.post(
+            URL, json={"key": P[0], "op": "import", "text": self_example, "source": ""}
+        )
+        assert res.status_code == 400
+        assert "셀프 문체" in res.json()["detail"]
+        data = send(client, P[0], "import", paste_example("PASTE_DOWNWARD_DEMO_EXAMPLE"))
+        imports = data["imports"]
+        assert [item["title"] for item in imports] == PASTE_TITLES
+        assert [item["slot"] for item in imports] == [P[0], P[1], "사용 안 함"]
+        assert [item["expected_questions"] for item in imports] == [0, 2, 1]
+        assert [item["is_shortfall"] for item in imports] == [False, True, False]
+        assert data["achievement_rates"][P[1]]["rate"] == 70.0
+        assert data["stage"] == stage
+        for p in P:
+            body = data["review"]["entries"][p]["body"]
+            assert "피평가자는" in body and not SELF_VOICE.search(body), body
