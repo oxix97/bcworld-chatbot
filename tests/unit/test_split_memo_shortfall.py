@@ -112,3 +112,19 @@ def test_downward_split_keeps_evaluator_support_out_of_shortfall_fields():
     assert (case.goal, case.actual, case.unit) == ("10", "7", "건")
     assert case.response == "장비 고장으로 일정이 밀려 피평가자가 주말 점검을 추가함"
     assert not any("제가" in v for v in (case.action, case.cause, case.response, case.plan))
+
+
+def test_downward_split_keeps_named_evaluator_out_of_shortfall_fields():
+    """하향 붙여넣기의 '평가자는 ~' 문장도 원인·대응·계획이 아니라 팀 행동으로 갑니다(#109)."""
+    memo = (
+        "- 반납 점검: 목표 10건 중 실제 7건 점검. 평가자는 점검표 양식을 공유함. "
+        "장비 고장으로 일정이 밀려 피평가자가 주말 점검을 추가함"
+    )
+    # 셀프 분할은 기존 그대로입니다(평가자 문장이 본인 행동에 남고 팀 행동은 비어 있습니다).
+    self_case = MockAIClient().split_memo(memo).cases[0]
+    assert self_case.team_action == "" and "평가자는 점검표 양식을 공유함" in self_case.action
+    case = MockAIClient().split_memo(memo, stage="하향 1차").cases[0]
+    assert case.team_action == "평가자는 점검표 양식을 공유했습니다."
+    assert (case.goal, case.actual, case.unit) == ("10", "7", "건")
+    assert case.response == "장비 고장으로 일정이 밀려 피평가자가 주말 점검을 추가함"
+    assert not any("평가자는" in v for v in (case.action, case.cause, case.response, case.plan))
