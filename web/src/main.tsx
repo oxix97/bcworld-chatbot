@@ -69,6 +69,13 @@ export const PASTE_DEMO_EXAMPLE = [
   "- 실습 안내 설명회 모집: 가상 종이공방 안내 설명회 모집 목표 40명 중 실제 28명만 참석해 미달했으나, 제가 미응답 대상자에게 사전 안내 문안을 보완해 다시 전달함",
   "- 공방 안내문 보관: 행사 종료 후 남는 안내문을 보관함에 정리함",
 ].join("\n");
+// 하향 단계 예시(#107): 같은 가상 업무를 평가자가 관찰한 피평가자 문체로 적습니다.
+export const PASTE_DOWNWARD_DEMO_EXAMPLE = [
+  "가상 종이공방 하반기 관찰 메모",
+  "- 재료 대여 신청서 점검: 피평가자가 가상 종이공방 실습에서 재료 대여 신청서 반려 사유를 분류하고 누락 항목을 정리해 마감 전에 빠진 신청서 3건을 사전 발견함",
+  "- 실습 안내 설명회 모집: 가상 종이공방 안내 설명회 모집 목표 40명 중 실제 28명만 참석해 미달했으나, 피평가자가 미응답 대상자에게 사전 안내 문안을 보완해 다시 전달함",
+  "- 공방 안내문 보관: 피평가자가 행사 종료 후 남는 안내문을 보관함에 정리함",
+].join("\n");
 
 export type StartScreenProps = {
   role: string;
@@ -1423,7 +1430,8 @@ function App() {
     go("성과 1", "home");
   }
   function loadPasteExample() {
-    setPasteText(PASTE_DEMO_EXAMPLE);
+    // 하향 단계에 셀프 문체('제가 ~') 예시를 채우면 서버가 400으로 거절합니다(#107).
+    setPasteText(downward ? PASTE_DOWNWARD_DEMO_EXAMPLE : PASTE_DEMO_EXAMPLE);
     msg("");
   }
   function clearPasteText() {
