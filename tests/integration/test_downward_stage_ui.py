@@ -496,3 +496,52 @@ def test_unchanged_answer_chips_record_same_evidence_as_self(stage, group, label
     text = dict(answer_chips("answerChips")[group])[label]
     assert dict(answer_chips("downwardAnswerChips")[group])[label] == text
     assert chip_sources(stage, group, label, text) == chip_sources(STAGES[0], group, label, text)
+
+
+# 붙여넣기 화면 안내 문구(#115): (셀프 기존 문구, 하향 문구). main.tsx 원문 그대로이므로 '\n'은 두 글자다.
+PASTE_GUIDE_COPY = [
+    (
+        "업무마다 줄을 나누거나 글머리표(-)로 구분해 붙여넣으세요.\\n예) - 업무명: 내가 직접 한 일과 결과",
+        "업무마다 줄을 나누거나 글머리표(-)로 구분해 붙여넣으세요.\\n예) - 업무명: 피평가자가 직접 한 일과 결과",
+    ),
+    (
+        "팀이 한 일과 본인이 직접 수행한 행동을 구분해 적기",
+        "팀이 한 일과 피평가자가 직접 수행한 행동을 구분해 적기",
+    ),
+    (
+        "생성된 초안을 직접 검토·수정하고 본인이 등급을 선택해 확정합니다.",
+        "생성된 초안을 직접 검토·수정하고 평가자가 등급을 선택해 확정합니다.",
+    ),
+]
+
+
+def test_paste_screen_guide_copy_follows_stage():
+    """#115 하향 단계 붙여넣기 화면은 입력 예시·작성법·다음 단계를 피평가자·평가자 기준으로 안내하고 셀프는 그대로 둔다."""
+    props = block(MAIN_TSX, "export type PasteScreenProps = {", "};")
+    assert "downward: boolean;" in props
+    params = block(MAIN_TSX, "function PasteScreen(", "}: PasteScreenProps")
+    assert "downward," in params
+    screen = flat(block(MAIN_TSX, "function PasteScreen(", "function ClassifyHandoff("))
+    for self_copy, downward_copy in PASTE_GUIDE_COPY:
+        assert f'downward ? "{downward_copy}" : "{self_copy}"' in screen, downward_copy
+        # 셀프 문구는 하향 분기 밖에 고정 문자열로 따로 남지 않는다.
+        assert screen.count(self_copy) == 1, self_copy
+        assert "본인" not in downward_copy and "내가" not in downward_copy
+    # 등급 안내는 하향 단계의 다른 화면(DOWNWARD_GRADE_NOTE)과 같이 평가자가 선택한다고 쓴다.
+    assert "평가자가 선택" in DOWNWARD_GRADE_NOTE
+    # '본인'→'피평가자' 단순 치환(evaluateeLabel)은 조사가 어긋나므로 문장 전체를 단계별로 둔다.
+    assert "피평가자이" not in screen
+    # 가이드 대조표가 대조하는 카드 제목은 그대로다.
+    for title in ("질문을 줄이는 작성법", "개인정보 자동 가림", "다음 단계"):
+        assert title in screen, title
+    paste = flat(block(app_source(), "<PasteScreen", "/>"))
+    assert "downward={downward}" in paste
+
+
+def test_paste_import_fallback_message_follows_stage():
+    """#115 서버 안내가 비었을 때의 붙여넣기 오류 안내도 서버(_import_memo)처럼 하향 단계에서 피평가자를 주어로 쓴다."""
+    memo = flat(block(app_source(), "async function importMemo()", "async function act("))
+    assert (
+        'reply || (downward ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."'
+        ' : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요.")'
+    ) in memo
