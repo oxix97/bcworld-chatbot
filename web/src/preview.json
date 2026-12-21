@@ -109,5 +109,17 @@
     ]
   },
   "examples": {},
-  "recommendations": {}
+  "recommendations": {},
+  "evidence_sources": {
+    "성과 1": {},
+    "성과 2": {},
+    "문제해결능력": {},
+    "전문성": {}
+  },
+  "remaining_questions": {
+    "성과 1": 0,
+    "성과 2": 0,
+    "문제해결능력": 0,
+    "전문성": 0
+  }
 }
