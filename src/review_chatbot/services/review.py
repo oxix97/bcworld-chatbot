@@ -6,6 +6,7 @@ from ..ai.prompts import QUESTIONS
 from ..ai.schemas import Draft
 from ..domain.models import WRITING_ROLES, C, Experience, O, P, Review, Turn
 from ..policies import completion, questions, safety
+from ..policies import evidence as evidence_policy
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import contains_result, formal, unique_sentences
 
@@ -67,6 +68,22 @@ class ReviewService:
 
     def confirmed(self, keys):
         return [k for k in keys if self.r.entries[k].status == "CONFIRMED"]
+
+    def evidence_sources(self, k: str):
+        x = self.r.experiences.get(self.r.entries[k].source)
+        return evidence_policy.field_sources(x) if x else {}
+
+    def remaining_questions(self, k: str) -> int:
+        e = self.r.entries[k]
+        x = self.r.experiences.get(e.source)
+        if not x or k == O or e.status == "CONFIRMED":
+            return 0
+        return evidence_policy.remaining_questions(
+            x,
+            k if k in C else None,
+            self.ai.recommend_competencies(x),
+            active_ask=bool(e.turns and e.turns[-1].action == "ASK"),
+        )
 
     def run(self, k, op="chat", text="", source=""):
         if op == "role":
@@ -205,16 +222,24 @@ class ReviewService:
                 e.quality = "EMPTY"
                 e.feedback = type(e.feedback)()
                 return
-        if op == "chat" and not x.action and not e.turns and activity_only(t):
-            if "행동" not in x.asked and len(x.asked) < 3:
-                x.asked = [*x.asked, "행동"]
-            e.turns.append(Turn(
-                message=t,
-                action="ASK",
-                reply=role_question(r.user.role, "행동", t, e.turns)
-                if r.user.role == "직책자"
-                else "목록에서 본인이 직접 한 활동 하나를 골라, 무엇을 어떻게 했는지 말씀해 주세요.",
-            ))
+        if (
+            op == "chat"
+            and not x.action
+            and not e.turns
+            and activity_only(t)
+            and "행동" not in x.asked
+            and len(x.asked) < 3
+        ):
+            x.asked = [*x.asked, "행동"]
+            e.turns.append(
+                Turn(
+                    message=t,
+                    action="ASK",
+                    reply=role_question(r.user.role, "행동", t, e.turns)
+                    if r.user.role == "직책자"
+                    else "목록에서 본인이 직접 한 활동 하나를 골라, 무엇을 어떻게 했는지 말씀해 주세요.",
+                )
+            )
             return "ASK"
         before = x.model_copy(deep=True)
         if op == "chat":
@@ -260,6 +285,8 @@ class ReviewService:
             r.experiences[x.id] = x
         changed = x != before
         if changed:
+            if op == "chat":
+                x.evidence_sources = evidence_policy.sync_sources(before, x, "answer")
             x.revision += 1
             for key, item in r.entries.items():
                 if item.source == x.id:

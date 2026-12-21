@@ -6,7 +6,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..ai.schemas import Analysis
-from .enums import Action, Quality, Status
+from .enums import Action, EvidenceSource, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
 criteria = json.loads((DATA / "competencies.json").read_text())
@@ -50,6 +50,7 @@ class Experience(Model):
     asked: list[str] = Field(default_factory=list, max_length=3)
     revision: int = 0
     conflict: bool = False
+    evidence_sources: dict[str, EvidenceSource] = Field(default_factory=dict)
     analysis: Analysis | None = Field(default=None, exclude=True)
 
     @property
