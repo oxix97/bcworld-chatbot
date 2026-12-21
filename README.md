@@ -8,6 +8,7 @@
 ## 주요 기능
 
 - **대화형 성과 정리:** 업무 경험에 관한 질문과 답변을 바탕으로 개인의 행동과 결과를 정리합니다.
+- **실적 메모 일괄 입력:** 메모 한 번으로 업무 단위 사례를 자동 분할해 성과 슬롯에 배정(`import`)하고, 배정 변경(`assign`)과 업무 합치기(`merge`)를 지원합니다.
 - **역량 및 종합평가 초안:** 성과 사례를 활용해 역량 코멘트와 종합 코멘트를 작성합니다.
 - **직접 편집과 정정:** 사용자가 초안을 수정하고, 역할이나 수치 등 근거를 정정할 수 있습니다.
 - **외부 전송 차단:** 웹과 Streamlit은 Mock으로만 동작합니다. 환경 설정이나 `--live`로 실서비스의 외부 모델을 활성화할 수 없습니다.
@@ -118,9 +119,13 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 | `POST` | `/api/review` | 작성 명령 실행. 본문은 `{"key", "op", "text", "source"}`입니다. |
 | `DELETE` | `/api/review` | 세션을 초기화하고 새 리뷰를 시작합니다. |
 
-- `key`는 작성 항목입니다: `성과 1`, `성과 2`, `문제해결능력`, `전문성`, `종합평가`.
-- `op`는 `chat`, `role`, `link`, `new`, `feedback`, `skip`, `edit`, `grade`, `confirm`, `accept`, `overall`, `apply`, `keep`, `revise` 중 하나입니다.
-- `text`는 최대 3,000자입니다. `source`는 역량에 기존 성과를 연결하는 `link`에서만 사용합니다.
+- `key`는 작성 항목입니다: `성과 1`, `성과 2`, `문제해결능력`, `전문성`, `종합평가` (`assign`에서는 `사용 안 함` 포함).
+- `op`는 `chat`, `role`, `link`, `new`, `feedback`, `skip`, `edit`, `grade`, `confirm`, `accept`, `overall`, `apply`, `keep`, `revise`, `import`, `assign`, `merge` 중 하나입니다.
+  - `import`: `key`에 성과 슬롯(`성과 1` 또는 `성과 2`), `text`에 실적 메모를 보내면 업무별로 분할해 배정합니다. 수행 업무가 없는 메모는 `ASK` 턴으로 안내합니다.
+  - `assign`: `key`에 대상 슬롯(`성과 1`, `성과 2`, `사용 안 함`), `source`에 업무 ID를 보내 배정을 바꿉니다. 슬롯이 바뀐 해당 업무만 다시 정리합니다.
+  - `merge`: `key`에 성과 슬롯, `source`에 기준 업무 ID, `text`에 합칠 업무 ID를 보내 두 업무의 사실과 원문 인용을 합칩니다.
+- `text`는 최대 3,000자입니다. `source`는 `link`(역량에 성과 연결), `assign`, `merge`에서 사용합니다.
+- 응답 최상위 `imports` 배열은 일괄 입력으로 분류된 업무 목록(`id`, `title`, `slot`, `confirmed_fields`, `missing_fields`, `source_quote`, `expected_questions`, `is_shortfall`)을 반환합니다. `import`는 다중 업무 분할을 허용하며, 기존 `chat` 경로의 `multiple=true` 거절 동작은 유지됩니다.
 - 세션은 `bc_review` 쿠키로 구분하고 서버 메모리에 최대 100개까지 둡니다. 같은 세션의 요청이 처리 중이면 `409`를 반환합니다.
 - 목표와 실적이 유효한 항목의 달성률(`actual / goal`, 소수 첫째 자리 반올림)은 서버가 계산해 응답 최상위 `achievement_rates` 필드로만 반환하며, 생성 문안에는 계산된 `%`를 넣지 않습니다.
 
