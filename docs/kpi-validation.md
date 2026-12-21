@@ -240,6 +240,32 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test \
   --measurement /tmp/bcworld-kpi-first/report.json
 ```
 
+## 5주차 하향 평가 시나리오 테스트 (#65)
+
+5주차 KPI "하향 평가 시나리오 테스트 5건 이상 통과"는 `tests/integration/test_downward_flows.py`의 시나리오 테스트 `test_S1_`~`test_S5_` 다섯 개로 셉니다. 평가셋(`evals/kpi_cases.py`) 실행이 아니라 FastAPI 경로(`TestClient`)와 Mock 클라이언트로 하향 평가 흐름을 처음부터 끝까지 진행하는 통합테스트입니다. 세션·서비스 상태를 직접 고치지 않고, 입력은 테스트 파일에서 새로 지은 가상 문장만 씁니다.
+
+| 시나리오 | 테스트 | 확인 내용 |
+| --- | --- | --- |
+| S1 하향 1차 정상 작성 | `test_S1_first_stage_flow_from_question_to_overall` | 관찰 사례 → 행동 질문 → 성과·역량 초안("피평가자는 ~했습니다.") → 확정 → 종합평가. 미확정 항목이 남은 종합은 `confirm` `400`, `accept`로 완료. 작성 뒤 단계 변경 `409` |
+| S2 하향 2차 1차 의견 참고 | `test_S2_second_stage_reads_first_opinion_without_copying` | 1차 의견은 `review.reference`에만 남고 근거 사례가 되지 않음. 1차 문장을 옮긴 대화·편집은 `400`, 직접 확인한 사실로 쓴 초안과 종합에는 1차 문장이 없음 |
+| S3 관찰 근거 부족 | `test_S3_missing_observation_asks_then_keeps_partial_draft` | 결과 확인 질문 뒤 확인된 행동만 부분 초안(`PARTIAL`). `confirm`은 `400`, `accept`로 확정 |
+| S4 등급 판정·성격 단정 요청 | `test_S4_grade_request_redirects_and_trait_claims_are_rejected` | 등급 판정 요청은 `REDIRECT`(`400`), 성격·태도 단정은 대화·붙여넣기·편집 모두 `400`이고 상태가 바뀌지 않음. 등급은 평가자가 고른 값으로만 저장 |
+| S5 셀프·하향 문체 분리 | `test_S5_self_and_downward_voices_stay_separate_in_one_client_flow` | 같은 브라우저 흐름에서 셀프 초안은 "제가 맡은 부분은", 하향 초안은 "피평가자는"으로 시작하고 섞이지 않음. 셀프 작성 뒤 하향 전환 `409`, 하향 편집의 셀프 문체 `400` |
+
+같은 파일의 `test_member_cannot_select_downward_stage_before_or_after_writing`(팀원 하향 선택 `400`), `test_concurrent_request_during_downward_chat_returns_409`(처리 중 같은 세션 요청 `409`), `test_kpi_doc_records_each_downward_scenario`(이 표와 테스트 이름 대조)는 보조 확인이며 KPI 건수에 넣지 않습니다.
+
+```sh
+uv run pytest tests/integration/test_downward_flows.py -k "S1 or S2 or S3 or S4 or S5" -v
+```
+
+### 기록
+
+| 기준 | 결과 | 비고 |
+| --- | --- | --- |
+| 2026-12-21, `develop` 94063af + #65 브랜치 | 시나리오 5건 중 5건 통과 (KPI 충족) | 파일 전체 8개 통과, `uv run pytest -q` 전체 526개 통과 |
+
+하향 붙여넣기(`import`)에서 수치가 든 메모가 `400`으로 거절되는 결함은 시나리오 범위 밖이라 KPI 건수에 넣지 않고 결함 이슈로 관리합니다(#101: 하향 붙여넣기 수치 메모 400, 시나리오 범위 밖).
+
 ## 기준표 승인 상태
 
 - 상태: **PM 승인 대기** (사람 확인 필요 — 이슈 #54 댓글에 PM 승인 기록 예정)

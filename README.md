@@ -170,6 +170,12 @@ uv run pytest -k "role" -q
 uv run pytest tests/integration/test_core_flows.py -k F1 -q
 ```
 
+하향 평가 시나리오 통합테스트(`tests/integration/test_downward_flows.py`)는 테스트 이름의 `S1`~`S5`로 시나리오별 결과를 볼 수 있습니다. 5주차 KPI("하향 평가 시나리오 테스트 5건 이상 통과") 기록은 [KPI 검증 설계](docs/kpi-validation.md)의 하향 평가 시나리오 절을 따릅니다.
+
+```bash
+uv run pytest tests/integration/test_downward_flows.py -k "S1 or S2 or S3 or S4 or S5" -v
+```
+
 테스트는 외부 모델에 연결하지 않습니다. 새로 작성한 합성 사례로 응답 시간·완료율·적절성을 측정하는 KPI 검증은 [KPI 검증 설계](docs/kpi-validation.md)를 따릅니다. 중간발표 1차 테스트 20건은 `--set first_test`로 실행합니다.
 
 ```bash
