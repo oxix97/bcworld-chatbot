@@ -35,8 +35,14 @@ body {
 #layout.draft {
   grid-template-columns: 240px minmax(0, 520fr) minmax(0, 680fr);
 }
+#layout.match {
+  grid-template-columns: 240px minmax(0, 1fr) 280px;
+}
 #layout.closed {
   grid-template-columns: 1fr 1fr;
+}
+#layout.match.closed {
+  grid-template-columns: minmax(0, 1fr) 280px;
 }
 #layout.home.closed,
 #layout.paste.closed,
@@ -596,8 +602,7 @@ hr {
   background: var(--blue);
 }
 .tracker small,
-.inactive,
-.links p {
+.inactive {
   color: #52657f;
   font-size: 12px;
 }
@@ -691,15 +696,6 @@ nav .entry > span {
 .copyAll {
   margin-top: 12px;
   font-size: 12px;
-  color: var(--blue);
-}
-.links {
-  border-color: #bfd5ff;
-}
-.links p {
-  margin: 5px 0 12px;
-}
-.links button small {
   color: var(--blue);
 }
 .bot article:not(.confirmedCard) em {
@@ -1725,5 +1721,165 @@ nav .entry > span {
 @media (max-width: 640px) {
   .draftSegments li[data-label=""] {
     padding-left: 0;
+  }
+}
+/* #50 역량 일괄 추천 화면(역량 × 경험 표, 640px 이하 역량별 카드) */
+.matchScreen {
+  width: 100%;
+  max-width: 1040px;
+  min-width: 0;
+}
+.matchHeader h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+.matchHeader p {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+}
+.matchCounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 14px 0;
+  padding: 0;
+}
+.matchCounts li,
+.matchStatus {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: 12px;
+  background: var(--soft);
+}
+.matchCounts [data-status="ready"],
+.matchStatus[data-status="ready"] {
+  background: #e7f6ef;
+  border-color: #98d6be;
+  color: #17643f;
+}
+.matchCounts [data-status="ask"],
+.matchStatus[data-status="ask"] {
+  background: #eef4ff;
+  border-color: #bfd5ff;
+  color: #244394;
+}
+.matchCounts [data-status="none"],
+.matchStatus[data-status="none"] {
+  color: #475569;
+}
+.matchStatus {
+  display: inline-block;
+}
+.matchTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.matchTable th,
+.matchTable td {
+  min-width: 0;
+  padding: 10px 8px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.matchTable thead th {
+  border-top: 0;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 500;
+}
+.matchTable thead th:first-child {
+  width: 130px;
+}
+.matchTable thead th:last-child {
+  width: 170px;
+}
+.matchTable td small {
+  margin-top: 4px;
+  color: #52657f;
+  font-size: 12px;
+}
+.matchTable td button {
+  margin-top: 6px;
+}
+.matchEvidence {
+  margin: 4px 0 0;
+  color: #475569;
+  font-size: 12px;
+}
+.matchEvidence span {
+  color: #64748b;
+  font-weight: 600;
+}
+.matchPick {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.matchPick input {
+  width: auto;
+  margin-top: 3px;
+}
+.matchActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.matchDone {
+  margin: 10px 0 0;
+  color: #52657f;
+  font-size: 12px;
+}
+.matchGuide ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+}
+@media (max-width: 1050px) {
+  #layout.match:not(.closed) {
+    grid-template-columns: 200px minmax(0, 1fr) 240px;
+  }
+}
+@media (max-width: 640px) {
+  .matchTable,
+  .matchTable tbody,
+  .matchTable tr,
+  .matchTable th,
+  .matchTable td {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .matchTable thead {
+    display: none;
+  }
+  .matchTable tr {
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .matchTable th,
+  .matchTable td {
+    padding: 4px 0;
+    border-top: 0;
+  }
+  .matchTable td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: #64748b;
+    font-size: 11px;
+  }
+  .matchActions {
+    flex-direction: column;
+  }
+  .matchActions button {
+    width: 100%;
   }
 }
