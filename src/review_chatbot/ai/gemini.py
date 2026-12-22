@@ -301,7 +301,9 @@ class GeminiAIClient:
             return []
         return [
             k
-            for k, reason in zip(C, [x.analysis.problem, x.analysis.expertise])
+            for k, reason in zip(
+                C, [x.analysis.problem, x.analysis.expertise], strict=False
+            )
             if reason
         ]
 

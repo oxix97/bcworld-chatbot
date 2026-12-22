@@ -1,4 +1,5 @@
 import re
+from typing import cast
 
 from ..ai.client import AIClient
 from ..ai.mock import MockAIClient
@@ -19,7 +20,9 @@ from ..domain.models import (
     Experience,
     Feedback,
     O,
+    Overall,
     P,
+    Performance,
     Review,
     Turn,
 )
@@ -156,7 +159,7 @@ class ReviewService:
         return shortfall_policy.segments(e.body, x, downward=self.downward) if x else None
 
     def overall_scope(self) -> dict | None:
-        o = self.r.entries[O]
+        o = cast(Overall, self.r.entries[O])
         if not o.sources:
             return None
         pending = [k for k in P + C if k not in o.sources]
@@ -225,7 +228,7 @@ class ReviewService:
                     "label": RECOMMENDATION_STATUS[status],
                     "source": p,
                     "experience_id": x.id,
-                    "title": self.r.entries[p].title or x.title,
+                    "title": cast(Performance, self.r.entries[p]).title or x.title,
                     "evidence": x.action,
                     "evidence_count": len(evidence_policy.field_sources(x)),
                     "gap": gap,
@@ -241,7 +244,7 @@ class ReviewService:
                     0, evidence_policy.MAX_QUESTIONS - len(planned[item["experience_id"]])
                 )
         order = list(RECOMMENDATION_STATUS)
-        items.sort(key=lambda item: order.index(item["status"]))
+        items.sort(key=lambda item: order.index(cast(str, item["status"])))
         return {
             "items": items,
             "counts": {s: sum(i["status"] == s for i in items) for s in order},
@@ -340,7 +343,7 @@ class ReviewService:
 
     def _clear_performance(self, slot: str) -> None:
         self.invalidate(slot)
-        e = self.r.entries[slot]
+        e = cast(Performance, self.r.entries[slot])
         e.source = ""
         e.title = ""
         e.achievement = ""
@@ -432,16 +435,12 @@ class ReviewService:
         current_slot = next(
             (p for p in P if self.r.entries[p].source == exp_id), None
         )
-        if target_slot == current_slot or (
-            target_slot == UNUSED_SLOT and current_slot is None
-        ):
-            return
-        if target_slot == UNUSED_SLOT:
-            self._clear_performance(current_slot)
+        if target_slot == current_slot:
             return
         if current_slot is not None:
             self._clear_performance(current_slot)
-        self._bind_performance(target_slot, self.r.experiences[exp_id])
+        if target_slot != UNUSED_SLOT:
+            self._bind_performance(target_slot, self.r.experiences[exp_id])
 
     def _merge_imports(self, k: str, keep_id: str, absorb_id: str) -> None:
         if k not in P:

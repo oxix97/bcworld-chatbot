@@ -139,7 +139,7 @@ def _shortfall_fields(text: str) -> tuple[str, str, str]:
     cuts = list(CLAUSE_RE.finditer(text))
     starts = [0, *(m.end() for m in cuts)]
     ends = [*(m.start() for m in cuts), len(text)]
-    pieces = [text[s:e] for s, e in zip(starts, ends)]
+    pieces = [text[s:e] for s, e in zip(starts, ends, strict=True)]
     n = len(pieces)
     c = 0
     while c < n and CAUSE_RE.search(pieces[c]):
@@ -371,7 +371,7 @@ def _only_before_after(clause: str) -> bool:
     """행위자도 행동도 적지 않고 전후 수치 변화만 적은 절이면 참입니다(#156)."""
     match = _BEFORE_AFTER_RE.search(clause)
     return (
-        bool(match)
+        match is not None
         and _continues_result(clause)
         and not _LEADING_ACTIVITY_RE.search(clause[: match.start()])
     )
@@ -507,7 +507,9 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     )
     if is_shortfall(case):
         for text in shortfall_texts:
-            for field, value in zip(("cause", "response", "plan"), _shortfall_fields(text)):
+            for field, value in zip(
+                ("cause", "response", "plan"), _shortfall_fields(text), strict=True
+            ):
                 if value and not getattr(case, field):
                     setattr(case, field, value)
     return case

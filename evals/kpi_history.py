@@ -280,10 +280,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "record":
-            body = load_run(json.load(args.run), run_date=args.run_date, source=args.source)
+            with args.run as handle:
+                body = load_run(json.load(handle), run_date=args.run_date, source=args.source)
             print(json.dumps(body, ensure_ascii=False, indent=2))
             return
-        runs = [load_run(json.load(handle)) for handle in args.runs]
+        runs = []
+        for handle in args.runs:
+            with handle:
+                runs.append(load_run(json.load(handle)))
         print(render_table(cumulative(runs, min_cases=args.min_cases)), end="")
     except (ValueError, TypeError) as exc:
         parser.error(str(exc))

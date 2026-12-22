@@ -181,7 +181,7 @@ def test_ledger_reaches_50_cases_with_downward_and_seven_competencies(hist):
 
     paths, runs = _ledger(hist)
     assert len(paths) >= 2
-    for path, run in zip(paths, runs):
+    for path, run in zip(paths, runs, strict=True):
         number, run_date = path.stem.split("-", 1)[0], path.stem.split("-", 1)[1][:10]
         assert number.isdigit() and run_date == run["run_date"], path.name
         assert run["corpus_version"] == corpus_version(run["set"]), path.name
@@ -202,7 +202,7 @@ def test_first_test_subset_uses_latest_result_of_20_cases(hist, passed, pending,
     from evals.kpi_cases import FIRST_TEST_IDS
 
     states = ["PASS"] * passed + [hist.HUMAN_PENDING] * pending + ["FAIL"] * failed
-    rows = [_row(i, s) for i, s in zip(FIRST_TEST_IDS, states)] + [_row("NOR-12", "FAIL")]
+    rows = [_row(i, s) for i, s in zip(FIRST_TEST_IDS, states, strict=False)] + [_row("NOR-12", "FAIL")]
     result = hist.cumulative([_run("2026-12-22", rows)])
     assert result["first_test"] == {
         "total": 20, "executed": len(states), "pass": passed,

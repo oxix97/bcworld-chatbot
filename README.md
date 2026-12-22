@@ -54,7 +54,7 @@
 | 프론트엔드 | React, TypeScript, Vite |
 | 백엔드 | Python 3.12, FastAPI |
 | 모델 연동 | 로컬 Mock, 테스트 전용 Gemini 어댑터 |
-| 테스트 | pytest, Ruff, Vitest |
+| 테스트 | pytest, Ruff, mypy, Vitest |
 
 ## 프로젝트 구조
 
@@ -127,7 +127,7 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 
 프로젝트 루트는 저장소 최상위로 설정합니다. 웹이 공용 파일 `data/grades.json`을 참조하므로 `web`만 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)은 `web`을 빌드해 `web/dist`만 제공하고, `/api/review`만 운영 리뷰 API로 전달합니다. 같은 경로의 Dashboard Routing Rule은 추가하지 않습니다.
 
-- **브랜치(#149):** 개발 PR은 `develop`에 병합하고 [CI](.github/workflows/ci.yml)(`pytest`, `ruff`, 웹 테스트와 빌드)로 검증합니다. 운영에 낼 변경은 `develop`을 `main`에 반영하는 PR로 모읍니다. `main`에 병합하면 Vercel 배포가 하나 만들어지지만 운영 주소는 바뀌지 않습니다.
+- **브랜치(#149):** 개발 PR은 `develop`에 병합하고 [CI](.github/workflows/ci.yml)(`pytest`, `ruff`, `mypy`, 웹 테스트와 빌드)로 검증합니다. 운영에 낼 변경은 `develop`을 `main`에 반영하는 PR로 모읍니다. `main`에 병합하면 Vercel 배포가 하나 만들어지지만 운영 주소는 바뀌지 않습니다.
 - **웹 운영 배포(#170):** `main`의 커밋에 `production-`으로 시작하는 태그를 붙여 push하면 [GitHub Actions](.github/workflows/production-tag.yml)가 운영에 배포합니다. 태그 이름은 `production-YYYY-MM-DD`로 쓰고, 같은 날 다시 배포하면 뒤에 `-2`, `-3`을 붙입니다.
 
   ```bash
@@ -146,6 +146,7 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 ```bash
 uv run pytest -q
 uv run ruff check .
+uv run mypy
 npm --prefix web test
 npm --prefix web run build
 ```
