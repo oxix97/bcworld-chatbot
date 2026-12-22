@@ -4,6 +4,7 @@ from review_chatbot.domain.models import Experience
 from review_chatbot.policies.questions import (
     SHORTFALL_GAPS,
     achievement_rate,
+    has_multiple_tasks,
     is_shortfall,
     missing,
     parse_quantity,
@@ -281,3 +282,29 @@ def test_achievement_rate_valid_and_rounding(goal, actual, unit, expected):
 )
 def test_achievement_rate_returns_none_for_invalid_inputs(goal, actual, unit):
     assert achievement_rate(Experience(goal=goal, actual=actual, unit=unit)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("제가 재료 대여 신청서를 점검했습니다. 또 다른 업무로 제가 설명회 참석자를 모집했습니다.", True),
+        ("제가 신청서를 점검했습니다. 다른 업무로는 설명회 참석자를 모집했습니다.", True),
+        ("제가 신청서를 점검했습니다.\n그리고 별도 업무로 제가 설명회 안내문을 작성했습니다.", True),
+        ("피평가자가 신청서를 점검했습니다. 또 다른 업무로 피평가자가 참석자를 모집했습니다.", True),
+        ("제가 신청서를 점검했습니다. 다른 업무에서도 같은 기준을 썼습니다.", False),
+        ("또 다른 업무로 제가 설명회 참석자를 모집했습니다.", False),
+        ("제가 신청서를 점검했습니다. 다른 업무 담당자에게 결과를 공유했습니다.", False),
+        ("제가 신청서를 점검했습니다. 누락 항목을 별도로 표시했습니다.", False),
+        ("제가 반려 사유를 분석했습니다. 제가 확인표를 만들었습니다.", False),
+        ("다른 업무로 바빠 착수가 늦었습니다.", False),
+        ("제가 신청서를 점검했습니다. 또 다른 업무로 설명회 참석자를 모집했습니다.", True),
+        ("제가 신청서를 점검했습니다. 다른 업무로 제가 설명회 참석자를 모집했습니다.", True),
+        ("신청이 몰렸습니다. 다른 업무로 인력이 빠져 착수가 늦었습니다.", False),
+        ("제가 신청서를 점검했습니다. 다른 일로 바쁜 팀원을 대신해 정리했습니다.", False),
+        ("제가 신청서를 점검했습니다. 다른 업무로 확대 적용했습니다.", False),
+        ("제가 원인을 확인했습니다. 다른 업무는 중단하고 이 일에 집중했습니다.", False),
+        ("제가 신청서를 점검했습니다. 다른 업무도 함께 맡아 일정이 밀렸습니다.", False),
+    ],
+)
+def test_has_multiple_tasks(text, expected):
+    assert has_multiple_tasks(text) is expected

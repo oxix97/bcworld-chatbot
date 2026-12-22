@@ -4,7 +4,12 @@ from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import UNIT_PATTERN, bindings
-from ..policies.questions import SHORTFALL_GAPS, is_shortfall
+from ..policies.questions import (
+    MULTIPLE_TASKS_MESSAGE,
+    SHORTFALL_GAPS,
+    has_multiple_tasks,
+    is_shortfall,
+)
 from ..policies.writing import (
     formal,
     observed,
@@ -279,6 +284,8 @@ class MockAIClient:
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         raw = text.strip()
+        if has_multiple_tasks(raw):
+            raise ValueError(MULTIPLE_TASKS_MESSAGE)
         actor = _SELF_ACTOR
         if stage in DOWNWARD_STAGES:
             actor = _EVALUEE_ACTOR
