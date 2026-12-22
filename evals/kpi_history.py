@@ -12,10 +12,12 @@ import re
 
 from review_chatbot.domain.models import DOWNWARD_STAGES
 
+from .kpi_cases import FIRST_TEST_IDS
 from .kpi_eval import HUMAN_PENDING, _rate, ratio, summarize
 
 MIN_CASES = 50
 THRESHOLD_PCT = 85
+FIRST_TEST_NEED = 17
 HEADER_KEYS = ("run_date", "set", "corpus_version", "prompt_version")
 STATUSES = ("PASS", "FAIL", HUMAN_PENDING)
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -82,6 +84,28 @@ def load_run(data, *, run_date=None, source=None):
     return {**header, **({"source": source} if source else {}), "rows": rows}
 
 
+def first_test_subset(latest_by_id):
+    """Judge the first-test cases (#58) by their latest results; unexecuted ones can still pass."""
+    total, need = len(FIRST_TEST_IDS), FIRST_TEST_NEED
+    rows = [latest_by_id[case_id] for case_id in FIRST_TEST_IDS if case_id in latest_by_id]
+    passed = sum(row["status"] == "PASS" for row in rows)
+    pending = sum(row["status"] == HUMAN_PENDING for row in rows)
+    if passed >= need:
+        status = "PASS"
+    elif passed + pending + (total - len(rows)) < need:
+        status = "FAIL"
+    else:
+        status = "PENDING"
+    return {
+        "total": total,
+        "executed": len(rows),
+        "pass": passed,
+        "human_pending": pending,
+        "need": need,
+        "status": status,
+    }
+
+
 def cumulative(runs, *, min_cases=MIN_CASES):
     """Count each case ID once with its latest run; keep earlier runs for regression."""
     dates = [run["run_date"] for run in runs]
@@ -129,6 +153,7 @@ def cumulative(runs, *, min_cases=MIN_CASES):
         "need": need,
         "min_cases": min_cases,
         "status": status,
+        "first_test": first_test_subset({case_id: entries[-1][1] for case_id, entries in history.items()}),
         "downward": {
             stage: sum(row.get("stage") == stage for row in latest) for stage in DOWNWARD_STAGES
         },
@@ -145,6 +170,7 @@ def cumulative(runs, *, min_cases=MIN_CASES):
 def render_table(result):
     """Render the cumulative result table (Korean markdown) for the issue comment."""
     summary, final = result["summary"], result["final"]
+    first = result["first_test"]
     lines = [
         f"## 누적 결과표 (회차 {len(result['runs'])}개 · 누적 사례 {summary['total']}건)",
         "",
@@ -180,6 +206,10 @@ def render_table(result):
         (
             f"| 완료 조건 (누적 {result['min_cases']}건 이상, 최종 PASS율 {THRESHOLD_PCT}% 이상 "
             f"= PASS {result['need']}건 이상) | {result['status']} |"
+        ),
+        (
+            f"| 1차 테스트 {first['total']}건 최신 결과 (PASS {first['need']}건 이상) | {first['status']} "
+            f"(PASS {first['pass']} / 사람 확인 필요 {first['human_pending']} / 실행 {first['executed']}건) |"
         ),
         f"| 하향 사례 | {sum(downward.values())}건 ({stages}) |",
         f"| 정답 연결 역량 | {len(competencies)}개{' (' + ', '.join(competencies) + ')' if competencies else ''} |",

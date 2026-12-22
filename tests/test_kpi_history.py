@@ -194,6 +194,28 @@ def test_ledger_reaches_50_cases_with_downward_and_seven_competencies(hist):
     assert result["status"] != "FAIL"
 
 
+@pytest.mark.parametrize(
+    ("passed", "pending", "failed", "status"),
+    [(17, 0, 3, "PASS"), (16, 4, 0, "PENDING"), (16, 0, 4, "FAIL"), (16, 0, 0, "PENDING"), (0, 0, 0, "PENDING")],
+)
+def test_first_test_subset_uses_latest_result_of_20_cases(hist, passed, pending, failed, status):
+    from evals.kpi_cases import FIRST_TEST_IDS
+
+    states = ["PASS"] * passed + [hist.HUMAN_PENDING] * pending + ["FAIL"] * failed
+    rows = [_row(i, s) for i, s in zip(FIRST_TEST_IDS, states)] + [_row("NOR-12", "FAIL")]
+    result = hist.cumulative([_run("2026-12-22", rows)])
+    assert result["first_test"] == {
+        "total": 20, "executed": len(states), "pass": passed,
+        "human_pending": pending, "need": 17, "status": status,
+    }
+
+
+def test_table_shows_first_test_subset_from_ledger(hist):
+    _, runs = _ledger(hist)
+    text = hist.render_table(hist.cumulative(runs))
+    assert "| 1차 테스트 20건 최신 결과 (PASS 17건 이상) | PENDING (PASS 8 / 사람 확인 필요 12 / 실행 20건) |" in text
+
+
 def test_kpi_doc_describes_cumulative_run_procedure():
     text = (ROOT / "docs" / "kpi-validation.md").read_text(encoding="utf-8")
     part = text[text.index("## 누적 실행과 결과표 (#67)") :].split("\n## ", 1)[0]
