@@ -384,6 +384,68 @@ def _record_sentences(x, sentences: list[str], stage):
     return x
 
 
+# 나누어 보낸 행동(#201)에서 앞 내용을 바로잡는 말입니다. '수정'·'변경'은 업무 행동으로도 쓰여 넣지 않습니다.
+_REPLACE_RE = re.compile(
+    r"아니라|아니고|아닙니다|아니에요|정정|바로잡|잘못\s?(?:적|썼|말|입력했)|사실(?:은|,)"
+    r"|(?:정확히|정확하게|실제로)는|한 일은|빼\s?주|(?<!지)(?<=[가-힣])만\s"
+)
+_OWN_ACTOR_RE = re.compile(rf"(?:^|\s)(?:{_SELF_ACTOR}|{_EVALUEE_ACTOR})\s")
+# 목록에 없는 이름도 잡습니다: 주어 뒤에 행동 동사가 오는 절('지수가 만들었고').
+_SOMEONE_ACTED_RE = re.compile(
+    r"[가-힣](?:이|가|께서|에서)\s(?:.*\s)?"
+    rf"(?:\S*(?:{CONCRETE_VERB_RE.pattern}|만든)(?!되|돼|됐|된)|했|맡|한\s(?:것|일[이입]))"
+)
+
+
+def _names_other_actor(text: str) -> bool:
+    """메시지에 본인이 아닌 누군가가 일을 했다고 적혀 있으면 참입니다."""
+    if TEAM_ACTOR_RE.search(text) or _OTHER_ACTOR_RE.search(text):
+        return True
+    return any(
+        # 본인 주어가 있는 절은 그 앞부분만 봅니다.
+        _SOMEONE_ACTED_RE.search(_OWN_ACTOR_RE.split(clause)[0])
+        for sentence in _sentences(text)
+        for clause in re.split(r"(?<=[고며만데])\s+", sentence)
+    )
+
+
+def _words(sentence: str) -> set[str]:
+    return {
+        re.sub(r"(?<=.)(?:으로|을|를|이|가|은|는|도|에|의|로)$", "", word.strip(".,!?"))
+        for word in sentence.split()
+    }
+
+
+def _keep_earlier_action(x, action: str, result: str, text: str) -> None:
+    """나누어 보낸 행동·결과를 앞 내용 뒤에 잇습니다(#201).
+
+    action·result는 이 메시지를 처리하기 전 값입니다. 정정인지 헷갈리면 새 값을 그대로 둡니다.
+    """
+    if (
+        not action
+        or x.action == action
+        or x.action.startswith(polite_sentence(action))
+        or is_shortfall(x)
+        or re.sub(r"\d", "", x.action) == re.sub(r"\d", "", action)
+        or _REPLACE_RE.search(text)
+        or _names_other_actor(text)
+    ):
+        return
+
+    def joined(earlier: str, new: str) -> str:
+        added = [_words(sentence) for sentence in _sentences(new)]
+        kept = [
+            sentence
+            for sentence in _sentences(polite_sentence(earlier))
+            if not any(_words(sentence) <= words for words in added)
+        ]
+        return unique_sentences(" ".join([*kept, polite_sentence(new)]))
+
+    x.action = joined(action, x.action)
+    if result and x.result != result:
+        x.result = joined(result, x.result)
+
+
 def _downward_support(x, raw: str) -> str:
     """하향 입력에서 평가자 지원('제가 ~')과 팀 행동('팀은 ~') 문장을 team_action으로 옮기고,
     피평가자 관찰 문장만 돌려줍니다."""
@@ -428,6 +490,7 @@ class MockAIClient:
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         raw = text.strip()
+        action, result = x.action, x.result
         if has_multiple_tasks(raw):
             raise ValueError(MULTIPLE_TASKS_MESSAGE)
         actor = _SELF_ACTOR
@@ -462,7 +525,9 @@ class MockAIClient:
             and not is_shortfall(x)
             and not all(extract_goal_actual(raw)[:2])
         ):
-            return _record_sentences(x, sentences, stage)
+            _record_sentences(x, sentences, stage)
+            _keep_earlier_action(x, action, result, text)
+            return x
         if (
             x.asked
             and x.asked[-1] in C
@@ -604,6 +669,7 @@ class MockAIClient:
                 x.action = a + "."
         elif x.action and find("발견|줄|감소|단축|됐|졌|가능|찾았|없어"):
             x.result = t + "."
+        _keep_earlier_action(x, action, result, text)
         return x
 
     def recommend_competencies(self, x):

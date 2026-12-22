@@ -30,7 +30,12 @@ from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies import shortfall as shortfall_policy
 from ..policies.role_questions import explicit_lead_action, role_question
-from ..policies.writing import contains_result, formal, unique_sentences
+from ..policies.writing import (
+    contains_result,
+    formal,
+    polite_sentence,
+    unique_sentences,
+)
 
 # 일괄 추천 상태(#39). 순서가 화면 정렬 순서입니다(바로 가능 → 질문 필요 → 근거 없음).
 RECOMMENDATION_STATUS = {"ready": "바로 가능", "ask": "질문 필요", "none": "근거 없음"}
@@ -831,6 +836,17 @@ class ReviewService:
             )
         ):
             action, reply = "REVISE", "정정된 근거와 연결 문안을 확인하세요."
+            if (
+                k in P
+                and not revised_shortfall
+                and before.action != x.action
+                and x.action.startswith(polite_sentence(before.action))
+            ):
+                who = "피평가자는" if self.downward else "저는"
+                reply = (
+                    "앞에 적은 행동에 이어 적었습니다. "
+                    f"앞 내용을 바꾸려면 ‘{who} …만 했습니다’처럼 입력하세요."
+                )
         elif (
             gap
             and gap not in x.asked
