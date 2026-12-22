@@ -365,7 +365,14 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         EVALUATOR_NAMED_HEAD_RE.match(body) if downward and not colon_match else None
     )
     topic_match = _TOPIC_RE.match(body) if not (colon_match or evaluator) else None
-    if topic_match and not _plain_topic(topic_match):
+    if topic_match and (
+        not _plain_topic(topic_match)
+        # 주제를 떼면 목표·실적을 읽을 수 없는 문장은 떼지 않습니다(#156).
+        or (
+            extract_goal_actual(body) != ("", "", "")
+            and extract_goal_actual(topic_match[2]) == ("", "", "")
+        )
+    ):
         topic_match = None
     if colon_match:
         title = colon_match.group(1).strip()
