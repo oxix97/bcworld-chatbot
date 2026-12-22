@@ -14,7 +14,11 @@ _NOT_FOLLOWED_BY = {"초": "과|반|안|급|등|대장|기(?!준)|보(?!다)", "
 # 캡처 그룹이 없어야 가져다 쓰는 정규식의 그룹 번호가 밀리지 않습니다.
 UNIT_PATTERN = "(?:{})".format(
     "|".join(
-        f"{u}(?!{_NOT_FOLLOWED_BY[u]})" if u in _NOT_FOLLOWED_BY else u for u in UNITS
+        f"{u}(?!{_NOT_FOLLOWED_BY[u]})"
+        if u in _NOT_FOLLOWED_BY
+        # '5만 원'처럼 띄어 쓴 금액도 같은 단위입니다(#218).
+        else re.sub("(?<=[만억])원", "[ \t]?원", u)
+        for u in UNITS
     )
 )
 _NUMBER = re.compile(

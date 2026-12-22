@@ -180,7 +180,6 @@ def test_pasted_other_subject_first_is_not_a_topic(stage, text, team, action):
     ("text", "situation"),
     [
         ("가상 문의 분류는 제가 정리했고 동료가 양식을 만들었습니다.", "가상 문의 분류"),
-        ("지수가 양식을 만들었고 저는 목록을 정리했습니다.", "지수가 양식을 만들었고 저"),
     ],
 )
 def test_pasted_topic_is_unchanged(text, situation):
@@ -219,3 +218,79 @@ def test_pasted_topic_is_unchanged(text, situation):
 def test_only_the_unfinished_clause_is_dropped(text, action, result, team):
     x = record("chat", text)[0]
     assert (x.action, x.result, x.team_action) == (action, result, team)
+
+
+# 이슈 #218: 본인 주어가 없는 줄과, 목적어 앞에 형용사가 오는 문장에서도 다른 사람의 일을 나눕니다.
+@pytest.mark.parametrize("stage", ["", "하향 1차"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "동료가 양식을 바꿨습니다.",
+        "동료는 양식을 바꿨습니다.",
+        "팀장님이 양식을 바꿨습니다.",
+        "동료가 어제 급한 요청을 처리했습니다.",
+        "팀장이 오래된 양식을 바꿨습니다.",
+    ],
+)
+def test_pasted_line_about_others_is_not_own_action(stage, text):
+    x, body = record("import", text, stage=stage)
+    assert (x.team_action, x.action, x.result) == (text, "", "")
+    assert body == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "절차를 정비함. 담당자가 바로 찾을 수 있게 됨.",
+        "양식을 배포함. 직원이 문의를 덜 하게 됨.",
+        "담당자가 놓친 요청을 처리했습니다.",
+        "담당자가 직접 적어 둔 요청을 처리했습니다.",
+    ],
+)
+def test_pasted_line_naming_others_without_their_action_is_kept(text):
+    x = record("import", text)[0]
+    assert (x.team_action, x.action) == ("", text)
+
+
+@pytest.mark.parametrize("op", ["chat", "import"])
+def test_adjective_before_object_does_not_hide_the_other_actor(op):
+    text = "저는 자료를 모으고 동료가 어제 급한 요청을 처리했습니다."
+    x, body = record(op, text)
+    assert x.team_action == "동료가 어제 급한 요청을 처리했습니다."
+    assert body.endswith("자료를 모았습니다.") and "요청" not in x.action
+
+
+@pytest.mark.parametrize(
+    ("text", "team", "action"),
+    [
+        (
+            "지수가 양식을 만들었고 제가 목록을 정리했습니다.",
+            "지수가 양식을 만들었습니다.",
+            "제가 목록을 정리했습니다.",
+        ),
+        (
+            "지수가 양식을 만들었고 저는 목록을 정리했습니다.",
+            "지수가 양식을 만들었습니다.",
+            "저는 목록을 정리했습니다.",
+        ),
+        (
+            "양식 정비: 지수가 새로 배포했고 제가 목록을 정리했습니다.",
+            "지수가 새로 배포했습니다.",
+            "제가 목록을 정리했습니다.",
+        ),
+        # 사람이 한 일이 아니면 나누지 않습니다.
+        (
+            "문의가 줄었고 제가 목록을 정리했습니다.",
+            "",
+            "문의가 줄었고 제가 목록을 정리했습니다.",
+        ),
+        (
+            "지수가 만든 양식을 고쳤고 제가 목록을 정리했습니다.",
+            "",
+            "지수가 만든 양식을 고쳤고 제가 목록을 정리했습니다.",
+        ),
+    ],
+)
+def test_pasted_unlisted_name_before_own_subject(text, team, action):
+    x = record("import", text)[0]
+    assert (x.team_action, x.action) == (team, action)

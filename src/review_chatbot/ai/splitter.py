@@ -62,11 +62,10 @@ _NOT_MODIFIER = (
     r"(?<!만드|보내|나오|어오|나가|바꾸|고치|나누|세우|모으|옮기|늘리|알리|줄이|어지| 주|이라|이다|하다|있다|없다|했다|렵다)"
 )
 _TOPIC_PARTICLE = rf"(?:(?<![받찾많높좋같늦넣않묶읽얻잃놓쌓])은|{_NOT_MODIFIER}는)"
-# 목적어가 든 앞부분('표지를 배포해 문의는')은 업무 이름이 아니라 절입니다. '지수가 양식을 만들었고 저는'은
-# 앞부분을 남기면 다른 사람의 일이 본인 행동이 되므로 지금처럼 뗍니다(#211).
+# 목적어가 든 앞부분('표지를 배포해 문의는')은 업무 이름이 아니라 절입니다.
 _TOPIC_RE = re.compile(
     r"^(?!(?:제가|저는|내가|나는|팀이|팀은|팀에서|우리는|본인은)(?:\s|$))"
-    r"((?:(?![을를]\s).){2,25}?|.{1,23}?\s[저나])"
+    r"((?:(?![을를]\s).){2,25}?)"
     rf"(?:\s+(?:작업|업무)(?:은|는|에서는|에서)|{_TOPIC_PARTICLE}|에서는)\s+(.+)$",
     re.DOTALL,
 )
@@ -84,12 +83,16 @@ OTHER_ACTOR = (
 # '담당자가 놓친'·'담당자가 직접 적어 둔'처럼 주어 뒤가 꾸미는 꼴이면 꾸미는 절의 주어입니다.
 # 꾸미는 낱말 앞에는 목적어가 아닌 낱말 하나와 '~어/아' 낱말 하나까지 올 수 있습니다.
 # '은·는'으로 끝난 주어는 문장의 주어입니다.
-# shortcut: 끝 글자로만 봅니다. '동료가 어제 급한 요청을 …'·'팀장이 오래된 양식을 …'처럼 목적어 앞
-# 형용사도 꾸미는 절이 됩니다. 형태소 분석을 들이면 좁힙니다.
+# '동료가 어제 급한 요청을 …'처럼 목적어를 꾸미는 형용사는 표에 있는 말만 가립니다(#218).
+# shortcut: 끝 글자로만 봅니다. 표에 없는 형용사는 꾸미는 절이 됩니다. 형태소 분석을 들이면 좁힙니다.
+_ADJECTIVE = (
+    r"(?:급한|긴급한|시급한|오래된|낡은|새로운|중요한|복잡한|간단한|다양한|비슷한|어려운|많은|잦은)"
+)
 NOT_MODIFYING = (
     r"(?!(?:(?<=이)|(?<=가)|(?<=에서)|(?<=께서))"
     r"(?:\s+\S+(?<![을를]))?(?:\s+\S*[어아해워와여려겨져쳐춰줘둬봐놔써켜혀꿔])?"
-    r"\s+\S*(?<!에)(?<!에서)(?<!로)[은는던한된친든쓴준낸온본둔린힌킨진긴꾼눈춘](?=\s))"
+    rf"\s+(?!{_ADJECTIVE}\s)"
+    r"\S*(?<!에)(?<!에서)(?<!로)[은는던한된친든쓴준낸온본둔린힌킨진긴꾼눈춘](?=\s))"
 )
 _TEAM_SUBJECT = r"(?:팀이|팀에서|팀은|팀원이|팀원들이)"
 _OTHER_SUBJECT_RE = re.compile(
@@ -102,6 +105,10 @@ _ACTOR_SPLIT_RE = re.compile(
     rf"(?=(?:{_OWN_SUBJECT}|{_TEAM_SUBJECT}{NOT_MODIFYING}"
     rf"|{OTHER_ACTOR}{NOT_MODIFYING}))"
 )
+_UNLISTED_SUBJECT_RE = re.compile(
+    rf"(?:\S+\s)?[가-힣]*(?!같이|많이|없이)[가-힣](?:이|가|께서)(?=\s){NOT_MODIFYING}"
+)
+_CHANGED_RE = re.compile(r"됨|됐|되었|졌|줄었|늘었")
 # 나눈 앞 절이 '…했고'·'…하고'로 끊기지 않게 끝맺습니다(#203·#207).
 # 과거형 글자: 받침 ㅆ(종성 20)인 음절. '있'·'겠'은 뺍니다.
 _PAST_SYLLABLES = "".join(
@@ -279,6 +286,31 @@ def names_own(text: str) -> bool:
     return bool(_OWN_SUBJECT_RE.search(text))
 
 
+def _acted(clause: str) -> bool:
+    """절이 한 일을 적었으면 참입니다. '찾을 수 있게 됨'·'문의가 줄었고'는 일의 결과입니다."""
+    last = clause.split()[-1]
+    return not _CHANGED_RE.search(last) and bool(
+        _OBJECT_RE.search(clause) or CONCRETE_VERB_RE.search(last)
+    )
+
+
+def _others_work(clause: str) -> bool:
+    """본인 주어 없이 다른 사람이 한 일만 적은 절이면 참입니다(#218)."""
+    return names_other(clause) and not names_own(clause) and _acted(clause)
+
+
+def _unlisted_work(clause: str) -> bool:
+    """'지수가 양식을 만들었고'처럼 목록에 없는 주어가 한 일이면 참입니다(#218).
+
+    사물도 주어가 되므로('제도가 누락을 막았고') 본인 주어와 함께 적은 줄에서만 씁니다."""
+    return (
+        bool(_UNLISTED_SUBJECT_RE.match(clause))
+        and not PERSONAL_ACTOR_RE.search(clause)
+        and not names_own(clause)
+        and _acted(clause)
+    )
+
+
 def split_actor_clauses(text: str) -> list[str]:
     """한 문장에 다른 사람의 주어와 본인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
     clauses: list[str] = []
@@ -286,8 +318,8 @@ def split_actor_clauses(text: str) -> list[str]:
         part = sentence.strip()
         if not part:
             continue
-        if names_other(part) and names_own(part):
-            pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
+        pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
+        if names_own(part) and (names_other(part) or _unlisted_work(pieces[0])):
             clauses.extend(close_clauses(pieces, part))
         else:
             clauses.append(part)
@@ -385,9 +417,14 @@ def _plain_topic(match: re.Match) -> bool:
     cut = match.string[match.start(1) : match.end(1) + 1]
     # 다른 주어와 본인 주어가 섞인 줄은 주어가 든 앞부분을 주제로 떼지 않습니다(#211).
     topic = match.string[: match.start(2)]
-    mixed = names_other(match.string) and names_own(match.string)
+    sentence = re.split(r"(?<=[.!?])\s+", match.string)[0]
+    mixed = names_own(match.string) and (
+        names_other(match.string) or _unlisted_work(_ACTOR_SPLIT_RE.split(sentence)[0])
+    )
     return not (
         (mixed and (names_other(topic) or names_own(topic)))
+        # '동료는 양식을 바꿨습니다'에서 '동료'를 떼면 남은 말이 본인 행동이 됩니다(#218).
+        or (names_other(topic) and _others_work(sentence))
         or _TOPIC_ACTOR_RE.match(head)
         or ROLE_MODIFIER.match(head)
         or _TOPIC_MODIFIER_END_RE.search(cut)
@@ -533,7 +570,8 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     result_parts: list[str] = []
     shortfall_texts: list[str] = []
 
-    # 다른 사람만 나오는 줄은 그대로 둡니다. 본인 주어와 섞인 줄의 다른 사람 절만 팀 행동으로 옮깁니다(#211).
+    # 본인 주어와 섞인 줄은 다른 사람 절을 모두 팀 행동으로 옮깁니다(#211). 다른 사람만 나오는 줄은 한 일을
+    # 적은 절만 옮깁니다(#218). 목표 미달 사례는 원인·대응일 수 있어 그대로 둡니다.
     has_own = names_own(content)
     after_result = False
     for clause in clauses:
@@ -542,8 +580,11 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             team_parts.append(support)
             continue
         has_personal = bool(PERSONAL_ACTOR_RE.search(clause))
-        if (TEAM_ACTOR_RE.search(clause) and not has_personal) or (
-            has_own and names_other(clause) and not names_own(clause)
+        if (
+            (TEAM_ACTOR_RE.search(clause) and not has_personal)
+            or (has_own and names_other(clause) and not names_own(clause))
+            or (has_own and _unlisted_work(clause))
+            or (not shortfall and _others_work(clause))
         ):
             team_parts.append(clause)
             continue
