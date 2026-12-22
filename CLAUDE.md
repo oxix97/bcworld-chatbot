@@ -41,7 +41,7 @@ uv run pytest -k "role" -q
 uv run --offline --locked --no-sync python -m evals.kpi_eval --output /tmp/bcworld-kpi-v1
 ```
 
-전체 pytest는 몇 초면 끝납니다. 웹에는 별도 테스트나 lint 스크립트가 없고 `build`의 타입 검사가 유일한 자동 검증입니다.
+전체 pytest는 20초 안팎이면 끝납니다. 웹에는 별도 테스트나 lint 스크립트가 없고 `build`의 타입 검사가 유일한 자동 검증입니다.
 
 ## 아키텍처
 
@@ -62,21 +62,24 @@ app.py + ui/ ─────────────────┴─> services
 | `policies/safety.py` | `guard`(민감정보 → `MASK`, 등급·허위 요청 → `REDIRECT`), `validate`(생성 문안 검증) |
 | `policies/grounding.py` | 생성 문안의 숫자·단위·기간을 입력 근거의 같은 항목과 대조 |
 | `policies/questions.py`, `role_questions.py` | 다음에 물을 누락 항목 결정, 직책자용 맥락 질문 |
+| `policies/shortfall.py`, `evidence.py` | 목표 미달 초안 구성(목표·실적 → 원인 → 대응 → 계획), 근거 출처와 남은 질문 수 |
 | `policies/writing.py`, `completion.py` | 정중한 종결 어미 통일·중복 문장 제거, 확정 가능 조건 |
 | `ai/mock.py` | 실행 시 실제로 쓰이는 규칙 기반 클라이언트 |
+| `ai/splitter.py`, `ai/titles.py` | 붙여넣은 실적 메모를 업무별로 나누는 규칙, 성과 제목 정리 규칙 |
 | `ai/gemini.py`, `ai/corrections.py` | 응답 규격 검증용 어댑터. `httpx.MockTransport`로만 동작 |
 | `ai/prompts.py` | 시스템·추출·종합·수정 프롬프트와 `VERSION`(평가 리포트에 기록) |
 | `storage/session.py` | Streamlit `session_state` 저장소 |
 | `data/*.json` | 역량 기준, 등급 표기, 가상 사용자, 시연 예시 |
-| `evals/` | 옛 평가 실행기(`runner`, `compare`, `dashboard`), 출처 검증(`provenance`), KPI 검증(`kpi_eval`, `kpi_cases`) |
+| `evals/` | 옛 평가 실행기(`runner`, `compare`, `dashboard`), 출처 검증(`provenance`), KPI 검증(`kpi_eval`, `kpi_cases`), 누적 결과표(`kpi_history`, `history/`), 블라인드 검토 화면(`review_sheet`) |
 
 ### 도메인 용어와 코드의 짧은 이름
 
 코드가 짧은 식별자를 많이 씁니다. `domain/models.py` 기준입니다.
 
-- `P` = `["성과 1", "성과 2"]`, `C` = 활성 역량 `["문제해결능력", "전문성"]`, `O` = `"종합평가"`. 이 다섯 개가 `Review.entries`의 키이자 API의 `key`입니다.
+- `P` = `["성과 1", "성과 2"]`, `C` = `data/competencies.json`의 활성 역량 7개(`문제해결능력`, `전문성`, `커뮤니케이션`, `도전성`, `책임감`, `조직문화개선`, `Integrity`), `O` = `"종합평가"`. 이 열 개가 `Review.entries`의 키이자 API의 기본 `key`입니다. 예외로 `assign`은 `사용 안 함`도 받고, `link_all`은 `역량 전체`만 받습니다.
 - `s` = `ReviewService`, `s.r` = `Review`, `e` = `Entry`, `x` = `Experience`, `k` = 항목 키.
-- `Experience`는 STAR(`situation`, `task`, `action`, `result`)와 `team_action`을 담는 업무 사례입니다. 여러 `Entry`가 `source`로 같은 사례 ID를 참조할 수 있습니다.
+- 평가 단계(`Stage`): `셀프 평가`, `하향 1차`, `하향 2차`. 하향 단계는 `직책자` 역할에서만 고를 수 있고, 질문과 초안은 피평가자 관찰 기준으로 씁니다.
+- `Experience`는 STAR(`situation`, `task`, `action`, `result`)와 `team_action`, 목표 미달 정보(`goal`, `actual`, `unit`, `cause`, `response`, `plan`)를 담는 업무 사례입니다. 여러 `Entry`가 `source`로 같은 사례 ID를 참조할 수 있습니다.
 - 행동 코드(`Action`): `ASK`, `DRAFT`, `PARTIAL`, `REVISE`, `FEEDBACK`, `MASK`, `REDIRECT`.
 - 확인 상태(`Status`): `EDITING`, `CONFIRMED`, `NEEDS_REVIEW`. 본문 상태(`Quality`): `EMPTY`, `PARTIAL`, `SUFFICIENT`. 둘은 서로 독립입니다.
 
@@ -118,16 +121,16 @@ app.py + ui/ ─────────────────┴─> services
 
 ## 추적되지 않는 로컬 파일
 
-`.gitignore`가 다음을 저장소에서 제외합니다. 로컬에는 있어도 커밋 대상이 아니며, 공개 문서(README, 이 파일, 추적되는 `docs/` 세 개)에서 링크하거나 내용을 옮겨 적지 않습니다.
+`.gitignore`가 다음을 저장소에서 제외합니다. 로컬에는 있어도 커밋 대상이 아니며, 공개 문서(README, 이 파일, 추적되는 `docs/` 문서)에서 링크하거나 내용을 옮겨 적지 않습니다.
 
 - `.env`, `private/`, `deploy/`, `scripts/`, `.streamlit/`, `compose.yaml`, `web/vercel.json`
 - `requirements.md`, `today.md`, `output/`, `outputs/`, `evals/baseline/`, `evals/*.json`(`provenance.json` 제외)
-- `docs/` 중 `evaluation.md`, `gemini.md`, `kpi-validation.md`를 뺀 나머지(설계 기록, 리허설 결과)
+- `docs/` 중 `core-features-spec.md`, `evaluation.md`, `gemini.md`, `interview-questionnaire.md`, `kpi-validation.md`, `tech-debt.md`, `testing-strategy.md`, `user-guide.md`를 뺀 나머지(설계 기록, 리허설 결과)
 
 로컬 `docs/`의 `ai.md`, `features.md`, `data.md`, `prompts.md`, `scenarios.md`는 질문 전략, 인수 조건, 상태 전이, 시연 대본의 설계 배경을 담고 있어 동작 의도를 확인할 때 참고할 수 있습니다. 다만 초기 설계 기록이라 현재 코드와 다를 수 있으니 코드와 테스트를 우선합니다.
 
 ## 배포
 
-- 웹: Vercel이 저장소 루트에서 [vercel.json](vercel.json)대로 `web`을 빌드해 `web/dist`를 제공하고, `/api/review`만 운영 API로 전달합니다. Preview 배포도 운영 API를 향하므로 Preview에서 API를 호출하는 검증은 하지 않습니다.
+- 웹: Vercel이 저장소 루트에서 [vercel.json](vercel.json)대로 `web`을 빌드해 `web/dist`를 제공하고, `/api/review`만 운영 API로 전달합니다. Git 연동 자동 배포는 `main`에서만 실행되고 `develop`과 작업 브랜치는 배포하지 않습니다. 수동으로 만든 Preview도 운영 API를 향하므로 Preview에서 API를 호출하는 검증은 하지 않습니다.
 - API: [Dockerfile](Dockerfile) 이미지가 uvicorn 단일 프로세스를 8520 포트로 실행합니다. 이미지에는 웹 정적 파일이 없습니다.
 - 배포, 원격 push, 운영 설정 변경은 사용자가 명시적으로 요청했을 때만 합니다.
