@@ -542,7 +542,7 @@ def test_paste_screen_contract_and_handoff_interface():
         "지우기",
         "AI로 업무별 정리하기",
         "질문을 줄이는 작성법",
-        "개인정보 자동 가림",
+        "개인정보 입력 주의",
         "다음 단계",
     ):
         assert label in main_tsx
@@ -562,6 +562,7 @@ def test_paste_screen_contract_and_handoff_interface():
     # 개인정보 카드는 실제 동작(감지 시 차단)대로 쓰고 자동 가림을 약속하지 않습니다.
     assert "막고" in screen
     assert "자동으로 가" not in screen
+    assert "자동 가림" not in main_tsx
 
     assert 'op: "import"' in main_tsx and 'key: "성과 1"' in main_tsx
     assert "submittingRef.current" in main_tsx

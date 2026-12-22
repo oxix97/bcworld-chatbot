@@ -625,7 +625,7 @@ def test_paste_screen_guide_copy_follows_stage():
     # '본인'→'피평가자' 단순 치환(evaluateeLabel)은 조사가 어긋나므로 문장 전체를 단계별로 둔다.
     assert "피평가자이" not in screen
     # 가이드 대조표가 대조하는 카드 제목은 그대로다.
-    for title in ("질문을 줄이는 작성법", "개인정보 자동 가림", "다음 단계"):
+    for title in ("질문을 줄이는 작성법", "개인정보 입력 주의", "다음 단계"):
         assert title in screen, title
     paste = flat(block(app_source(), "<PasteScreen", "/>"))
     assert "downward={downward}" in paste
