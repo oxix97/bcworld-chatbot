@@ -225,3 +225,21 @@ def test_competency_answer_mentioning_other_work_is_accepted():
         C[0],
         text="분류 결과를 분석해 누락 원인을 파악했습니다. 다른 업무에서도 같은 기준을 썼습니다.",
     )
+
+
+def test_shortfall_cause_mentioning_other_work_is_recorded():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+
+    def run(text):
+        result = client.post(
+            url, json={"key": P[0], "op": "chat", "text": text, "source": ""}
+        )
+        assert result.status_code == 200, result.text
+        return result.json()["review"]
+
+    run("가상 신청서 점검 목표는 40건이었는데 실제 처리는 30건이었습니다.")
+    review = run("신청이 몰렸습니다. 다른 업무로 인력이 빠져 착수가 늦었습니다.")
+    source = review["entries"][P[0]]["source"]
+    assert "인력이 빠져" in review["experiences"][source]["cause"]
