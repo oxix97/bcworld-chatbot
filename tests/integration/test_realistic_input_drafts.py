@@ -481,3 +481,24 @@ def test_situation_said_before_an_achieved_goal_is_kept():
 )
 def test_evaluee_is_named_only_for_their_own_work(sentence, expected):
     assert observed_own_sentences([sentence]) == [expected]
+
+
+def test_pasted_list_with_a_led_task_is_accepted():
+    client = TestClient(app)
+    client.get(URL)
+    memo = "1. 가상 도서관 행사 일정표 총괄 작성·검토\n2. 서가 안내 표지 양식 3종 통일"
+    data = _send(client, "import", memo)
+    assert len(data["imports"]) == 2
+    assert any("총괄" in x["action"] + x["result"] for x in data["review"]["experiences"].values())
+
+
+def test_led_task_in_chat_reaches_the_draft():
+    client = TestClient(app)
+    client.get(URL)
+    data = _chat(
+        client,
+        "가상 도서관 행사 준비 업무를 맡았습니다.",
+        "제가 행사 일정을 총괄해 작성했습니다.",
+        "행사 전에 겹친 일정 2건을 발견했습니다.",
+    )
+    assert "총괄해 작성했습니다" in _body(data)
