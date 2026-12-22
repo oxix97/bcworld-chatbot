@@ -4,7 +4,7 @@ from ..policies.grounding import bindings, evaluator_voice, normalized, token
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
-from ..policies.shortfall import CAUSE_RE, PLAN_RE, RESPONSE_RE
+from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
@@ -51,8 +51,8 @@ _TOPIC_RE = re.compile(
     r"(.{2,25}?)(?:\s+(?:작업|업무)(?:은|는|에서는|에서)|(?:은|는|에서는))\s+(.+)$",
     re.DOTALL,
 )
-_PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본인이|직접)(?=\s|$)")
-_TEAM_ACTOR_RE = re.compile(
+PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본인이|직접)(?=\s|$)")
+TEAM_ACTOR_RE = re.compile(
     r"(?:^|[\s,])(?:팀이|팀에서|팀은|팀원이|팀원들이|팀 공통)(?=\s|$)"
 )
 _ACTOR_SPLIT_RE = re.compile(
@@ -82,7 +82,7 @@ _RESULT_SIGNAL_RE = re.compile(
     r"|단축|없앴|정정|수정|됐|졌|가능|확인했|받았"
 )
 # 행동 절과 결과 절을 나누는 연결 어미입니다. 떼어 낸 행동 절을 '~했습니다.'로 끝맺으므로(#136) 연결 어미가
-# 아닌 '해'에서는 나누지 않습니다: '위해·통해·대해·관해·인해'(_SHORTFALL_CLAUSE_RE와 같은 기준)와
+# 아닌 '해'에서는 나누지 않습니다: '위해·통해·대해·관해·인해'(shortfall.CLAUSE_RE와 같은 기준)와
 # '해'로 끝나는 명사 '피해·손해·올해·매해·새해'('피했습니다' 같은 없는 말 방지).
 _CONNECTIVE_SPLIT_RE = re.compile(
     r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
@@ -98,6 +98,10 @@ _CONNECTIVE_PAST = {
     "고쳐": "고쳤습니다",
     "배포한 뒤": "배포했습니다",
 }
+# 전후 수치 변화('8영업일 → 5영업일')입니다.
+_BEFORE_AFTER_RE = re.compile(r"\d[\d,.]*\s*[가-힣A-Za-z%]*\s*(?:→|->)\s*\d")
+# 전후 수치 앞에 쉼표로 이은 말이나 목적어가 있으면 한 일이 함께 적힌 줄입니다.
+_LEADING_ACTIVITY_RE = re.compile(r"[가-힣],\s|[을를]\s+[가-힣]")
 _VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
 _CONCRETE_VERB_RE = re.compile(
     r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
@@ -119,11 +123,6 @@ _OBSERVED_REDUCTION_RE = re.compile(
     r"감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
 )
 _FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
-# 미달 문장 뒤 절을 '~하고/~해/~하여'에서 나눕니다. '위해·통해·대해·관해·인해'는 연결 어미가 아니라 제외합니다.
-_SHORTFALL_CLAUSE_RE = re.compile(
-    r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
-    r"(?:하고|해|하여)\s+"
-)
 
 
 def _shortfall_fields(text: str) -> tuple[str, str, str]:
@@ -132,7 +131,7 @@ def _shortfall_fields(text: str) -> tuple[str, str, str]:
     대화 경로(Mock _fill_shortfall_sentence)와 같은 키워드(CAUSE_RE·PLAN_RE·RESPONSE_RE)를 씁니다.
     앞쪽 원인 절, 뒤쪽 계획 절을 떼고 남은 가운데를 대응으로 봅니다. 연결 어미에서 끊은 절은 '함'으로 맺습니다."""
     text = text.strip().rstrip(".")
-    cuts = list(_SHORTFALL_CLAUSE_RE.finditer(text))
+    cuts = list(CLAUSE_RE.finditer(text))
     starts = [0, *(m.end() for m in cuts)]
     ends = [*(m.start() for m in cuts), len(text)]
     pieces = [text[s:e] for s, e in zip(starts, ends)]
@@ -181,7 +180,7 @@ def split_actor_clauses(text: str) -> list[str]:
         part = sentence.strip()
         if not part:
             continue
-        if _TEAM_ACTOR_RE.search(part) and _PERSONAL_ACTOR_RE.search(part):
+        if TEAM_ACTOR_RE.search(part) and PERSONAL_ACTOR_RE.search(part):
             pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
             clauses.extend(pieces)
         else:
@@ -328,7 +327,7 @@ def _continues_result(clause: str) -> bool:
     예: '…차이를 찾았습니다. 차이는 입력 누락이었습니다.'의 둘째 문장. 행동으로 두면 초안에서
     결과 앞으로 옮겨져 입력한 순서가 바뀝니다."""
     return not (
-        _PERSONAL_ACTOR_RE.search(clause)
+        PERSONAL_ACTOR_RE.search(clause)
         or EVALUEE_SUBJECT_RE.search(clause)
         or _CONCRETE_VERB_RE.search(clause)
     )
@@ -338,7 +337,15 @@ def _continues_result(clause: str) -> bool:
 _SHORTFALL_STATEMENT_RE = re.compile(r"(?:미달|미치지\s*못|그쳤|그쳐)[가-힣]*[.]?$")
 
 
-def _not_own_action(clause: str, follows_result: bool) -> bool:
+# 목표나 실적 하나만 적고 끝나는 문장('제출률 목표는 95%였습니다.'·'실적 88%.')입니다.
+# '목표 고객 방문 30건'·'실제로 방문한 고객은 55명'처럼 다른 수치를 적은 문장은 활동일 수 있어 잡지 않습니다.
+_QUANTITY_STATEMENT_RE = re.compile(
+    rf"(?:^|\s)(?:목표|실적|실제(?!로\s+\S+[한된]\s))\S*\s(?:(?:\S+\s){{0,3}}\S+[은는이가]\s)?{_NUM}\s*{_UNIT}"
+    r"(?:이었습니다|였습니다|입니다|이었음|였음|임)?[.]?$"
+)
+
+
+def not_own_action(clause: str, follows_result: bool) -> bool:
     """목표 미달 사례에서 본인 행동·결과로 두지 않는 절이면 참입니다(#151·#152).
 
     목표·실적 수치가 든 절('…목표 40명 중 실제 28명만 참석해 미달함')은 goal·actual로만 두고, 행위자도
@@ -346,12 +353,22 @@ def _not_own_action(clause: str, follows_result: bool) -> bool:
     행위자도 행동 동사도 없는 원인·계획 문장('원인은 서류 누락이었습니다')은 원인·계획 칸에만 둡니다.
     결과 바로 뒤 설명 문장은 지금처럼 결과에 잇고(#136), 행위자나 행동 동사가 있는 대응 절
     ('제가 … 다시 전달함')은 지금처럼 본인 행동이자 대응입니다."""
-    if extract_goal_actual(clause) != ("", "", ""):
+    if extract_goal_actual(clause) != ("", "", "") or _QUANTITY_STATEMENT_RE.search(clause):
         return True
     if not _continues_result(clause):
         return False
     return bool(_SHORTFALL_STATEMENT_RE.search(clause)) or (
         not follows_result and bool(CAUSE_RE.search(clause) or PLAN_RE.search(clause))
+    )
+
+
+def _only_before_after(clause: str) -> bool:
+    """행위자도 행동도 적지 않고 전후 수치 변화만 적은 절이면 참입니다(#156)."""
+    match = _BEFORE_AFTER_RE.search(clause)
+    return (
+        bool(match)
+        and _continues_result(clause)
+        and not _LEADING_ACTIVITY_RE.search(clause[: match.start()])
     )
 
 
@@ -365,7 +382,14 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         EVALUATOR_NAMED_HEAD_RE.match(body) if downward and not colon_match else None
     )
     topic_match = _TOPIC_RE.match(body) if not (colon_match or evaluator) else None
-    if topic_match and not _plain_topic(topic_match):
+    if topic_match and (
+        not _plain_topic(topic_match)
+        # 주제를 떼면 목표·실적을 읽을 수 없는 문장은 떼지 않습니다(#156).
+        or (
+            extract_goal_actual(body) != ("", "", "")
+            and extract_goal_actual(topic_match[2]) == ("", "", "")
+        )
+    ):
         topic_match = None
     if colon_match:
         title = colon_match.group(1).strip()
@@ -401,8 +425,8 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         if downward and (support := evaluator_support(clause)):
             team_parts.append(support)
             continue
-        has_team =bool(_TEAM_ACTOR_RE.search(clause))
-        has_personal = bool(_PERSONAL_ACTOR_RE.search(clause))
+        has_team =bool(TEAM_ACTOR_RE.search(clause))
+        has_personal = bool(PERSONAL_ACTOR_RE.search(clause))
         if has_team and not has_personal:
             team_parts.append(clause)
             continue
@@ -438,12 +462,15 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
 
         if extract_goal_actual(working) == ("", "", "") and "미달" not in working:
             shortfall_texts.append(working)
-        if shortfall and _not_own_action(working, follows_result):
+        if shortfall and not_own_action(working, follows_result):
             # 목표·실적 절과 행위자·행동 동사 없는 원인·계획 문장은 본인 행동·결과가 아닙니다(#151·#152).
             # 원인·계획 문장은 위 shortfall_texts로 원인·대응·계획 칸에만 들어갑니다.
             continue
         act, res = _split_action_and_result(working)
-        if not res and (
+        if not res and not shortfall and _only_before_after(act):
+            # 뒤 문장의 활동까지 결과로 잇지 않도록 after_result는 켜지 않습니다.
+            result_parts.append(act)
+        elif not res and (
             (follows_result and _continues_result(act))
             or (
                 action_parts

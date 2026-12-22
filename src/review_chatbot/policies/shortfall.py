@@ -4,8 +4,16 @@ import re
 from typing import TypedDict
 
 from ..ai.schemas import Draft
+from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
 from .questions import is_shortfall, shortfall_values
-from .writing import formal, observed_sentences, sentence_key, strip_actor
+from .writing import (
+    formal,
+    observed_own_sentences,
+    observed_sentences,
+    polite_sentence,
+    sentence_key,
+    strip_actor,
+)
 
 SEGMENT_LABELS = ("목표·실적", "원인", "대응", "계획")
 # 미달 문장을 원인·계획·대응으로 나누는 키워드. 대화(Mock extract_evidence)와 메모 분할(splitter)이 함께 씁니다.
@@ -16,6 +24,28 @@ PLAN_RE = re.compile(
 RESPONSE_RE = re.compile(
     r"제가|저는|피평가자가|피평가자는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
 )
+# 미달 문장 뒤 절을 '~하고/~해/~하여'에서 나눕니다. '위해·통해·대해·관해·인해'는 연결 어미가 아니라 제외합니다.
+CLAUSE_RE = re.compile(
+    r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
+    r"(?:하고|해|하여)\s+"
+)
+# 분할이 행동 절을 끝맺을 때 없애는 연결 어미까지, 겹침을 비교할 때만 더 나눕니다.
+_SLOT_CLAUSE_RE = re.compile(CLAUSE_RE.pattern + r"|(?:바꿔|바꾸고|고쳐|배포한 뒤)\s+")
+# 분할이 끝맺음을 바꾼 같은 절('적용해' → '적용했습니다.')을 알아보려고 떼는 종결입니다.
+_CLAUSE_END = re.compile(r"\s*(?:했습니다|하였습니다|바꿨습니다|고쳤습니다|했음|함)?\.?$")
+_TITLE_FRAGMENT = re.compile(
+    r"[했였었았]|(?:해|해서|하여|하며|하고|아서|어서|는데|지만|으나|은|는|에는)$"
+)
+# 명사형('보냄')과 말로 한 과거형('보냈습니다')을 같은 절로 비교합니다.
+_PAST_TO_NOUN = (
+    ("냈습니다", "냄"),
+    ("렸습니다", "림"),
+    ("웠습니다", "움"),
+    ("쳤습니다", "침"),
+    ("았습니다", "음"),
+    ("었습니다", "음"),
+)
+_BULLET = re.compile(r"^(?:[-*•·]|\d+[.)])\s+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
@@ -78,9 +108,25 @@ def plan_sentence(sentence: str) -> str:
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 
+def _written_name(x) -> str:
+    """원문이 행위자·꾸밈말을 뺀 '제목 목표'로 시작할 때만 제목을 업무명으로 씁니다(#156).
+
+    제목은 첫 문장의 행동으로 만들거나 기간을 지운 것일 수 있어 그대로 믿지 않습니다."""
+    if not x.title or _TITLE_FRAGMENT.search(x.title):
+        return ""
+    head = _BULLET.sub("", x.source_quote.strip())
+    while True:
+        updated = ROLE_MODIFIER.sub("", ACTOR_PREFIX.sub("", head))
+        if updated == head:
+            break
+        head = updated
+    return x.title if re.match(rf"{re.escape(x.title)}\s*목표", head) else ""
+
+
 def subject(x) -> str:
-    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무에서 찾습니다."""
-    for source in (x.situation, x.task):
+    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무·제목에서 찾습니다."""
+    # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156).
+    for source in (x.situation, x.task, _written_name(x)):
         sentences = _sentences(source)
         if not sentences:
             continue
@@ -117,11 +163,40 @@ def downward_plan(sentence: str) -> str:
     return _WILL_END.sub("기로 했습니다.", sentence)
 
 
-def draft_parts(x, *, downward: bool = False) -> list[tuple[str, str]]:
+def _activities(x) -> list[str]:
+    """본인 행동 중 원인·대응·계획에 아직 들지 않은 절입니다(#156)."""
+    def stem(clause: str) -> str:
+        text = _CLAUSE_END.sub("", strip_actor(clause))
+        for past, noun in _PAST_TO_NOUN:
+            text = text.replace(past, noun)
+        return text
+
+    # 짧은 활동('확인함')이 다른 문장의 일부로 보이지 않게 절 전체가 같을 때만 겹침입니다.
+    used = {
+        stem(clause)
+        for slot in (x.cause, x.response, x.plan)
+        for sentence in _sentences(slot)
+        for clause in _SLOT_CLAUSE_RE.split(sentence)
+    }
+
+    kept: list[str] = []
+    for sentence in _sentences(x.action):
+        clauses = CLAUSE_RE.split(sentence)
+        rest = [c if i == len(clauses) - 1 else f"{c}함" for i, c in enumerate(clauses)]
+        rest = [c for c in rest if stem(c) not in used]
+        if len(rest) == len(clauses):
+            rest = [sentence]
+        kept += [polite_sentence(polite(c)) for c in rest]
+    # 아직 하지 않은 일은 활동이 아닙니다.
+    return [s for s in kept if not _WILL_END.search(s)]
+
+
+def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
     if not is_shortfall(x):
         return []
-    parts = [("목표·실적", goal_actual_sentence(x))]
+    parts: list[tuple[str | None, str]] = [("목표·실적", goal_actual_sentence(x))]
     if downward:
+        parts += [(None, s) for s in observed_own_sentences(_activities(x))]
         parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
         if not x.empty_response:
             parts += [
@@ -135,6 +210,7 @@ def draft_parts(x, *, downward: bool = False) -> list[tuple[str, str]]:
             )
         ]
         return [(label, text) for label, text in parts if text]
+    parts += [(None, s) for s in _activities(x)]
     parts += [("원인", polite(s)) for s in _sentences(x.cause)]
     if not x.empty_response:
         parts += [("대응", polite(s)) for s in _sentences(x.response)]
