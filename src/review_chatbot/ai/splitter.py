@@ -82,7 +82,7 @@ _GOAL_ACTUAL_PATTERNS = (
         rf"목표(?:가|는|은)?\s*{_QTY}.*?(?:실제|실적)\s*(?:[가-힣]+\s*)?(?:은|는|이|가)?\s*{_QTY}"
     ),
 )
-_RESULT_SIGNAL_RE = re.compile(
+RESULT_SIGNAL_RE = re.compile(
     r"줄임|줄였|줄었|감소|찾음|찾았|발견|삭제|차단|막았|해소|제거|교체|보완"
     r"|단축|없앴|정정|수정|됐|졌|가능|확인했|받았"
 )
@@ -108,7 +108,7 @@ _BEFORE_AFTER_RE = re.compile(r"\d[\d,.]*\s*[가-힣A-Za-z%]*\s*(?:→|->)\s*\d"
 # 전후 수치 앞에 쉼표로 이은 말이나 목적어가 있으면 한 일이 함께 적힌 줄입니다.
 _LEADING_ACTIVITY_RE = re.compile(r"[가-힣],\s|[을를]\s+[가-힣]")
 _VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
-_CONCRETE_VERB_RE = re.compile(
+CONCRETE_VERB_RE = re.compile(
     r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
     r"|수정|추가|적용|점검|검증|정비|설계|교육|협의|구축|개발|통일|배치|조율"
     r"|조정|재편|재배치|문서화|코칭|기록|메모|예약|전달|보완|차단|삭제|교체"
@@ -221,7 +221,7 @@ def _starts_new_work(prev: str, sent: str) -> bool:
     if _COLON_RE.match(sent) or _TOPIC_RE.match(sent):
         return True
     prev_has_work = bool(
-        _CONCRETE_VERB_RE.search(prev) or _RESULT_SIGNAL_RE.search(prev)
+        CONCRETE_VERB_RE.search(prev) or RESULT_SIGNAL_RE.search(prev)
     )
     if not prev_has_work:
         return False
@@ -310,7 +310,7 @@ def memo_title(body: str) -> str:
     return candidate
 
 
-def _split_action_and_result(clause: str) -> tuple[str, str]:
+def split_action_and_result(clause: str) -> tuple[str, str]:
     """결과 신호가 있는 마지막 연결 어미에서 행동 절과 결과 절을 나눕니다.
 
     행동 절은 연결 어미를 과거 정중형으로 바꿔 문장으로 끝맺습니다('제가 목록을 대조해 차이를 찾았습니다'
@@ -319,7 +319,7 @@ def _split_action_and_result(clause: str) -> tuple[str, str]:
     split_points = list(_CONNECTIVE_SPLIT_RE.finditer(clause))
     for match in reversed(split_points):
         right = clause[match.end() :].strip()
-        if right and _RESULT_SIGNAL_RE.search(right):
+        if right and RESULT_SIGNAL_RE.search(right):
             left = clause[: match.start()].strip()
             if left:
                 return f"{left}{_CONNECTIVE_PAST[match[1]]}.", right
@@ -334,7 +334,7 @@ def _continues_result(clause: str) -> bool:
     return not (
         PERSONAL_ACTOR_RE.search(clause)
         or EVALUEE_SUBJECT_RE.search(clause)
-        or _CONCRETE_VERB_RE.search(clause)
+        or CONCRETE_VERB_RE.search(clause)
     )
 
 
@@ -436,7 +436,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             team_parts.append(clause)
             continue
 
-        if _VAGUE_IMPROVE_RE.search(clause) and not _CONCRETE_VERB_RE.search(clause):
+        if _VAGUE_IMPROVE_RE.search(clause) and not CONCRETE_VERB_RE.search(clause):
             if not situation:
                 situation = clause
             continue
@@ -445,7 +445,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             _TASK_ROLE_RE.search(clause)
             and "담당자" not in clause
             and extract_goal_actual(clause) == ("", "", "")
-            and not _CONCRETE_VERB_RE.search(clause.replace("담당", ""))
+            and not CONCRETE_VERB_RE.search(clause.replace("담당", ""))
         ):
             task_parts.append(clause)
             continue
@@ -459,7 +459,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
                 extract_goal_actual(prefix) != ("", "", "") or "미달" in prefix
             )
             if prefix_has_shortfall and (
-                _CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
+                CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
             ):
                 if not shortfall:
                     result_parts.append(prefix)
@@ -471,7 +471,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             # 목표·실적 절과 행위자·행동 동사 없는 원인·계획 문장은 본인 행동·결과가 아닙니다(#151·#152).
             # 원인·계획 문장은 위 shortfall_texts로 원인·대응·계획 칸에만 들어갑니다.
             continue
-        act, res = _split_action_and_result(working)
+        act, res = split_action_and_result(working)
         if not res and not shortfall and _only_before_after(act):
             # 뒤 문장의 활동까지 결과로 잇지 않도록 after_result는 켜지 않습니다.
             result_parts.append(act)
@@ -480,8 +480,8 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             or (
                 action_parts
                 and not has_personal
-                and _RESULT_SIGNAL_RE.search(act)
-                and not _CONCRETE_VERB_RE.search(_RESULT_SIGNAL_RE.sub("", act))
+                and RESULT_SIGNAL_RE.search(act)
+                and not CONCRETE_VERB_RE.search(RESULT_SIGNAL_RE.sub("", act))
             )
         ):
             result_parts.append(act)
