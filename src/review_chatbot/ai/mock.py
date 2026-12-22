@@ -3,7 +3,7 @@ import re
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
-from ..policies.grounding import UNIT_PATTERN, bindings, same_item
+from ..policies.grounding import UNIT_PATTERN, bindings, same_item, source_bindings
 from ..policies.questions import (
     MULTIPLE_TASKS_MESSAGE,
     SHORTFALL_GAPS,
@@ -25,6 +25,7 @@ from .splitter import (
     PERSONAL_ACTOR_RE,
     RESULT_SIGNAL_RE,
     TEAM_ACTOR_RE,
+    close_clause,
     close_clauses,
     extract_goal_actual,
     is_past,
@@ -253,7 +254,7 @@ def _correct_count(x, text: str, unit: str) -> None:
     changed = {
         item
         for key in fields
-        for item in bindings(getattr(x, key))[0]
+        for item in source_bindings(getattr(x, key))[0]
         if item[0] == targets[0]
     }
     for key in fields:
@@ -265,7 +266,7 @@ def _correct_count(x, text: str, unit: str) -> None:
             x,
             key,
             "".join(
-                re.sub(old_pattern, new, p) if bindings(p)[0] & changed else p for p in parts
+                re.sub(old_pattern, new, p) if source_bindings(p)[0] & changed else p for p in parts
             ),
         )
 
@@ -719,9 +720,10 @@ class MockAIClient:
                 "줄|찾았|됐|졌|가능|없앴|정정|수정|구분|발견|확인했|받았"
             ):
                 x.action = (
-                    re.sub("해$", "했습니다", parts[0])
+                    re.sub("해$", "했습니다", close_clause(parts[0]).rstrip("."))
                     .replace("배포한 뒤", "배포했습니다")
                     .replace("바꿔", "바꿨습니다")
+                    .replace("고쳐", "고쳤습니다")
                     + "."
                 )
                 x.result = parts[1] + "."
