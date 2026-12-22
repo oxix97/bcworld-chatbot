@@ -3,7 +3,7 @@ import re
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
-from ..policies.grounding import UNIT_PATTERN, bindings
+from ..policies.grounding import UNIT_PATTERN, bindings, same_item
 from ..policies.questions import (
     MULTIPLE_TASKS_MESSAGE,
     SHORTFALL_GAPS,
@@ -239,15 +239,32 @@ def _correct_count(x, text: str, unit: str) -> None:
             v
             for v in present
             if any(
-                item[0] == v and item[1] in labels
+                item[0] == v and any(same_item(item[1], label) for label in labels)
                 for key in fields
                 for item in bindings(getattr(x, key))[0]
             )
         ]
     if len(targets) != 1:
         raise ValueError(AMBIGUOUS_COUNT_MESSAGE.format(unit=unit))
+    old_pattern = rf"(?<![\d.,]){targets[0]}"
+    changed = {
+        item
+        for key in fields
+        for item in bindings(getattr(x, key))[0]
+        if item[0] == targets[0]
+    }
     for key in fields:
-        setattr(x, key, re.sub(rf"(?<![\d.,]){targets[0]}", new, getattr(x, key)))
+        setattr(x, key, re.sub(old_pattern, new, getattr(x, key)))
+    # 상황·책임은 값·항목·기간이 같은 수치가 있는 문장만 바꿉니다(#209).
+    for key in ("situation", "task"):
+        parts = re.split(r"((?<=[.!?])\s+)", getattr(x, key))
+        setattr(
+            x,
+            key,
+            "".join(
+                re.sub(old_pattern, new, p) if bindings(p)[0] & changed else p for p in parts
+            ),
+        )
 
 
 _COUNT_RE = re.compile(r"(\d+)(건|시간|분)(?!이 아니라)")
