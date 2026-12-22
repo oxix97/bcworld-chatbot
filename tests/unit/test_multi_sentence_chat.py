@@ -238,3 +238,44 @@ def test_other_actor_clause_after_own_clause_is_split():
     x = send(service(), "제가 가상 신청서를 점검했고 동료가 안내문을 배포했습니다. 누락이 줄었습니다.")
     assert x.action == CHECKED
     assert x.team_action == "동료가 안내문을 배포했습니다."
+
+
+COUNTED = "제가 가상 신청서 40건을 점검했습니다. 누락 5건을 찾았습니다."
+
+
+# 이슈 #218: 다른 항목의 건수가 든 새 행동은 앞 수치와 충돌하지 않습니다.
+@pytest.mark.parametrize(
+    ("text", "action", "result"),
+    [
+        (
+            "제가 안내문 3건을 만들었습니다.",
+            "가상 신청서 40건을 점검했습니다. 안내문 3건을 만들었습니다.",
+            "누락 5건을 찾았습니다.",
+        ),
+        (
+            "제가 안내문 3건을 만들었습니다. 문의 2건이 줄었습니다.",
+            "가상 신청서 40건을 점검했습니다. 안내문 3건을 만들었습니다.",
+            "누락 5건을 찾았습니다. 문의 2건이 줄었습니다.",
+        ),
+    ],
+)
+def test_new_action_with_another_item_count_is_added(text, action, result):
+    x = send(service(), COUNTED, text)
+    assert (x.action, x.result, x.conflict) == (action, result, False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "제가 신청서 38건을 점검했습니다.",
+        "제가 확인한 신청서 38건을 정리했습니다.",
+        "누락은 3건이었습니다.",
+        "제가 3건을 만들었습니다.",
+        "안내문은 3건이었습니다.",
+        "제가 안내문 3건을 만들었습니다. 누락 7건을 찾았습니다.",
+    ],
+)
+def test_same_or_unclear_item_count_is_still_a_conflict(text):
+    x = send(service(), COUNTED, text)
+    assert x.conflict
+    assert (x.action, x.result) == ("가상 신청서 40건을 점검했습니다.", "누락 5건을 찾았습니다.")

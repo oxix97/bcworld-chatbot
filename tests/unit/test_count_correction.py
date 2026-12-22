@@ -6,7 +6,11 @@ B를 A와 같은 항목으로 허용하는지 확인합니다. 업무 문구는 
 
 import pytest
 
-from review_chatbot.ai.mock import AMBIGUOUS_COUNT_MESSAGE, MockAIClient
+from review_chatbot.ai.mock import (
+    AMBIGUOUS_COUNT_MESSAGE,
+    MONEY_UNIT_MESSAGE,
+    MockAIClient,
+)
 from review_chatbot.domain.models import STAGES, Experience, P
 from review_chatbot.policies.grounding import require_grounded_numbers
 from review_chatbot.services.review import ReviewService
@@ -306,3 +310,43 @@ def test_unreadable_count_is_rejected(text):
         "정정할 수치를 읽지 못했습니다. ‘3건으로 정정합니다.’처럼 다시 적어 주세요."
     )
     assert experience(s).action == before
+
+
+# 이슈 #218: 금액 단위가 달라 바꾸지 못한 정정은 말없이 넘기지 않습니다.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "비용 30000원으로 정정합니다.",
+        "30000원으로 정정합니다.",
+        "비용 3천원으로 수정해 주세요.",
+        "5만원이 아니라 30000원입니다.",
+        "비용을 30000원으로 정정합니다. 수치를 잘못 적었습니다.",
+    ],
+)
+def test_money_correction_in_another_unit_is_rejected_with_guidance(text):
+    with pytest.raises(ValueError) as error:
+        corrected(text, action="안내문을 배포", result="비용이 5만원으로 줄었습니다.")
+    assert str(error.value) == MONEY_UNIT_MESSAGE
+
+
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        ("비용 3만원으로 정정합니다.", "비용이 3만원으로 줄었습니다."),
+        # 띄어 쓴 금액도 같은 단위입니다.
+        ("비용 3만 원으로 정정합니다.", "비용이 3만 원으로 줄었습니다."),
+        # 정정하는 말이 아니면 새 내용입니다.
+        ("제가 구매 예산을 30000원으로 변경했습니다.", "비용이 5만원으로 줄었습니다."),
+    ],
+)
+def test_money_guidance_is_only_for_unmatched_corrections(text, result):
+    x = corrected(text, action="안내문을 배포", result="비용이 5만원으로 줄었습니다.")
+    assert x.result == result
+
+
+@pytest.mark.parametrize("new", ["3만원", "3만 원"])
+def test_spaced_money_is_corrected_in_the_draft(new):
+    s = ReviewService()
+    s.run(P[0], text="제가 가상 안내문을 배포했습니다. 비용이 5만 원으로 줄었습니다.")
+    s.run(P[0], text=f"비용 {new}으로 정정합니다.")
+    assert f"비용이 {new}으로 줄었습니다." in s.r.entries[P[0]].body
