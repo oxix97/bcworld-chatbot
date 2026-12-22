@@ -43,6 +43,21 @@ def test_role_correction_is_accepted_and_leaves_no_old_claim(messages):
     assert "확인표를 만들" not in x.task
 
 
+@pytest.mark.parametrize(
+    ("first", "result"),
+    [
+        ("제가 반려 확인표를 제작해 누락을 줄였습니다.", "누락을 줄였습니다."),
+        ("제가 반려 확인표 양식을 바꿔 누락이 줄었습니다.", "누락이 줄었습니다."),
+    ],
+)
+def test_role_correction_clears_claim_with_rewritten_verb(first, result):
+    x = send(service(), first, F)
+    assert x.action == "반려 사유만 분류했습니다."
+    assert x.result == result
+    assert x.situation == ""
+    assert x.task == ""
+
+
 def test_team_made_branch_leaves_no_old_claim():
     x = send(service(), A, "확인표는 팀이 만들었고 저는 반려 사유만 분류했습니다.")
     assert x.action == "반려 사유를 분류했습니다."
@@ -62,6 +77,12 @@ def test_downward_role_correction_leaves_no_old_claim():
 def test_unrelated_situation_is_kept():
     x = send(service(), "가상 접수 반려가 많았습니다. 제가 확인표를 만들었습니다.", F)
     assert x.situation == "가상 접수 반려가 많았습니다."
+
+
+def test_unrelated_own_duty_is_kept():
+    duty = "저는 가상 접수 창구를 담당했습니다."
+    x = send(service(), duty, "제가 반려 확인표를 만들었습니다.", F)
+    assert "접수 창구를 담당했습니다" in x.task
 
 
 def test_appended_action_keeps_situation():
