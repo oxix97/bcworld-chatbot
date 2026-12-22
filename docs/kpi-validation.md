@@ -304,21 +304,22 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 
 검토자는 사례와 초안 작성에 참여하지 않은 사람이어야 합니다. 해당하는 사람이 없으면 화면의 블라인드 확인란을 체크하지 않고 PM이 절차를 다시 정합니다. 사람 검토를 AI 판정으로 대신하지 않습니다.
 
-1. 실행 출력의 `review.html`을 검토자에게 전달하고, 검토자는 브라우저에서 엽니다.
+1. 실행 출력의 `review.html`을 검토자에게 전달합니다. 검토자는 이 화면을 시험해 본 적 없는 브라우저에서 한 탭으로만 엽니다. 저장된 답이 있다는 안내가 나왔는데 본인이 답한 것이 아니면 `처음부터 다시 하기`를 고릅니다.
 2. 검토자는 31건(`v3` 기준)의 모든 질문에 예 또는 아니오로 답합니다.
 3. 검토자 이름(가명)을 적고 확인란을 체크한 뒤 `reviews.json`을 내려받아 보냅니다.
-4. 아래 `--reviews` 명령으로 합친 결과를 파일로 받고, 같은 회차 기록 파일을 다시 만듭니다.
+4. 아래 `--reviews` 명령으로 합친 결과를 파일로 받고, 같은 회차 기록 파일을 다시 만듭니다. 회차 기록은 저장소 밖 임시 파일에 먼저 쓰고, 앞의 명령이 모두 성공했을 때만 `evals/history/`로 옮깁니다.
 
-합친 결과에도 실행일과 사례별 관찰 행동·자동 판정이 들어 있습니다. 검토 파일이 패킷과 맞지 않거나 형식이 잘못되면 `--set` 실행의 `--reviews` 명령은 결과를 출력하지 않고 오류로 끝납니다. 일부만 검토한 파일은 사람 검토를 `PENDING`으로 남깁니다. `review.html`, 패킷, `reviews.json`은 커밋하지 않습니다.
+합친 결과에도 실행일과 사례별 관찰 행동·자동 판정이 들어 있습니다. 검토 파일이 패킷과 맞지 않거나 형식이 잘못되면 `--set` 실행의 `--reviews` 명령은 결과를 출력하지 않고 오류로 끝납니다. 일부만 검토한 파일은 사람 검토를 `PENDING`으로 남깁니다. `review.html`, 패킷, `reviews.json`은 커밋하지 않습니다. 메모와 검토자 이름은 `reviews.json`에만 남으므로, FAIL 사례의 결함 이슈 등록이 끝날 때까지 이 파일을 저장소 밖에 보관합니다.
 
 `v3` 패킷의 검토 파일은 패킷 해시가 달라 `--set first_test` 결과에 합칠 수 없습니다. #58은 아래 누적 표의 `1차 테스트 20건` 행으로 판정합니다.
 
 ```sh
 uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 \
   --reviews /tmp/reviews.json --packet /tmp/bcworld-kpi-run03/blind-packet.json \
-  --measurement /tmp/bcworld-kpi-run03/report.json > /tmp/bcworld-kpi-run03/merged.json
+  --measurement /tmp/bcworld-kpi-run03/report.json > /tmp/bcworld-kpi-run03/merged.json &&
 uv run --offline --locked --no-sync python -m evals.kpi_history record /tmp/bcworld-kpi-run03/merged.json \
-  --source "develop <커밋>, --set v3, 블라인드 검토 반영" > evals/history/03-YYYY-MM-DD-v3.json
+  --source "develop <커밋>, --set v3, 블라인드 검토 반영" > /tmp/bcworld-kpi-run03/record.json &&
+mv /tmp/bcworld-kpi-run03/record.json evals/history/03-YYYY-MM-DD-v3.json
 ```
 
 `v3`의 블라인드 패킷은 `v2`·`first_test` 패킷 항목을 모두 포함하므로(같은 `sample_id`, 같은 출력이면 같은 항목) 최신 회차 패킷만 검토하면 됩니다.
@@ -368,4 +369,4 @@ uv run pytest tests/integration/test_downward_flows.py -k "S1 or S2 or S3 or S4 
 
 - 상태: **PM 승인** (2026-12-22, 이슈 #54 댓글)
 - #66 개정(하향 사례의 `role_attribution` 정의, 성격·태도 단정의 `appropriate` 실패 명시, `competencies` 자동 판정): **PM 승인** (2026-12-22, 이슈 #66 댓글)
-- `cause_response_plan`의 "대응 문장을 생략해도 PASS" 문구는 위 승인 뒤 같은 날 PM 동의를 받아 보완했습니다.
+- `cause_response_plan`의 "대응 문장을 생략해도 PASS" 문구는 위 승인 뒤 같은 날 PM 동의를 받아 보완했습니다(근거: 이슈 #154).
