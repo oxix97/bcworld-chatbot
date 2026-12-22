@@ -149,8 +149,8 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 
 Git 연동 프로젝트의 루트는 저장소 최상위로 설정합니다. 웹에서 공용 파일 `data/grades.json`을 참조하므로 `web`만 배포 입력으로 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)에 따라 `web`에서 의존성을 설치하고 빌드한 뒤 `web/dist`만 제공합니다.
 
-- **브랜치(#149):** 일상 개발 PR은 `develop`으로 병합하고 GitHub Actions CI([.github/workflows/ci.yml](.github/workflows/ci.yml): `pytest`, `ruff`, `web` 빌드)로 검증합니다. 운영에 낼 변경은 `develop`을 `main`에 반영하는 PR로 모읍니다. [vercel.json](vercel.json)의 `git.deploymentEnabled`는 `"*": false`, `"main": true`로 두며, `main`에 병합하면 Vercel 배포가 하나 만들어지지만 운영 주소는 바뀌지 않습니다.
-- **웹 운영 배포(#170):** `main`의 커밋에 태그를 붙여 push하면 GitHub Actions(`main`의 `.github/workflows/production-tag.yml`)가 Vercel 프로덕션에 배포합니다. **이름과 상관없이 모든 태그가 배포되므로** 다른 용도로 태그를 push하지 않습니다. 태그 이름은 `production-YYYY-MM-DD`로 씁니다.
+- **브랜치(#149):** 일상 개발 PR은 `develop`으로 병합하고 GitHub Actions CI([.github/workflows/ci.yml](.github/workflows/ci.yml): `pytest`, `ruff`, `web` 빌드)로 검증합니다. 운영에 낼 변경은 `develop`을 `main`에 반영하는 PR로 모읍니다. [vercel.json](vercel.json)의 `git.deploymentEnabled`는 `"*": false`, `"main": true`로 두며, `main`에 병합하면 Vercel 배포가 하나 만들어지지만 운영 주소는 바뀌지 않습니다. 이 설정과 달리 작업 브랜치에도 Preview가 만들어질 수 있으며(2026-12-22 확인), Preview는 운영 API를 호출합니다.
+- **웹 운영 배포(#170):** `main`의 커밋에 태그를 붙여 push하면 GitHub Actions(`main`의 `.github/workflows/production-tag.yml`)가 Vercel 프로덕션에 배포합니다. **이름과 상관없이 모든 태그가 배포되므로** 다른 용도로 태그를 push하지 않습니다. 태그 이름은 `production-YYYY-MM-DD`로 쓰고, 같은 날 다시 배포하면 뒤에 `-2`, `-3`을 붙입니다.
 
   ```bash
   git fetch origin

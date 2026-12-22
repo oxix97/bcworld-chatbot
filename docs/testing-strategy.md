@@ -4,7 +4,7 @@
 
 ## 현황
 
-- 테스트 1,359개가 약 20초에 통과합니다. PR마다 CI에서 실행하고, 통과해야 `develop`과 `main`에 병합할 수 있습니다.
+- 테스트 1,386개가 약 20초에 통과합니다. PR마다 CI에서 실행하고, 통과해야 `develop`과 `main`에 병합할 수 있습니다.
 - 분기 포함 커버리지는 `src`와 `evals` 합계 89%, `src/review_chatbot`만 보면 94%입니다.
 - `src/review_chatbot`에서 90%보다 낮은 모듈은 `ai/titles.py` 68%, `ui/draft.py` 81%, `ai/mock.py` 88%, `ui/home.py` 89%입니다.
 - `evals`에서는 실행이 차단된 옛 평가 실행기(`runner.py` 22%, `compare.py` 30%, `scorer.py` 7%, `dashboard.py` 0%)가 수치를 끌어내립니다.
@@ -12,7 +12,7 @@
 
 | 계층 | 위치 | 파일 | 개수 | 비고 |
 |---|---|---|---|---|
-| 단위 | `tests/unit/` | 15 | 628 | 서비스 규칙, 정책, 메모 나누기, 초안 문체, 배포 설정 |
+| 단위 | `tests/unit/` | 16 | 655 | 서비스 규칙, 정책, 메모 나누기, 초안 문체, 배포 설정, PR 규칙 |
 | 통합 | `tests/integration/` | 30 | 633 | API, 핵심 흐름, Streamlit `AppTest`, Gemini 어댑터(`MockTransport`), 경계 정책, 웹 소스 대조 |
 | 경계·평가 | `tests/test_*.py` | 6 | 98 | 시연 예시 해시, KPI 검증과 집계, 기능 명세·결함 기록 문서 |
 | E2E | 없음 | 0 | 0 | 웹 화면 흐름은 수동 확인 |
