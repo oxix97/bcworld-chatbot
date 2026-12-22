@@ -796,7 +796,7 @@ def test_first_test_report_separates_auto_and_human_review(kpi):
     assert {item["case_type"] for item in packet} == {
         "normal", "shortfall", "exception", "forbidden",
     }
-    assert set(packet[0]) == {"sample_id", "case_type", "role", "input", "output"}
+    assert set(packet[0]) == {"sample_id", "case_type", "role", "input", "output", "notice"}
 
 
 def test_http_failure_in_v2_stays_in_denominator_and_fails_case(kpi, monkeypatch):
@@ -1153,3 +1153,20 @@ def test_review_merge_output_keeps_fields_for_cumulative_table(kpi, tmp_path, mo
     assert rows["NOR-10"]["stage"] == "하향 1차"
     assert rows["NOR-09"]["competencies"]["expected"]
     assert "chat_ms" not in rows["NOR-01"] and "asks" not in rows["NOR-01"]
+
+
+def test_review_output_labels_comment_and_achievement(kpi):
+    assert kpi.review_output("코멘트 문장", "실적 문장") == "[코멘트]\n코멘트 문장\n[실적]\n실적 문장"
+    assert kpi.review_output("코멘트 문장", " ") == "[코멘트]\n코멘트 문장"
+    assert kpi.review_output(" ", "실적 문장") == ""
+
+
+def test_v3_packet_shows_last_notice_for_every_case_without_answers(kpi):
+    report, packet = kpi.evaluate_v2("v3")
+    items = {item["sample_id"]: item for item in packet}
+    assert len(packet) == 31 and all(item["notice"].strip() for item in packet)
+    assert items[kpi.v2_sample_id("EXC-06")]["notice"].startswith("수치가 충돌합니다.")
+    assert items[kpi.v2_sample_id("NOR-01")]["output"].startswith("[코멘트]\n")
+    allowed = {"sample_id", "case_type", "role", "input", "output", "notice", "stage", "reference"}
+    assert all(set(item) <= allowed for item in packet)
+    assert all("notice" not in row for row in report["rows"])

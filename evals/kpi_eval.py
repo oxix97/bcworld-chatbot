@@ -480,6 +480,7 @@ def play_v2(case):
         "segments": None,
         "imports": [],
         "competencies": [],
+        "notice": "",
     }
     with TestClient(
         api.app, raise_server_exceptions=False, follow_redirects=False
@@ -570,6 +571,7 @@ def play_v2(case):
                 "grade": entry["grade"],
                 "segments": data["draft_segments"][P[0]],
                 "imports": data["imports"],
+                "notice": entry["turns"][-1]["reply"] if entry["turns"] else "",
                 # 서버와 같은 Mock 규칙으로 성과 1 근거 사례의 추천(연결) 역량을 읽습니다(확정 요청 없이).
                 "competencies": MockAIClient().recommend_competencies(
                     Experience.model_validate(source)
@@ -674,6 +676,16 @@ def by_type(rows):
     }
 
 
+def review_output(body, achievement):
+    """Label comment and achievement for the reviewer; an empty comment stays empty."""
+    if not body.strip():
+        return ""
+    parts = ["[코멘트]", body]
+    if achievement.strip():
+        parts += ["[실적]", achievement]
+    return "\n".join(parts)
+
+
 def evaluate_v2(name):
     """Run a v2 set and return (report, blind packet of human-review cases)."""
     cases = v2_cases(name)
@@ -709,9 +721,8 @@ def evaluate_v2(name):
                 "case_type": case["case_type"],
                 "role": case["role"],
                 "input": case["turns"],
-                "output": "\n".join((observed["body"], observed["achievement"]))
-                if observed["body"].strip()
-                else "",
+                "output": review_output(observed["body"], observed["achievement"]),
+                "notice": observed["notice"],
             }
             # 하향 사례는 검토자가 주체 구분과 1차 의견 복사를 판단하도록 단계와 1차 의견을 함께 줍니다.
             if "stage" in case:
