@@ -212,7 +212,8 @@ def test_first_test_subset_uses_latest_result_of_20_cases(hist, passed, pending,
 
 def test_table_shows_first_test_subset_from_ledger(hist):
     _, runs = _ledger(hist)
-    text = hist.render_table(hist.cumulative(runs))
+    # 1·2회차 기준: 이후 회차(사람 검토 반영)가 추가되면 값이 달라진다.
+    text = hist.render_table(hist.cumulative(runs[:2]))
     assert "| 1차 테스트 20건 최신 결과 (PASS 17건 이상) | PENDING (PASS 8 / 사람 확인 필요 12 / 실행 20건) |" in text
 
 
