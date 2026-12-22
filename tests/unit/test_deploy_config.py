@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,3 +42,11 @@ def test_ci_workflow_validates_develop_and_main_without_backend_cd():
     assert "docker/build-push-action" not in text
     assert "ghcr.io" not in text
     assert "/home/" not in text
+
+
+def test_production_deploy_runs_only_for_production_tags_with_pinned_cli():
+    text = (ROOT / ".github" / "workflows" / "production-tag.yml").read_text(encoding="utf-8")
+
+    # on 블록 전체를 대조해 다른 태그, 브랜치, 수동 실행이 추가되면 실패하게 합니다.
+    assert "\non:\n  push:\n    tags:\n      - 'production-*'\njobs:\n" in text
+    assert re.search(r"vercel@\d+\.\d+\.\d+\n", text)
