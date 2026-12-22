@@ -353,3 +353,37 @@ def test_activity_repeated_as_the_response_answer_is_written_once(first, answer)
     data = _chat(client, "참석 인력이 부족했습니다.", answer)
     assert _body(data).count("안내 메일을 보") == 1
     assert "대응" in [s["label"] for s in data["draft_segments"][P[0]]]
+
+
+RESULT_ONLY = "월 결산 문의 14건 → 5건으로 감소"
+
+
+def _entry(data):
+    return data["review"]["entries"][P[0]]
+
+
+@pytest.mark.parametrize("stage", [None, "하향 1차"])
+def test_result_only_line_shows_a_result_draft_and_still_asks_action(stage):
+    client = TestClient(app)
+    client.get(URL)
+    if stage:
+        _send(client, "role", "직책자")
+        _send(client, "stage", stage)
+    data = _send(client, "import", RESULT_ONLY)
+    assert "14건 → 5건" in _body(data)
+    assert _experience(data)["action"] == ""
+    assert "행동" in data["imports"][0]["missing_fields"]
+    assert data["remaining_questions"][P[0]] > 0
+    # 인식하지 못한 답과 건너뛰기 뒤에도 '현재 내용으로 완료'가 됩니다.
+    _send(client, "chat", "자주 묻는 질문을 정리해서 공유했습니다.")
+    _send(client, "skip", "")
+    assert _entry(_send(client, "accept", ""))["status"] != "EDITING"
+
+
+def test_result_only_draft_takes_the_answered_action():
+    client = TestClient(app)
+    client.get(URL)
+    _send(client, "import", RESULT_ONLY)
+    body = _body(_send(client, "chat", "제가 자주 묻는 질문을 정리했습니다."))
+    assert "자주 묻는 질문을 정리했습니다." in body
+    assert "14건 → 5건" in body
