@@ -397,16 +397,20 @@ _SOMEONE_ACTED_RE = re.compile(
 )
 
 
+def _parts_before_own_actor(text: str) -> list[str]:
+    """절마다 본인 주어 앞부분을 돌려줍니다. 본인 주어가 없는 절은 전체입니다."""
+    return [
+        _OWN_ACTOR_RE.split(clause)[0]
+        for sentence in _sentences(text)
+        for clause in re.split(r"(?<=[고며만데])\s+", sentence)
+    ]
+
+
 def _names_other_actor(text: str) -> bool:
     """메시지에 본인이 아닌 누군가가 일을 했다고 적혀 있으면 참입니다."""
     if TEAM_ACTOR_RE.search(text) or _OTHER_ACTOR_RE.search(text):
         return True
-    return any(
-        # 본인 주어가 있는 절은 그 앞부분만 봅니다.
-        _SOMEONE_ACTED_RE.search(_OWN_ACTOR_RE.split(clause)[0])
-        for sentence in _sentences(text)
-        for clause in re.split(r"(?<=[고며만데])\s+", sentence)
-    )
+    return any(map(_SOMEONE_ACTED_RE.search, _parts_before_own_actor(text)))
 
 
 def _words(sentence: str) -> set[str]:
@@ -414,6 +418,14 @@ def _words(sentence: str) -> set[str]:
         re.sub(r"(?<=.)(?:으로|을|를|이|가|은|는|도|에|의|로)$", "", word.strip(".,!?"))
         for word in sentence.split()
     }
+
+
+def _raises_earlier_topic(text: str, action: str) -> bool:
+    """앞 행동의 낱말을 화제(은/는)로 다시 꺼내면 참입니다('확인표는 지수 담당이었고')."""
+    return any(
+        re.search(r"[가-힣](?:은|는)(?:\s|$)", part) and _words(part) & _words(action)
+        for part in _parts_before_own_actor(text)
+    )
 
 
 def _keep_earlier_action(x, action: str, result: str, text: str) -> None:
@@ -429,6 +441,7 @@ def _keep_earlier_action(x, action: str, result: str, text: str) -> None:
         or re.sub(r"\d", "", x.action) == re.sub(r"\d", "", action)
         or _REPLACE_RE.search(text)
         or _names_other_actor(text)
+        or _raises_earlier_topic(text, action)
     ):
         return
 
