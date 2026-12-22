@@ -23,7 +23,9 @@ from .splitter import (
     PERSONAL_ACTOR_RE,
     RESULT_SIGNAL_RE,
     TEAM_ACTOR_RE,
+    close_clauses,
     extract_goal_actual,
+    is_past,
     not_own_action,
     split_action_and_result,
     split_actor_clauses,
@@ -267,7 +269,7 @@ def _count_conflicts(x, count: re.Match, stage) -> bool:
 _NOT_EVIDENCE_RE = re.compile(
     r"\?$|주세요|바랍니다|부탁(?:드|해|합)|겠|예정(?!표|서|일)|계획(?!을|를|표|서)|모르"
 )
-_CONNECTIVE_END_RE = re.compile(r"(?:([았었였했])(?:고|으며|며|는데|지만|으나)|하(?:고|며))$")
+_HADA_END_RE = re.compile(r"하(?:고|며)$")
 _LEADING_CONJUNCTION_RE = re.compile(r"^(?:그리고|또한|그래서|이후)[\s,]+")
 # TEAM_ACTOR_RE가 놓치는 다른 주어입니다. 본인 주어 없는 문장이 본인 행동이 되지 않게 합니다.
 _OTHER_ACTOR = (
@@ -284,17 +286,6 @@ _OTHER_ACTOR_SPLIT_RE = re.compile(rf"(?<=[고며데만나])\s+(?={_OTHER_ACTOR}
 _MAYBE_SUBJECT_RE = re.compile(r"[가-힣](?:이|가|은|는|께서|에서)\s")
 _DUTY_RE = re.compile(r"(?:담당했|담당하였|담당이었|맡았|맡게 됐|책임졌|책임을 졌)[가-힣]*[.]?$")
 _PASSIVE_RE = re.compile(r"됐|되었|졌|줄었|늘었|받았")
-
-
-def _is_past(sentence: str) -> bool:
-    words = re.sub(r"[^가-힣\s]", " ", sentence).split()
-    if not words:
-        return False
-    last = words[-1]
-    # 받침 ㅆ(종성 20)인 글자가 있으면 과거형입니다. '있'·'겠'은 뺍니다.
-    return last.endswith(("함", "음", "임")) or any(
-        (ord(ch) - 0xAC00) % 28 == 20 and ch not in "있겠" for ch in last
-    )
 
 
 def _ends_with_action(clause: str) -> bool:
@@ -338,15 +329,14 @@ def _record_sentences(x, sentences: list[str], stage):
     for sentence in sentences:
         if _NOT_EVIDENCE_RE.search(sentence.rstrip(".! ")):
             continue
-        for clause in (
-            part
+        parts = [
+            part.rstrip(".! ")
             for piece in split_actor_clauses(sentence)
             for part in _OTHER_ACTOR_SPLIT_RE.split(piece)
-        ):
-            clause = _CONNECTIVE_END_RE.sub(
-                lambda m: f"{m[1] or '했'}습니다", clause.rstrip(".! ")
-            )
-            if not _is_past(clause):
+        ]
+        for clause in close_clauses(parts, sentence):
+            clause = _HADA_END_RE.sub("했습니다", clause.rstrip("."))
+            if not is_past(clause):
                 continue
             clause = f"{clause}."
             own = bool(actor_re.search(clause))
