@@ -284,3 +284,16 @@ def test_chat_role_correction_drops_the_old_claim():
         assert response.status_code == 200, response.text
     body = response.json()["review"]["entries"][P[0]]["body"]
     assert "확인표를 만들었습니다" not in body
+
+
+def test_chat_keeps_team_work_in_one_sentence_out_of_own_action():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    text = "제가 가상 회의록을 정리하고 팀은 공유 폴더를 구축했습니다."
+    response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+    assert response.status_code == 200, response.text
+    body = response.json()["review"]["entries"][P[0]]["body"]
+    assert body == (
+        "팀은 공유 폴더를 구축했습니다. 제가 맡은 부분은 다음과 같습니다. 가상 회의록을 정리했습니다."
+    )

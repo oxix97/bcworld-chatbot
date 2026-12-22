@@ -20,12 +20,15 @@ from ..policies.writing import (
 from .schemas import Draft, SplitResult
 from .splitter import (
     CONCRETE_VERB_RE,
+    NOT_MODIFYING,
+    OTHER_ACTOR,
     PERSONAL_ACTOR_RE,
     RESULT_SIGNAL_RE,
     TEAM_ACTOR_RE,
     close_clauses,
     extract_goal_actual,
     is_past,
+    names_other,
     not_own_action,
     split_action_and_result,
     split_actor_clauses,
@@ -288,16 +291,13 @@ _NOT_EVIDENCE_RE = re.compile(
 )
 _HADA_END_RE = re.compile(r"하(?:고|며)$")
 _LEADING_CONJUNCTION_RE = re.compile(r"^(?:그리고|또한|그래서|이후)[\s,]+")
-# TEAM_ACTOR_RE가 놓치는 다른 주어입니다. 본인 주어 없는 문장이 본인 행동이 되지 않게 합니다.
-_OTHER_ACTOR = (
-    r"(?:(?:(?:팀|팀원|팀장|동료|선배|후배|파트장|부서|대리|과장|차장|부장|사원|주임|매니저"
-    r"|직원|인원|담당자|업체)(?:님)?(?:들)?(?:\s\S{1,3}\s?명)?|[가-힣]+\s?님)"
-    r"(?:\s(?:모두|전체|전원)(?:이|가|은|는|도)?|이|가|은|는|도|에서|에서는|께서|께서는)"
-    r"|우리(?:는|가))(?=\s)"
+_OTHER_ACTOR_RE = re.compile(rf"(?:^|\s){OTHER_ACTOR}")
+# splitter.split_actor_clauses가 나누지 않는 문장(본인 주어 없음)도 다른 주어 앞의 연결 어미에서 나눕니다.
+_OTHER_ACTOR_SPLIT_RE = re.compile(rf"(?<=[고며데만나])\s+(?={OTHER_ACTOR}{NOT_MODIFYING})")
+# '지수가 …했고 제가 …'처럼 목록에 없는 이름의 일도 떼도록 본인 주어 앞에서도 나눕니다(#211).
+_OWN_ACTOR_SPLIT_RE = re.compile(
+    rf"(?<=[고며데만나])\s+(?=(?:{_SELF_ACTOR}|{_EVALUEE_ACTOR})\s)"
 )
-_OTHER_ACTOR_RE = re.compile(rf"(?:^|\s){_OTHER_ACTOR}")
-# splitter.split_actor_clauses는 팀 주어 앞에서만 나눕니다. 다른 주어 앞의 연결 어미에서도 나눕니다.
-_OTHER_ACTOR_SPLIT_RE = re.compile(rf"(?<=[고며데만나])\s+(?={_OTHER_ACTOR})")
 # 이름처럼 목록에 없는 주어도 있어, 주어 조사가 보이는 문장은 본인 행동으로 잇지 않고 결과로 둡니다.
 # shortcut: '같은'·'많이'도 걸립니다. 형태소 분석을 들이면 좁힙니다.
 _MAYBE_SUBJECT_RE = re.compile(r"[가-힣](?:이|가|은|는|께서|에서)\s")
@@ -313,6 +313,24 @@ def _ends_with_action(clause: str) -> bool:
     return bool(
         CONCRETE_VERB_RE.search(RESULT_SIGNAL_RE.sub("", tail))
         or re.search(_HADA_ACTION, tail)
+    )
+
+
+def _actor_clauses(sentence: str) -> list[str]:
+    """한 문장을 주어가 바뀌는 연결 어미에서 나눕니다."""
+    return [
+        clause.rstrip(".! ")
+        for piece in split_actor_clauses(sentence)
+        for part in _OTHER_ACTOR_SPLIT_RE.split(piece)
+        for clause in _OWN_ACTOR_SPLIT_RE.split(part)
+    ]
+
+
+def _mixes_actors(text: str) -> bool:
+    """본인 주어가 있고, 나눈 절 가운데 다른 사람만 나오는 절이 있으면 참입니다(#211)."""
+    return bool(_OWN_ACTOR_RE.search(text)) and any(
+        names_other(clause) and not _OWN_ACTOR_RE.search(clause)
+        for clause in _actor_clauses(text)
     )
 
 
@@ -344,22 +362,17 @@ def _record_sentences(x, sentences: list[str], stage):
     anchored = bool(x.action)
     situation, task, team, action, result = [], [], [], [], []
     for sentence in sentences:
-        if _NOT_EVIDENCE_RE.search(sentence.rstrip(".! ")):
-            continue
-        parts = [
-            part.rstrip(".! ")
-            for piece in split_actor_clauses(sentence)
-            for part in _OTHER_ACTOR_SPLIT_RE.split(piece)
-        ]
-        for clause in close_clauses(parts, sentence):
+        unfinished = _NOT_EVIDENCE_RE.search(sentence.rstrip(".! "))
+        for clause in close_clauses(_actor_clauses(sentence), sentence):
             clause = _HADA_END_RE.sub("했습니다", clause.rstrip("."))
-            if not is_past(clause):
+            if _NOT_EVIDENCE_RE.search(clause.rstrip("! ")) or not is_past(clause):
+                continue
+            # 예정·질문이 섞인 문장은 과거형으로 쓴 절만 근거입니다. 끝맺으며 만든 과거형은 뺍니다(#211).
+            if unfinished and clause.split()[-1].removesuffix("습니다") not in sentence:
                 continue
             clause = f"{clause}."
             own = bool(actor_re.search(clause))
-            if not own and (
-                TEAM_ACTOR_RE.search(clause) or _OTHER_ACTOR_RE.search(clause)
-            ):
+            if not own and names_other(clause):
                 team.append(clause)
                 continue
             body = _LEADING_CONJUNCTION_RE.sub("", clause)
@@ -568,7 +581,7 @@ class MockAIClient:
             return x
         sentences = _sentences(raw)
         if (
-            len(sentences) > 1
+            (len(sentences) > 1 or _mixes_actors(raw))
             and not is_shortfall(x)
             and not all(extract_goal_actual(raw)[:2])
         ):
