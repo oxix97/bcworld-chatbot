@@ -187,3 +187,35 @@ def test_pasted_topic_is_unchanged(text, situation):
     x = record("import", text)[0]
     assert x.situation == situation
     assert "지수" not in x.action
+
+
+@pytest.mark.parametrize(
+    ("text", "action", "result", "team"),
+    [
+        ("저는 목록을 정리했고 팀은 안내문을 배포할 예정입니다.", "목록을 정리했습니다.", "", ""),
+        (
+            "저는 목록을 정리했고 팀장님은 다음 주에 검토할 계획입니다.",
+            "목록을 정리했습니다.",
+            "",
+            "",
+        ),
+        (
+            "저는 목록을 정리했고 팀은 안내문을 배포할 예정입니다. 문의가 줄었습니다.",
+            "목록을 정리했습니다.",
+            "문의가 줄었습니다.",
+            "",
+        ),
+        (
+            "동료가 양식을 바꿨고 저는 목록을 정리할 예정입니다.",
+            "",
+            "",
+            "동료가 양식을 바꿨습니다.",
+        ),
+        ("저는 목록을 정리하고 팀은 안내문을 배포할 예정입니다.", "", "", ""),
+        # 질문이 섞이면 나누면서 끝맺은 '정리하고'도 근거가 아닙니다.
+        ("저는 목록을 정리하고 동료가 확인했나요?", "", "", ""),
+    ],
+)
+def test_only_the_unfinished_clause_is_dropped(text, action, result, team):
+    x = record("chat", text)[0]
+    assert (x.action, x.result, x.team_action) == (action, result, team)
