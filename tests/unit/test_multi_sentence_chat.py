@@ -202,9 +202,9 @@ def test_sentences_without_own_subject_ask_for_the_action():
     assert s.r.entries[P[0]].turns[-1].reply == "직접 어떤 일을 하셨나요?"
 
 
-def test_later_message_still_replaces_earlier_action():
+def test_later_message_is_appended_to_earlier_action():
     x = send(service(), CHECK, "제가 확인표도 만들었습니다. 문의가 줄었습니다.")
-    assert x.action == "확인표도 만들었습니다."
+    assert x.action == f"{CHECKED} 확인표도 만들었습니다."
 
 
 @pytest.mark.parametrize(

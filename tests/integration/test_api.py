@@ -258,3 +258,15 @@ def test_chat_records_every_sentence_of_one_message():
     assert "누락이 5건에서 2건으로 줄었습니다" in entry["body"]
     assert next(iter(review["experiences"].values()))["result"]
     assert entry["turns"][-1]["reply"] != "그 뒤 어떤 변화가 있었나요?"
+
+
+def test_chat_keeps_action_sent_in_an_earlier_message():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    for text in ("제가 가상 신청서를 점검했습니다.", "제가 누락 항목을 정리했습니다."):
+        response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+        assert response.status_code == 200, response.text
+    body = response.json()["review"]["entries"][P[0]]["body"]
+    assert "가상 신청서를 점검했습니다" in body
+    assert "누락 항목을 정리했습니다" in body
