@@ -2,8 +2,9 @@
 
 from fastapi.testclient import TestClient
 
+from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.api import app
-from review_chatbot.domain.models import P
+from review_chatbot.domain.models import Experience, P
 
 URL = "/api/review"
 COLLECT = (
@@ -28,3 +29,79 @@ def test_goal_sentence_is_not_cut_into_a_topic():
     client.get(URL)
     x = _experience(_send(client, "import", COLLECT))
     assert (x["goal"], x["actual"], x["unit"]) == ("12", "8", "건")
+
+
+ACTION = "거래처별 회수 일정을 관리하고 월 1회 영업팀과 회수 회의를 진행했습니다."
+CAUSE = "원인은 거래처의 자금 사정으로 입금이 지연된 것이었습니다."
+RESPONSE = "제가 거래처에 분할 입금을 다시 연락했습니다."
+PLAN = "다음 분기에는 월초에 일정을 확정하겠습니다."
+
+
+def _body(data):
+    return data["review"]["entries"][P[0]]["body"]
+
+
+def _chat(client, *turns):
+    for text in turns:
+        data = _send(client, "chat", text)
+    return data
+
+
+def test_chat_keeps_activity_sentence_once():
+    client = TestClient(app)
+    client.get(URL)
+    data = _chat(client, COLLECT + " 미달했습니다. 팀은 회수 현황표를 공유했습니다.", CAUSE, RESPONSE, PLAN)
+    body = _body(data)
+    assert body.count(ACTION) == 1
+    assert "팀은" not in body and "미달했습니다." not in body
+    labels = [(s["label"], s["text"]) for s in data["draft_segments"][P[0]]]
+    assert labels[1] == (None, ACTION)
+    assert [label for label, _ in labels] == ["목표·실적", None, "원인", "대응", "계획"]
+
+
+def test_paste_shortfall_keeps_activity_without_calling_it_response():
+    client = TestClient(app)
+    client.get(URL)
+    _send(client, "import", COLLECT)
+    data = _chat(client, CAUSE, "따로 시도한 일 없음", PLAN)
+    assert _body(data).count(ACTION) == 1
+    segments = data["draft_segments"][P[0]]
+    assert [s["label"] for s in segments] == ["목표·실적", None, "원인", "계획"]
+
+
+def test_paste_response_sentence_is_not_repeated_as_activity():
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(
+        client,
+        "import",
+        "- 안내 설명회 모집: 목표 40명 중 실제 28명만 참석해 미달했으나, "
+        "제가 미응답 대상자에게 사전 안내 문안을 보완해 다시 전달함",
+    )
+    assert _body(data).count("다시 전달했습니다") == 1
+
+
+def test_activity_sharing_a_sentence_with_the_cause_is_kept_once():
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(
+        client,
+        "import",
+        "- 안내 설명회 모집: 목표 40명 중 실제 28명만 참석했으며, 공지 인력이 부족해 안내 메일을 두 차례 전달함",
+    )
+    body = _body(data)
+    assert body.count("안내 메일을 두 차례 전달했습니다.") == 1
+    assert body.count("부족") == 1
+
+
+def test_downward_activity_follows_observed_style():
+    x_turns = (
+        "피평가자의 안내 설명회 모집 목표는 40명이었는데 실제 참석은 28명이었습니다. "
+        "참석 대상 명단을 정리했습니다. 제가 안내 문안을 검토했습니다."
+    )
+    ai = MockAIClient()
+    x = Experience()
+    ai.extract_evidence(x, x_turns, stage="하향 1차")
+    body = ai.generate_performance(x, stage="하향 1차").body
+    assert "피평가자는 참석 대상 명단을 정리했습니다." in body
+    assert "검토" not in body

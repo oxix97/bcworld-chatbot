@@ -4,7 +4,7 @@ from ..policies.grounding import bindings, evaluator_voice, normalized, token
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
-from ..policies.shortfall import CAUSE_RE, PLAN_RE, RESPONSE_RE
+from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
@@ -82,7 +82,7 @@ _RESULT_SIGNAL_RE = re.compile(
     r"|단축|없앴|정정|수정|됐|졌|가능|확인했|받았"
 )
 # 행동 절과 결과 절을 나누는 연결 어미입니다. 떼어 낸 행동 절을 '~했습니다.'로 끝맺으므로(#136) 연결 어미가
-# 아닌 '해'에서는 나누지 않습니다: '위해·통해·대해·관해·인해'(_SHORTFALL_CLAUSE_RE와 같은 기준)와
+# 아닌 '해'에서는 나누지 않습니다: '위해·통해·대해·관해·인해'(shortfall.CLAUSE_RE와 같은 기준)와
 # '해'로 끝나는 명사 '피해·손해·올해·매해·새해'('피했습니다' 같은 없는 말 방지).
 _CONNECTIVE_SPLIT_RE = re.compile(
     r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
@@ -119,11 +119,6 @@ _OBSERVED_REDUCTION_RE = re.compile(
     r"감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
 )
 _FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
-# 미달 문장 뒤 절을 '~하고/~해/~하여'에서 나눕니다. '위해·통해·대해·관해·인해'는 연결 어미가 아니라 제외합니다.
-_SHORTFALL_CLAUSE_RE = re.compile(
-    r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
-    r"(?:하고|해|하여)\s+"
-)
 
 
 def _shortfall_fields(text: str) -> tuple[str, str, str]:
@@ -132,7 +127,7 @@ def _shortfall_fields(text: str) -> tuple[str, str, str]:
     대화 경로(Mock _fill_shortfall_sentence)와 같은 키워드(CAUSE_RE·PLAN_RE·RESPONSE_RE)를 씁니다.
     앞쪽 원인 절, 뒤쪽 계획 절을 떼고 남은 가운데를 대응으로 봅니다. 연결 어미에서 끊은 절은 '함'으로 맺습니다."""
     text = text.strip().rstrip(".")
-    cuts = list(_SHORTFALL_CLAUSE_RE.finditer(text))
+    cuts = list(CLAUSE_RE.finditer(text))
     starts = [0, *(m.end() for m in cuts)]
     ends = [*(m.start() for m in cuts), len(text)]
     pieces = [text[s:e] for s, e in zip(starts, ends)]
@@ -338,7 +333,7 @@ def _continues_result(clause: str) -> bool:
 _SHORTFALL_STATEMENT_RE = re.compile(r"(?:미달|미치지\s*못|그쳤|그쳐)[가-힣]*[.]?$")
 
 
-def _not_own_action(clause: str, follows_result: bool) -> bool:
+def not_own_action(clause: str, follows_result: bool) -> bool:
     """목표 미달 사례에서 본인 행동·결과로 두지 않는 절이면 참입니다(#151·#152).
 
     목표·실적 수치가 든 절('…목표 40명 중 실제 28명만 참석해 미달함')은 goal·actual로만 두고, 행위자도
@@ -445,7 +440,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
 
         if extract_goal_actual(working) == ("", "", "") and "미달" not in working:
             shortfall_texts.append(working)
-        if shortfall and _not_own_action(working, follows_result):
+        if shortfall and not_own_action(working, follows_result):
             # 목표·실적 절과 행위자·행동 동사 없는 원인·계획 문장은 본인 행동·결과가 아닙니다(#151·#152).
             # 원인·계획 문장은 위 shortfall_texts로 원인·대응·계획 칸에만 들어갑니다.
             continue

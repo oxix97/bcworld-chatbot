@@ -5,7 +5,13 @@ from typing import TypedDict
 
 from ..ai.schemas import Draft
 from .questions import is_shortfall, shortfall_values
-from .writing import formal, observed_sentences, sentence_key, strip_actor
+from .writing import (
+    formal,
+    observed_sentences,
+    polite_sentence,
+    sentence_key,
+    strip_actor,
+)
 
 SEGMENT_LABELS = ("목표·실적", "원인", "대응", "계획")
 # 미달 문장을 원인·계획·대응으로 나누는 키워드. 대화(Mock extract_evidence)와 메모 분할(splitter)이 함께 씁니다.
@@ -16,6 +22,13 @@ PLAN_RE = re.compile(
 RESPONSE_RE = re.compile(
     r"제가|저는|피평가자가|피평가자는|직접|대응|조치|재발송|연락|재조율|재배열|재편|분산|투입|적용|신설"
 )
+# 미달 문장 뒤 절을 '~하고/~해/~하여'에서 나눕니다. '위해·통해·대해·관해·인해'는 연결 어미가 아니라 제외합니다.
+CLAUSE_RE = re.compile(
+    r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
+    r"(?:하고|해|하여)\s+"
+)
+# 분할이 끝맺음을 바꾼 같은 절('적용해' → '적용했습니다.')을 알아보려고 떼는 종결입니다.
+_CLAUSE_END = re.compile(r"\s*(?:했습니다|하였습니다|바꿨습니다|고쳤습니다|했음|함)?\.?$")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
@@ -117,11 +130,32 @@ def downward_plan(sentence: str) -> str:
     return _WILL_END.sub("기로 했습니다.", sentence)
 
 
-def draft_parts(x, *, downward: bool = False) -> list[tuple[str, str]]:
+def _activities(x) -> list[str]:
+    """본인 행동 중 원인·대응·계획에 아직 들지 않은 절입니다(#156)."""
+    used = (x.cause, x.response, x.plan)
+
+    def covered(clause: str) -> bool:
+        stem = _CLAUSE_END.sub("", clause.strip())
+        return any(stem in slot for slot in used)
+
+    kept: list[str] = []
+    for sentence in _sentences(x.action):
+        clauses = CLAUSE_RE.split(sentence)
+        rest = [c if i == len(clauses) - 1 else f"{c}함" for i, c in enumerate(clauses)]
+        rest = [c for c in rest if not covered(c)]
+        if len(rest) == len(clauses):
+            rest = [sentence]
+        kept += [polite_sentence(polite(c)) for c in rest]
+    # 아직 하지 않은 일은 활동이 아닙니다.
+    return [s for s in kept if not _WILL_END.search(s)]
+
+
+def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
     if not is_shortfall(x):
         return []
-    parts = [("목표·실적", goal_actual_sentence(x))]
+    parts: list[tuple[str | None, str]] = [("목표·실적", goal_actual_sentence(x))]
     if downward:
+        parts += [(None, s) for s in observed_sentences(_activities(x))]
         parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
         if not x.empty_response:
             parts += [
@@ -135,6 +169,7 @@ def draft_parts(x, *, downward: bool = False) -> list[tuple[str, str]]:
             )
         ]
         return [(label, text) for label, text in parts if text]
+    parts += [(None, s) for s in _activities(x)]
     parts += [("원인", polite(s)) for s in _sentences(x.cause)]
     if not x.empty_response:
         parts += [("대응", polite(s)) for s in _sentences(x.response)]

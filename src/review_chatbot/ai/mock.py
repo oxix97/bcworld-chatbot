@@ -7,7 +7,7 @@ from ..policies.grounding import bindings
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
 from ..policies.writing import formal, observed, polite_sentence, unique_sentences
 from .schemas import Draft, SplitResult
-from .splitter import extract_goal_actual, split_memo_text
+from .splitter import extract_goal_actual, not_own_action, split_memo_text
 from .titles import (
     ACTION_CORE,
     CONTEXT_PREFIX,
@@ -102,6 +102,20 @@ def _fill_shortfall_sentence(x, sentence: str) -> bool:
         x.empty_response = False
         return True
     return False
+
+
+def _keep_activity(x, sentence: str) -> None:
+    """원인·대응·계획이 아닌 문장을 버리지 않고 본인 행동에 원문 순서대로 둡니다(#156)."""
+    if (
+        _TEAM_HEAD.match(sentence)
+        or not_own_action(sentence, False)
+        or _UNKNOWN_ANSWER_RE.search(sentence)
+        or _SHORTFALL_PLAN_RE.search(sentence)
+    ):
+        return
+    cleaned = _sentence(sentence)
+    if cleaned not in x.action:
+        x.action = " ".join(filter(None, (polite_sentence(x.action), cleaned)))
 
 
 def _apply_shortfall_correction(x, raw: str) -> bool:
@@ -289,8 +303,12 @@ class MockAIClient:
                 x.situation = t
             if is_shortfall(x):
                 for sent in re.split(r"(?<=[.!?])\s+", raw):
-                    if sent.strip() and extract_goal_actual(sent) == ("", "", ""):
-                        _fill_shortfall_sentence(x, sent)
+                    if (
+                        sent.strip()
+                        and extract_goal_actual(sent) == ("", "", "")
+                        and not _fill_shortfall_sentence(x, sent)
+                    ):
+                        _keep_activity(x, sent.strip())
                 return x
         if _apply_shortfall_correction(x, raw):
             return x
