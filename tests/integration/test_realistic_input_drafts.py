@@ -105,3 +105,20 @@ def test_downward_activity_follows_observed_style():
     body = ai.generate_performance(x, stage="하향 1차").body
     assert "피평가자는 참석 대상 명단을 정리했습니다." in body
     assert "검토" not in body
+
+
+CLOSING = (
+    "1. 월 결산 마감 익월 8영업일 → 5영업일로 3영업일 단축\n"
+    "2. 부서별 증빙 제출 일정표를 운영하고 미제출 부서를 주 1회 확인하여 증빙 누락 월평균 14건 → 3건으로 감소\n"
+    "3. 결산 점검표를 새로 작성하여 팀 내 공유"
+)
+
+
+def test_before_after_line_is_a_result_and_gets_a_performance_slot():
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(client, "import", CLOSING)
+    assert [item["slot"] for item in data["imports"]] == ["성과 1", "성과 2", "사용 안 함"]
+    first = _experience(data)
+    assert first["action"] == ""
+    assert "5영업일" in first["result"]

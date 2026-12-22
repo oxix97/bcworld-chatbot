@@ -98,6 +98,8 @@ _CONNECTIVE_PAST = {
     "고쳐": "고쳤습니다",
     "배포한 뒤": "배포했습니다",
 }
+# 전후 수치 변화('8영업일 → 5영업일')입니다.
+_BEFORE_AFTER_RE = re.compile(r"\d[\d,.]*\s*[가-힣A-Za-z%]*\s*(?:→|->)\s*\d")
 _VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
 _CONCRETE_VERB_RE = re.compile(
     r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
@@ -446,6 +448,9 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             continue
         act, res = _split_action_and_result(working)
         if not res and (
+            # 전후 수치만 있고 구체적 행동 동사가 없으면 본인 행동이 아니라 결과입니다(#156).
+            (_BEFORE_AFTER_RE.search(act) and not _CONCRETE_VERB_RE.search(act))
+            or
             (follows_result and _continues_result(act))
             or (
                 action_parts

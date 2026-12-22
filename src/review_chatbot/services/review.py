@@ -361,7 +361,8 @@ class ReviewService:
     def _rank_import(self, x: Experience) -> tuple[int, int, int]:
         return (
             # 목표 미달 사례는 본인 행동이 없어도 목표·실적이 근거입니다(#152 전 배정 순서 유지).
-            1 if (x.action or questions.is_shortfall(x)) else 0,
+            # 결과만 있는 줄도 결과 없는 줄보다 뒤로 밀지 않습니다(#156).
+            1 if (x.action or x.result or questions.is_shortfall(x)) else 0,
             1 if (x.result or questions.is_shortfall(x)) else 0,
             1 if self.ai.recommend_competencies(x) else 0,
         )
