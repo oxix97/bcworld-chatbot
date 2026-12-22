@@ -120,3 +120,11 @@ def test_direct_edit_needs_the_count_in_evidence_first(memo):
     send(client, "chat", "누락 3건이 아니라 4건으로 정정합니다.")
     entry = send(client, "edit", EDITED)["review"]["entries"][P[0]]
     assert entry["body"] == EDITED and entry["edited"]
+
+
+def test_shortened_item_name_correction_through_api():
+    client = TestClient(app)
+    assert client.get(URL).status_code == 200
+    send(client, "chat", "제가 가상 신청서 누락 5건을 정리했습니다.")
+    entry, _ = first(send(client, "chat", "누락 3건으로 정정합니다."))
+    assert "누락 3건" in entry["body"]
