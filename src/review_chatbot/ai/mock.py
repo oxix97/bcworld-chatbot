@@ -362,11 +362,13 @@ def _record_sentences(x, sentences: list[str], stage):
     anchored = bool(x.action)
     situation, task, team, action, result = [], [], [], [], []
     for sentence in sentences:
-        if _NOT_EVIDENCE_RE.search(sentence.rstrip(".! ")):
-            continue
+        unfinished = _NOT_EVIDENCE_RE.search(sentence.rstrip(".! "))
         for clause in close_clauses(_actor_clauses(sentence), sentence):
             clause = _HADA_END_RE.sub("했습니다", clause.rstrip("."))
-            if not is_past(clause):
+            if _NOT_EVIDENCE_RE.search(clause.rstrip("! ")) or not is_past(clause):
+                continue
+            # 예정·질문이 섞인 문장은 과거형으로 쓴 절만 근거입니다. 끝맺으며 만든 과거형은 뺍니다(#211).
+            if unfinished and clause.split()[-1].removesuffix("습니다") not in sentence:
                 continue
             clause = f"{clause}."
             own = bool(actor_re.search(clause))
