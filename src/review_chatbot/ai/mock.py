@@ -3,7 +3,7 @@ import re
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
-from ..policies.grounding import bindings
+from ..policies.grounding import UNIT_PATTERN, bindings
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
 from ..policies.writing import (
     formal,
@@ -74,8 +74,7 @@ _HADA_ACTION = (
 _EVALUEE_SUBJECT = re.compile(r"피평가자(?:가|는|도)\s")
 _EVALUATOR_HEAD = re.compile(r"^(?:제가|저는)\s+(.+)$")
 _TEAM_HEAD = re.compile(r"^(?:팀은|팀이|팀에서)\s")
-_QTY_UNIT = r"명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억원|원"
-_QTY_RE = rf"(\d+(?:,\d+)*(?:\.\d+)?)\s*({_QTY_UNIT})?"
+_QTY_RE = rf"(\d+(?:,\d+)*(?:\.\d+)?)\s*({UNIT_PATTERN})?"
 _SHORTFALL_CORRECT_KW = re.compile(r"정정|수정|변경|바꿔|아니라")
 _SHORTFALL_CORRECT_GOAL_RE = re.compile(rf"목표(?:를|는|은|가)?\s*{_QTY_RE}")
 _SHORTFALL_CORRECT_ACTUAL_RE = re.compile(
