@@ -65,8 +65,35 @@ _ACTOR_SPLIT_RE = re.compile(
     r"(?:(?<=고)|(?<=며)|(?<=는데)|(?<=지만)|(?<=으나))\s+"
     r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
 )
-# 나눈 앞 절이 '…했고'로 끊기지 않게 과거형만 끝맺습니다(#203). '…하고'는 행동·결과 나누기에 씁니다.
-_OPEN_PAST_RE = re.compile(r"([았었였했])(?:고|으며|며|는데|지만|으나)$")
+# 나눈 앞 절이 '…했고'·'…하고'로 끊기지 않게 끝맺습니다(#203·#207).
+# 과거형 글자: 받침 ㅆ(종성 20)인 음절. '있'·'겠'은 뺍니다.
+_PAST_SYLLABLES = "".join(
+    c for c in map(chr, range(0xAC00 + 20, 0xD7A4, 28)) if c not in "있겠"
+)
+_OPEN_PAST_RE = re.compile(rf"([{_PAST_SYLLABLES}])(?:고|으며|며|는데|지만|으나)$")
+# 현재형 연결은 표에 있는 동사만 과거형으로 바꿔 없는 말을 만들지 않습니다.
+# '줄이'는 넣지 않습니다. 안전 검사(policies/safety.py)가 입력에 없는 감소 표현 '줄였'을 거절합니다.
+_PAST_STEMS = {
+    "하": "했",
+    "만들": "만들었",
+    "찾": "찾았",
+    "바꾸": "바꿨",
+    "고치": "고쳤",
+    "나누": "나눴",
+    "맡": "맡았",
+    "세우": "세웠",
+    "모으": "모았",
+    "옮기": "옮겼",
+    "늘리": "늘렸",
+    "알리": "알렸",
+    "보내": "보냈",
+    "막": "막았",
+    "않": "않았",
+}
+_OPEN_PRESENT_RE = re.compile(rf"({'|'.join(_PAST_STEMS)})(?:고|으며|며)$")
+_OBJECT_RE = re.compile(r"[가-힣0-9)][을를]\s")
+# '중임'·'있음'은 is_past가 과거형으로 보므로 여기서 거릅니다.
+_UNDONE_RE = re.compile(r"예정|계획(?:이|임|입)|겠|려고|기로|해야|중임|있음")
 _NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
 _QTY = rf"{_NUM}\s*({UNIT_PATTERN})?"
 _GOAL_ACTUAL_PATTERNS = (
@@ -180,6 +207,31 @@ def extract_goal_actual(text: str) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def is_past(sentence: str) -> bool:
+    words = re.sub(r"[^가-힣\s]", " ", sentence).split()
+    if not words:
+        return False
+    last = words[-1]
+    return last.endswith(("함", "음", "임")) or any(ch in _PAST_SYLLABLES for ch in last)
+
+
+def close_clause(clause: str) -> str:
+    """연결 어미로 끝난 절을 '…습니다.'로 끝맺습니다. 바꿀 수 없으면 그대로 돌려줍니다."""
+    if (closed := _OPEN_PAST_RE.sub(r"\1습니다.", clause)) != clause:
+        return closed
+    # 목적어도 행동 동사도 없으면 동사가 아닐 수 있습니다('동료하고').
+    if not (_OBJECT_RE.search(clause) or CONCRETE_VERB_RE.search(clause)):
+        return clause
+    return _OPEN_PRESENT_RE.sub(lambda m: f"{_PAST_STEMS[m[1]]}습니다.", clause)
+
+
+def close_clauses(clauses: list[str], sentence: str) -> list[str]:
+    """한 문장을 나눈 절을 끝맺습니다. 뒤 절이 끝난 일일 때만 '…하고'도 끝난 일로 봅니다(#207)."""
+    if is_past(clauses[-1]) and not _UNDONE_RE.search(sentence):
+        return [close_clause(c) for c in clauses]
+    return [_OPEN_PAST_RE.sub(r"\1습니다.", c) for c in clauses]
+
+
 def split_actor_clauses(text: str) -> list[str]:
     """한 문장에 팀 주어와 개인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
     clauses: list[str] = []
@@ -189,7 +241,7 @@ def split_actor_clauses(text: str) -> list[str]:
             continue
         if TEAM_ACTOR_RE.search(part) and PERSONAL_ACTOR_RE.search(part):
             pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
-            clauses.extend(_OPEN_PAST_RE.sub(r"\1습니다.", p) for p in pieces)
+            clauses.extend(close_clauses(pieces, part))
         else:
             clauses.append(part)
     return clauses
