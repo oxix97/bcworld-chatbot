@@ -270,3 +270,17 @@ def test_chat_keeps_action_sent_in_an_earlier_message():
     body = response.json()["review"]["entries"][P[0]]["body"]
     assert "가상 신청서를 점검했습니다" in body
     assert "누락 항목을 정리했습니다" in body
+
+
+def test_chat_role_correction_drops_the_old_claim():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    for text in (
+        "제가 반려 사유를 분류하고 확인표를 만들었습니다.",
+        "사실 확인표는 팀이 만든 것이고 저는 반려 사유만 분류했습니다.",
+    ):
+        response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+        assert response.status_code == 200, response.text
+    body = response.json()["review"]["entries"][P[0]]["body"]
+    assert "확인표를 만들었습니다" not in body
