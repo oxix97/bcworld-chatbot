@@ -229,6 +229,10 @@ AMBIGUOUS_COUNT_MESSAGE = (
 UNREADABLE_COUNT_MESSAGE = (
     "정정할 수치를 읽지 못했습니다. ‘3{unit}으로 정정합니다.’처럼 다시 적어 주세요."
 )
+MONEY_UNIT_MESSAGE = (
+    "정정할 금액을 앞에 적은 값과 맞추지 못해 바꾸지 않았습니다. "
+    "앞에 적은 값과 같은 단위로 ‘3만원으로 정정합니다.’처럼 다시 적어 주세요."
+)
 # 잘못 쓴 수치('1,50건')까지 통째로 잡아, QUANTITY가 끝까지 읽었는지 견줍니다.
 _WRITTEN_RE = re.compile(rf"\d[\d.,]*[ \t]*(?P<unit>{UNIT_PATTERN})")
 
@@ -342,15 +346,47 @@ def _corrected_unit(text: str) -> str:
     return count[2] if count and _CORRECTION_RE.search(text) else ""
 
 
+# '3만 원'·'3천원'처럼 QUANTITY가 읽지 못하는 표기까지 잡습니다.
+_MONEY = r"\d[\d,.]*\s*[천백십만억]*\s*원"
+_MONEY_CORRECTION_RE = re.compile(
+    rf"{_MONEY}\s*(?:이|가)?\s*아니라\s*{_MONEY}"
+    rf"|{_REQUEST_RE.pattern.replace(QUANTITY.pattern, _MONEY)}"
+)
+
+
+def _reject_unmatched_money(x, text: str) -> None:
+    """금액 정정인데 단위가 달라 바꿀 값을 찾지 못하면 거절합니다(#218).
+
+    환산하지 않습니다. '5만원'을 '30000원'으로 바꾸면 근거 대조가 같은 항목으로 읽지 못합니다."""
+    if (
+        not _OWN_ACTOR_RE.search(text)
+        and _MONEY_CORRECTION_RE.search(text.strip())
+        and re.search(_MONEY, f"{x.action} {x.result}")
+    ):
+        raise ValueError(MONEY_UNIT_MESSAGE)
+
+
 def _count_conflicts(x, count: re.Match, stage) -> bool:
-    """메시지의 수치가 앞 사실의 같은 단위 수치와 다르면 참입니다."""
+    """메시지의 수치가 앞 사실의 같은 단위 수치와 다르면 참입니다.
+
+    본인 주어가 있고 항목 이름이 앞 사실의 어느 항목과도 다르면 새 행동의 수치입니다(#218)."""
     # 하향 평가에서 팀 행동·평가자 지원(team_action)의 수치는 피평가자 수치와 견주지 않습니다(#139).
     own = (
         " ".join(filter(None, (x.action, x.result, x.cause, x.response, x.plan)))
         if stage in DOWNWARD_STAGES
         else x.facts
     )
-    return bool(re.search(r"\d+" + count[2], own)) and count[0] not in own
+    if not re.search(r"\d+" + count[2], own) or count[0] in own:
+        return False
+    new = {label for value, label, _ in bindings(count.string)[0] if value == count[0]}
+    recorded = {
+        label for value, label, _ in source_bindings(own)[0] if value.endswith(count[2])
+    }
+    return not (
+        _OWN_ACTOR_RE.search(count.string)
+        and all(new)
+        and not any(same_item(a, b) or same_item(b, a) for a in new for b in recorded)
+    )
 
 
 # 여러 문장 입력(#193)에서 문장을 나누는 기준입니다.
@@ -421,6 +457,7 @@ def _record_sentences(x, sentences: list[str], stage):
                 _correct_count(x, sentence, unit)
                 x.conflict = False
                 return x
+            _reject_unmatched_money(x, sentence)
     if any(_count_conflicts(x, count, stage) for count in _COUNT_RE.finditer(text)):
         x.conflict = True
         return x
@@ -744,6 +781,7 @@ class MockAIClient:
             _correct_count(x, t, unit)
             x.conflict = False
             return x
+        _reject_unmatched_money(x, t)
         n = _COUNT_RE.search(t)
         if n and _count_conflicts(x, n, stage):
             x.conflict = True
