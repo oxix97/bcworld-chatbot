@@ -100,6 +100,8 @@ _CONNECTIVE_PAST = {
 }
 # 전후 수치 변화('8영업일 → 5영업일')입니다.
 _BEFORE_AFTER_RE = re.compile(r"\d[\d,.]*\s*[가-힣A-Za-z%]*\s*(?:→|->)\s*\d")
+# 전후 수치 앞에 쉼표로 이은 말이나 목적어가 있으면 한 일이 함께 적힌 줄입니다.
+_LEADING_ACTIVITY_RE = re.compile(r"[가-힣],\s|[을를]\s+[가-힣]")
 _VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
 _CONCRETE_VERB_RE = re.compile(
     r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
@@ -352,6 +354,16 @@ def not_own_action(clause: str, follows_result: bool) -> bool:
     )
 
 
+def _only_before_after(clause: str) -> bool:
+    """행위자도 행동도 적지 않고 전후 수치 변화만 적은 절이면 참입니다(#156)."""
+    match = _BEFORE_AFTER_RE.search(clause)
+    return (
+        bool(match)
+        and _continues_result(clause)
+        and not _LEADING_ACTIVITY_RE.search(clause[: match.start()])
+    )
+
+
 def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     source_quote = raw_block.strip()
     body = _BULLET_RE.sub("", source_quote).strip()
@@ -447,10 +459,10 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             # 원인·계획 문장은 위 shortfall_texts로 원인·대응·계획 칸에만 들어갑니다.
             continue
         act, res = _split_action_and_result(working)
-        if not res and (
-            # 전후 수치만 있고 구체적 행동 동사가 없으면 본인 행동이 아니라 결과입니다(#156).
-            (_BEFORE_AFTER_RE.search(act) and not _CONCRETE_VERB_RE.search(act))
-            or
+        if not res and not shortfall and _only_before_after(act):
+            # 뒤 문장의 활동까지 결과로 잇지 않도록 after_result는 켜지 않습니다.
+            result_parts.append(act)
+        elif not res and (
             (follows_result and _continues_result(act))
             or (
                 action_parts

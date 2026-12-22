@@ -183,3 +183,49 @@ def test_downward_activities_name_the_evaluee_once():
         (None, "피평가자는 일정을 관리했습니다."),
         (None, "회의를 진행했습니다."),
     ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "주간 자금수지 예측표 신설, 예측 오차 12% → 5%로 개선",
+        "주 1회 재고 실사 진행, 재고 차이율 4% → 1%로 감소",
+        "부서별 마감 일정 안내 및 미제출 부서 독려, 지연 제출 15건 → 4건",
+        "서버 비용 일일 모니터링 체계 수립, 월 비용 300만원 → 210만원 절감",
+        "수기 대장 전산 이관, 조회 시간 30분 → 2분으로 단축",
+        "협력사 평가 절차 운영, 납기 지연 11건 → 6건으로 감소",
+        "제가 고객 문의 우선순위를 정하고 담당자를 지정해 평균 응답 시간 9시간 → 3시간",
+        "- 반품 처리: 접수 창구를 하나로 합쳐 처리 기간 7일 → 3일로 단축",
+    ],
+)
+def test_before_after_line_with_an_action_still_drafts(line):
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(client, "import", line)
+    assert _experience(data)["action"]
+    assert _body(data)
+
+
+def test_downward_before_after_line_with_an_evaluee_still_drafts():
+    case = MockAIClient().split_memo(
+        "피평가자가 배차 일정을 옮겨 대기 시간 50분 → 20분", stage="하향 1차"
+    ).cases[0]
+    assert case.action and not case.result
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        "월 결산 문의 14건 → 5건으로 감소. 안내 메일을 월 2회 발송함.",
+        (
+            "채용 지원자 목표 200명, 실적 150명으로 미달. 게시 채널 2개 → 5개로 확대. "
+            "안내 메일을 월 2회 발송함."
+        ),
+    ],
+)
+def test_sentence_after_before_after_line_stays_an_activity(memo):
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(client, "import", memo)
+    assert "발송" in _experience(data)["action"]
+    assert "발송" in _body(data)
