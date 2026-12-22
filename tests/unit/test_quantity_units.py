@@ -74,7 +74,11 @@ def _units_read(text):
 
 
 @pytest.mark.parametrize(
-    "text", ["20 초과", "13 초반", "20 초안", "20초과", "13초반", "20초안"]
+    "text",
+    [
+        "20 초과", "13 초반", "20 초안", "20초과", "13초반", "20초안",
+        "20 초급 과정", "13 초대장", "20 초기", "20 초등 과정", "13 초보 과정",
+    ],
 )
 def test_second_unit_does_not_take_first_letter_of_other_words(text):
     assert _units_read(text) == ["", "", "", ""]
@@ -82,7 +86,14 @@ def test_second_unit_does_not_take_first_letter_of_other_words(text):
 
 @pytest.mark.parametrize(
     ("text", "unit"),
-    [("20초보다", "초"), ("20초", "초"), ("20초였는데", "초"), ("20개 월간 점검", "개")],
+    [
+        ("20초보다", "초"),
+        ("13초대", "초"),
+        ("20초기준", "초"),
+        ("20초", "초"),
+        ("20초였는데", "초"),
+        ("20개 월간 점검", "개"),
+    ],
 )
 def test_unit_followed_by_other_words(text, unit):
     assert _units_read(text) == [unit] * 4
