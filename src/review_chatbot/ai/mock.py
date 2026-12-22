@@ -464,6 +464,27 @@ def _keep_earlier_action(x, action: str, result: str, text: str) -> None:
         x.result = joined(result, x.result)
 
 
+def _drop_replaced_claim(x, action: str) -> None:
+    """정정으로 버린 본인 행동 문장이 상황·책임에 남으면 비웁니다(#205).
+
+    action은 이 메시지를 처리하기 전 값입니다.
+    """
+    if is_shortfall(x) or re.sub(r"\d", "", x.action) == re.sub(r"\d", "", action):
+        return
+    new = _sentences(polite_sentence(x.action))
+    dropped = [_words(s) for s in _sentences(polite_sentence(action)) if s not in new]
+    for field in ("situation", "task"):
+        value = getattr(x, field)
+        words = _words(polite_sentence(value))
+        if _OWN_ACTOR_RE.search(value) and any(claim <= words for claim in dropped):
+            setattr(x, field, "")
+
+
+def _settle_action(x, action: str, result: str, text: str) -> None:
+    _keep_earlier_action(x, action, result, text)
+    _drop_replaced_claim(x, action)
+
+
 def _downward_support(x, raw: str) -> str:
     """하향 입력에서 평가자 지원('제가 ~')과 팀 행동('팀은 ~') 문장을 team_action으로 옮기고,
     피평가자 관찰 문장만 돌려줍니다."""
@@ -536,6 +557,7 @@ class MockAIClient:
                 if x.result and "팀이 만든" not in x.result
                 else x.result
             )
+            _drop_replaced_claim(x, action)
             return x
         sentences = _sentences(raw)
         if (
@@ -544,7 +566,7 @@ class MockAIClient:
             and not all(extract_goal_actual(raw)[:2])
         ):
             _record_sentences(x, sentences, stage)
-            _keep_earlier_action(x, action, result, text)
+            _settle_action(x, action, result, text)
             return x
         if (
             x.asked
@@ -687,7 +709,7 @@ class MockAIClient:
                 x.action = a + "."
         elif x.action and find("발견|줄|감소|단축|됐|졌|가능|찾았|없어"):
             x.result = t + "."
-        _keep_earlier_action(x, action, result, text)
+        _settle_action(x, action, result, text)
         return x
 
     def recommend_competencies(self, x):
