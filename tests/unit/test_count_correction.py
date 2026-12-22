@@ -286,3 +286,23 @@ def test_comma_number_is_corrected_in_situation_too():
     x = experience(talked(first, "누락 1,300건으로 정정합니다."))
     assert "누락 1,300건" in x.result
     assert "누락 1,300건" in x.situation
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "누락 1,50건으로 정정합니다.",
+        "누락 3,5건으로 바꿔 주세요.",
+        "누락 1.2.5건으로 정정합니다.",
+        "3건이 아니라 1,50건으로 정정합니다.",
+    ],
+)
+def test_unreadable_count_is_rejected(text):
+    s = talked(A)
+    before = experience(s).action
+    with pytest.raises(ValueError) as error:
+        s.run(P[0], text=text)
+    assert str(error.value) == (
+        "정정할 수치를 읽지 못했습니다. ‘3건으로 정정합니다.’처럼 다시 적어 주세요."
+    )
+    assert experience(s).action == before

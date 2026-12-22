@@ -146,3 +146,13 @@ def test_day_correction_through_api():
     data = send(client, "chat", "처리 시간 3일로 정정합니다.")
     body = data["review"]["entries"][P[0]]["body"]
     assert "3일" in body and "5일" not in body
+
+
+def test_unreadable_count_is_a_client_error():
+    client = TestClient(app)
+    assert client.get(URL).status_code == 200
+    send(client, "role", "팀원")
+    first = send(client, "chat", "제가 가상 신청서 누락 5건을 정리했습니다.")
+    send(client, "chat", "누락 1,50건으로 정정합니다.", expected=400)
+    after = client.get(URL).json()
+    assert after["review"]["entries"][P[0]]["body"] == first["review"]["entries"][P[0]]["body"]
