@@ -126,6 +126,23 @@ def test_before_after_line_is_a_result_and_gets_a_performance_slot():
     assert "5영업일" in first["result"]
 
 
+CARD = "법인카드 증빙 기한 내 제출률 목표 95%, 실적 88%로 목표 미달. 제출 안내 메일을 월 2회 발송함."
+
+
+def test_paste_shortfall_draft_names_the_work():
+    client = TestClient(app)
+    client.get(URL)
+    body = _body(_send(client, "import", CARD))
+    assert body.startswith("법인카드 증빙 기한 내 제출률 목표 95% 대비 ")
+    assert "제출 안내 메일을 월 2회 발송했습니다." in body
+
+
+@pytest.mark.parametrize("title", ["실적이 부진해", "3분기 모집", ""])
+def test_title_fragment_or_number_is_not_used_as_work_name(title):
+    x = Experience(title=title, goal="10", actual="7", unit="건")
+    assert shortfall.goal_actual_sentence(x).startswith("목표 10건 대비 ")
+
+
 @pytest.mark.parametrize(
     ("action", "cause"),
     [

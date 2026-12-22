@@ -31,6 +31,9 @@ CLAUSE_RE = re.compile(
 _SLOT_CLAUSE_RE = re.compile(CLAUSE_RE.pattern + r"|(?:바꿔|바꾸고|고쳐|배포한 뒤)\s+")
 # 분할이 끝맺음을 바꾼 같은 절('적용해' → '적용했습니다.')을 알아보려고 떼는 종결입니다.
 _CLAUSE_END = re.compile(r"\s*(?:했습니다|하였습니다|바꿨습니다|고쳤습니다|했음|함)?\.?$")
+_TITLE_FRAGMENT = re.compile(
+    r"[했였었았]|(?:해|하여|하며|하고|아서|어서|는데|지만|으나|은|는|에는)$"
+)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
@@ -94,8 +97,10 @@ def plan_sentence(sentence: str) -> str:
 
 
 def subject(x) -> str:
-    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무에서 찾습니다."""
-    for source in (x.situation, x.task):
+    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무·제목에서 찾습니다."""
+    # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156). 문장에서 잘린 제목은 쓰지 않습니다.
+    title = "" if _TITLE_FRAGMENT.search(x.title) else x.title
+    for source in (x.situation, x.task, title):
         sentences = _sentences(source)
         if not sentences:
             continue
