@@ -136,3 +136,41 @@ def test_downward_correction_replaces_evaluee_action():
         "확인표는 지수가 만들었고 피평가자는 목록을 정리했습니다.",
     )
     assert x.action == "목록을 정리했습니다."
+
+
+MADE = "제가 확인표를 만들고 목록을 정리했습니다."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "확인표는 제 사수 작품이고 저는 목록을 정리했습니다.",
+        "확인표는 지수 담당이었고 저는 목록을 정리했습니다.",
+        "확인표는 지수 담당이었고 제가 목록을 정리했습니다.",
+        "확인표는 지수 담당이었습니다. 제가 목록을 정리했습니다.",
+        "저는 목록을 정리했고 확인표는 지수 담당이었습니다.",
+        "확인표는 제가 검토했습니다.",
+    ],
+)
+def test_earlier_word_raised_again_as_topic_replaces_action(text):
+    s = service()
+    x = send(s, MADE, text)
+    assert not x.action.startswith("확인표를 만들고")
+    assert last_turn(s).reply == REPLACED_REPLY
+
+
+@pytest.mark.parametrize(
+    ("text", "added"),
+    [
+        ("이번에는 제가 안내문을 배포했습니다.", "안내문을 배포했습니다."),
+        ("문의가 늘었고 저는 답변 예시를 정리했습니다.", "답변 예시를 정리했습니다."),
+        ("저는 안내문도 배포했습니다.", "안내문도 배포했습니다."),
+        ("제가 확인표를 팀에 공유했습니다.", "확인표를 팀에 공유했습니다."),
+    ],
+)
+def test_message_without_earlier_topic_is_appended(text, added):
+    s = service()
+    x = send(s, MADE, text)
+    assert x.action.startswith("확인표를 만들고 목록을 정리했습니다.")
+    assert x.action.endswith(added)
+    assert last_turn(s).reply == APPENDED_REPLY
