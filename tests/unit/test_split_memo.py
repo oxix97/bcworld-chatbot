@@ -6,7 +6,11 @@ import pytest
 from review_chatbot.ai import prompts
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.schemas import SplitCase, SplitResult
-from review_chatbot.ai.splitter import evaluator_support, validate_split_result
+from review_chatbot.ai.splitter import (
+    evaluator_support,
+    split_memo_text,
+    validate_split_result,
+)
 from review_chatbot.domain.models import DOWNWARD_STAGES, SELF_STAGE, Experience
 from review_chatbot.policies.questions import is_shortfall
 
@@ -620,3 +624,52 @@ def test_downward_split_validation_still_rejects_ungrounded_or_moved_evaluator_n
     )
     with pytest.raises(ValueError, match="수치의 항목과 기간"):
         validate_split_result(SplitResult(cases=[moved]), evaluee, downward=True)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "회의에서 이용자가 찾는 자료를 정리했습니다.",
+        "신입 안내 교육에서 내부 규정에 맞는 물품 사용을 강조하고 있음.",
+        "추가 가공 없이 바로 쓸 수 있는 자료를 만들었습니다.",
+        "매월 대조하는 방법을 제안했습니다.",
+        "분관에서 자주 쓰는 양식을 정리했습니다.",
+        "전시에 사용되는 물품을 정리했습니다.",
+        "신규 담당자가 만드는 표지를 검토했습니다.",
+        "분관으로 보내는 자료를 정리했습니다.",
+        "이용자에게 받은 신청서를 정리했습니다.",
+        "문의가 많은 항목을 정리했습니다.",
+        "안내 방식이 어렵다는 의견을 정리했습니다.",
+        "안내문이 제각각이라는 의견을 정리했습니다.",
+    ],
+)
+def test_modifier_ending_is_not_cut_as_a_topic(sentence):
+    case = split_memo_text(sentence).cases[0]
+    assert case.action == sentence
+    assert case.situation == ""
+
+
+@pytest.mark.parametrize(
+    ("sentence", "topic"),
+    [
+        ("반품 정리는 누락 3건을 찾음.", "반품 정리"),
+        ("도서 평가는 기준표를 만들어 공유함.", "도서 평가"),
+        ("전시 공지는 매주 문구를 작성함.", "전시 공지"),
+        ("물품 신청은 양식을 통일함.", "물품 신청"),
+        ("서가 점검 업무는 매주 목록을 대조함.", "서가 점검"),
+        ("이용자가 찾는 자료 정리는 매주 목록을 갱신함.", "이용자가 찾는 자료 정리"),
+    ],
+)
+def test_noun_topic_is_still_cut(sentence, topic):
+    assert split_memo_text(sentence).cases[0].title == topic
+
+
+def test_clause_with_an_object_is_not_cut_as_a_topic():
+    case = split_memo_text("규정에 맞는 표지를 배포해 문의는 줄었습니다.").cases[0]
+    assert case.action == "규정에 맞는 표지를 배포했습니다."
+    assert case.result == "문의는 줄었습니다."
+
+
+def test_sentence_with_a_modifier_stays_with_the_previous_work():
+    memo = "점검 서식을 제안했습니다. 바로 쓸 수 있는 자료를 만들어 점검이 빨라졌습니다."
+    assert len(split_memo_text(memo).cases) == 1
