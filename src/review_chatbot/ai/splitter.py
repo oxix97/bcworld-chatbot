@@ -15,6 +15,7 @@ from ..policies.writing import polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
     ACTION_CORE,
+    DONE_ACTION,
     FORBIDDEN_TITLE,
     MAKE_ACTION,
     ROLE_MODIFIER,
@@ -57,7 +58,7 @@ _COLON_RE = re.compile(r"^([^:\n]{2,40}):\s*(.+)$", re.DOTALL)
 # shortcut: '요금 인하는'처럼 '하'로 끝나는 명사는 주제로 떼지 않아 문장이 통째로 남습니다.
 _CODA_SYLLABLES = "".join(chr(c) for c in range(0xAC00, 0xD7A4) if (c - 0xAC00) % 28)
 _NOT_MODIFIER = (
-    rf"(?<![{_CODA_SYLLABLES}하되쓰])"
+    rf"(?<![{_CODA_SYLLABLES}하되쓰에])"
     r"(?<!만드|보내|나오|어오|나가|바꾸|고치|나누|세우|모으|옮기|늘리|알리|줄이|어지| 주|이라|이다|하다|있다|없다|했다|렵다)"
 )
 _TOPIC_PARTICLE = rf"(?:(?<![받찾많높좋같늦넣않묶읽얻잃놓쌓])은|{_NOT_MODIFIER}는)"
@@ -405,7 +406,7 @@ def memo_title(body: str) -> str:
     if "목표" in first and extract_goal_actual(first) != ("", "", ""):
         target = clean_title_target(first.split("목표", 1)[0])
         candidate = fit_title(re.sub(r"\s*(?:완료|달성)$", "", target), "")
-    elif m := ACTION_CORE.search(first):
+    elif m := ACTION_CORE.search(first) or DONE_ACTION.search(first):
         candidate = fit_title(clean_title_target(m[1]), m[2])
     elif "팀이 만든" not in first and (m := MAKE_ACTION.search(first)):
         candidate = fit_title(clean_title_target(m[1]), "작성")
@@ -430,6 +431,10 @@ def split_action_and_result(clause: str) -> tuple[str, str]:
     return clause.strip(), ""
 
 
+# '추가 정비가 필요합니다'는 행동 동사 낱말이 있어도 한 일이 아닙니다(#222).
+_NEED_RE = re.compile(r"필요(?:합니다|했습니다|하다|함)?[.]?$")
+
+
 def _continues_result(clause: str) -> bool:
     """결과 바로 뒤 문장이 행위자도 행동 동사도 없으면 결과를 이어 설명하는 문장으로 봅니다(#136).
 
@@ -438,7 +443,7 @@ def _continues_result(clause: str) -> bool:
     return not (
         PERSONAL_ACTOR_RE.search(clause)
         or EVALUEE_SUBJECT_RE.search(clause)
-        or CONCRETE_VERB_RE.search(clause)
+        or (CONCRETE_VERB_RE.search(clause) and not _NEED_RE.search(clause))
     )
 
 

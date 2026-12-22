@@ -4,6 +4,7 @@ from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import (
+    LIST_MARK,
     QUANTITY,
     UNIT_PATTERN,
     bindings,
@@ -618,6 +619,7 @@ class MockAIClient:
         action, result = x.action, x.result
         if has_multiple_tasks(raw):
             raise ValueError(MULTIPLE_TASKS_MESSAGE)
+        raw = LIST_MARK.sub("", raw)
         actor = _SELF_ACTOR
         if stage in DOWNWARD_STAGES:
             actor = _EVALUEE_ACTOR
