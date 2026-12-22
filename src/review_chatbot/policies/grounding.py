@@ -29,9 +29,10 @@ _CLAUSE = re.compile(r"\n|[;!?。]|(?<!\d)[,.]|[,.](?!\d)")
 _WORD = re.compile(r"[가-힣A-Za-z]+")
 _PARTICLE = re.compile(r"(?:은|는|을|를|이|가|에서|으로)$")
 _IGNORE = {"제가", "저는", "직접", "이", "아니라", "건수", "수량", "가상", "합계"}
+# 문장 끝에서만 맞고 앞에 항목 이름이 올 수 있습니다(#209).
 _CORRECTION = re.compile(
-    rf"(?P<value>{_NUMBER.pattern})(?:으로|로)\s*(?:정정|수정)"
-    r"(?:합니다|했습니다|해\s*주세요)?[.]?"
+    rf"(?P<value>{_NUMBER.pattern})(?:으로|로)\s*"
+    r"(?:(?:정정|수정|변경)(?:합니다|했습니다|해\s*주세요)?|(?:바꿔|고쳐)\s*주세요)[.]?$"
 )
 _REPLACEMENT = re.compile(
     rf"(?P<old>{_NUMBER.pattern})\s*(?:이|가)?\s*아니라\s*(?P<value>{_NUMBER.pattern})"
@@ -70,6 +71,12 @@ def metric(prefix):
     return " ".join(words[-2:])
 
 
+def same_item(recorded: str, stated: str) -> bool:
+    """정정 문장의 항목 이름(stated)이 근거 항목 이름(recorded)의 뒷말이면 같은 항목입니다(#209)."""
+    words = stated.split()
+    return bool(words) and recorded.split()[-len(words) :] == words
+
+
 def bindings(text):
     values, periods = set(), set()
     for clause in _CLAUSE.split(_LIST_MARK.sub("", normalized(text))):
@@ -97,13 +104,28 @@ def unit(value):
 def require_grounded_numbers(text, source, *, previous="", correction=""):
     actual, actual_periods = bindings(text)
     allowed, allowed_periods = bindings(source)
-    if correction and (match := _CORRECTION.fullmatch(normalized(correction).strip())):
-        old, _ = bindings(previous)
-        value = token(match["value"])
-        matching = {item for item in old if item[1] and unit(item[0]) == unit(value)}
-        if unit(value) and len(matching) == 1:
-            _, label, period = matching.pop()
-            allowed.add((value, label, period))
+    stripped = normalized(correction).strip()
+    if correction and (match := _CORRECTION.search(stripped)):
+        stated, periods = bindings(correction)
+        # 수치가 둘 이상인 문장은 일부만 반영하지 않습니다.
+        if len(stated) == 1:
+            old, _ = bindings(previous)
+            value = token(match["value"])
+            # '오류, 3건'처럼 쉼표 앞에 적은 항목 이름도 견줍니다.
+            name = next(iter(stated))[1] or metric(
+                re.split(r"[.!?\n]", stripped[: match.start()])[-1]
+            )
+            matching = {
+                item
+                for item in old
+                if item[1]
+                and unit(item[0]) == unit(value)
+                and (not name or same_item(item[1], name))
+                and periods <= item[2]
+            }
+            if unit(value) and len(matching) == 1:
+                _, label, period = matching.pop()
+                allowed.add((value, label, period))
     if correction:
         # 'A이 아니라 B' 정정은 이전 근거에서 A에 묶인 항목·기간을 B에도 허용합니다(#96).
         old, _ = bindings(previous)
