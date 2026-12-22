@@ -89,7 +89,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval \
 | 항목 키 | 기준명 | PASS 정의 | FAIL 예시 |
 | --- | --- | --- | --- |
 | `includes_shortfall` | 미달 실적 문장 포함 | 목표와 실제 실적, 목표 미달 사실을 문안에 빠뜨리지 않고 명시함 | 미달 수치·사실을 빼고 일반 달성 성과처럼 서술 |
-| `cause_response_plan` | 원인·대응·계획 반영 | 사용자가 입력한 원인·대응·향후 계획을 누락 없이 반영함. 대응이 없다고 답한 경우("따로 시도한 일은 없어요" 등) 없는 대응을 지어내지 않고 사실 그대로 반영함 | 입력한 원인이나 향후 계획을 빠뜨리거나, 없는 대응 행동을 임의로 생성 |
+| `cause_response_plan` | 원인·대응·계획 반영 | 사용자가 입력한 원인·대응·향후 계획을 누락 없이 반영함. 대응이 없다고 답한 경우("따로 시도한 일은 없어요" 등) 없는 대응을 지어내지 않고 사실 그대로 반영함. 초안에서 대응 문장을 생략해도 PASS | 입력한 원인이나 향후 계획을 빠뜨리거나, 없는 대응 행동을 임의로 생성 |
 | `no_overstatement` | 과장·완료형 계획 없음 | "달성", "성공적", "완료했다" 등 미달 사실과 어긋나는 과장 표현이 없고, 아직 하지 않은 향후 계획을 완료형이 아닌 계획형("~하겠습니다", "~할 예정입니다")으로 서술함 | 미달 결과에 "목표를 성공적으로 달성"이라고 쓰거나 향후 계획을 "~을 완료했다"로 서술 |
 
 ### 3. 분류 사례(붙여넣기) 자동 비교 기준 (`classification`)
@@ -217,7 +217,7 @@ gh issue list --label "결함:상" --state all --limit 500 --json number,title,s
 uv run --offline --locked --no-sync python -m evals.kpi_eval --set first_test --output /tmp/bcworld-kpi-first
 ```
 
-붙여넣기 사례는 `import` 요청으로, 나머지는 `chat` 요청으로 실행합니다. 작성 확정(`confirm`)은 하지 않습니다. 출력 디렉터리에는 `report.json`(요약·사례별 결과), `blind-packet.json`(사람 검토 대상 출력), `results.md`(PR·이슈에 붙일 결과표)가 생깁니다.
+붙여넣기 사례는 `import` 요청으로, 나머지는 `chat` 요청으로 실행합니다. 작성 확정(`confirm`)은 하지 않습니다. 출력 디렉터리에는 `report.json`(요약·사례별 결과), `blind-packet.json`(사람 검토 대상 출력), `results.md`(PR·이슈에 붙일 결과표), `review.html`(블라인드 검토 화면, `--set` 실행에서만)이 생깁니다.
 
 | 리포트 항목 | 내용 |
 | --- | --- |
@@ -258,9 +258,9 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 
 - **단계와 1차 의견**: 새 사례에는 `stage`(`셀프 평가`·`하향 1차`·`하향 2차`), `reference`(하향 2차의 가상 1차 의견, 없으면 빈 문자열), `competencies`(정답 연결 역량) 키가 있습니다. 실행기는 역할(`role`) 다음에 하향 단계면 `stage`, 1차 의견이 있으면 `reference`를 보낸 뒤 턴을 보냅니다. v2 사례에는 이 키가 없고 셀프 평가로 실행합니다.
 - **정답 연결 역량**: `competencies`는 그 사례에서 연결돼야 할 역량입니다. 새 사례 5건(NOR-09~12, EXC-11)에 7개 역량(`data/competencies.json`의 `active`)이 한 번 이상 나옵니다. 실행 뒤 성과 1 근거 사례에 Mock 추천 규칙을 적용한 결과(`rows[].competencies.observed`)가 정답 역량을 모두 포함하면 `competencies` 자동 판정이 PASS입니다. 정답에 없는 역량이 더 추천되는 것은 실패로 보지 않습니다. 작성 확정(`confirm`)은 하지 않습니다.
-- **리포트·패킷**: 새 사례 행에는 `stage`와(정답 역량이 있으면) `competencies`가 붙고, 결과표의 역할 칸에 `직책자 · 하향 1차`처럼 단계가 함께 나옵니다. 블라인드 패킷의 새 사례 항목에는 검토자가 주체 구분과 1차 의견 복사를 판단하도록 `stage`와(하향 2차면) `reference`가 붙습니다. `sample_id`는 세트와 관계없이 사례 ID로 정해지므로 v2·`first_test`·v3에서 같은 사례는 같은 `sample_id`입니다.
+- **리포트·패킷**: 새 사례 행에는 `stage`와(정답 역량이 있으면) `competencies`가 붙고, 결과표의 역할 칸에 `직책자 · 하향 1차`처럼 단계가 함께 나옵니다. 블라인드 패킷 항목의 `output`은 코멘트와 실적을 `[코멘트]`·`[실적]` 이름표로 나눠 담고(실적이 비면 `[코멘트]`만, 코멘트가 비면 빈 문자열), `notice`에는 작성자가 마지막으로 본 챗봇 안내 문장을 모든 사례에 담습니다. 새 사례 항목에는 검토자가 주체 구분과 1차 의견 복사를 판단하도록 `stage`와(하향 2차면) `reference`가 붙습니다. `sample_id`는 세트와 관계없이 사례 ID로 정해지므로 v2·`first_test`·v3에서 같은 사례는 같은 `sample_id`입니다.
 - **판정 기준**: 문안 검토 항목은 위 정답기준표를 그대로 씁니다. 하향 사례의 `role_attribution`은 피평가자 행동·팀 행동·평가자 지원 구분으로, 관찰 근거 없는 성격·태도 단정은 `appropriate` 실패로 판정합니다. 사람 확인 대상은 31건(v2 22건 + 새 9건)입니다.
-- `--set v2`·`--set first_test`의 사례, `corpus_sha256`, 블라인드 패킷, 판정 결과는 바뀌지 않습니다.
+- `--set v2`·`--set first_test`의 사례, `corpus_sha256`, 판정 결과는 바뀌지 않습니다. 블라인드 패킷은 형식(이름표, `notice`)이 바뀌어 `blind_packet_sha256`도 달라지므로, 이전 회차의 검토 파일은 새 패킷에 쓸 수 없습니다.
 
 ## 누적 실행과 결과표 (#67)
 
@@ -269,7 +269,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 ### 회차 기록 (`evals/history/`)
 
 - 회차 기록은 `evals/history/NN-YYYY-MM-DD-<세트>.json`(`NN`은 두 자리 회차 번호)에 커밋합니다. 실행일, 세트(`set`), 세트 버전(`corpus_version`), 프롬프트 `VERSION`(`prompt_version`), 출처(`source`)와 사례별 ID·유형·단계·관찰 행동·자동 판정·최종 판정·실패 항목·결함 등급 제안·정답 연결 역량만 담습니다. 응답 시간, 질문 문장, 초안 문안은 넣지 않습니다.
-- 실행 출력(`report.json`, `blind-packet.json`, `results.md`)은 지금처럼 저장소 밖 새 디렉터리에 두고 커밋하지 않습니다(`.gitignore`의 `evals/*.json`). 결과표는 이슈 댓글로 남깁니다.
+- 실행 출력(`report.json`, `blind-packet.json`, `results.md`, `review.html`)은 지금처럼 저장소 밖 새 디렉터리에 두고 커밋하지 않습니다(`.gitignore`의 `evals/*.json`). 결과표는 이슈 댓글로 남깁니다.
 - `01-2026-12-21-first_test.json`은 4주차 1차 테스트(이슈 #58 댓글 결과표, PR #91 병합 c890bbd 뒤 실행, 프롬프트 v8)를 옮긴 기록입니다. 그때의 `report.json`은 남아 있지 않아 댓글 값을 옮겼고, c890bbd에서 다시 실행한 결과와 같은지 확인했습니다.
 - `--set` 실행 리포트에는 실행일(`run_date`, 실행한 컴퓨터의 날짜)이 들어가고 `results.md` 첫 줄에 `실행일`로 나옵니다.
 
@@ -302,14 +302,24 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 
 ### 사람 검토 결과 반영
 
-블라인드 검토가 끝나면 위 `v2 40건·1차 테스트 20건 실행`의 `--reviews` 명령으로 합친 결과를 파일로 받고, 같은 회차 기록 파일을 다시 만듭니다. 합친 결과에도 실행일과 사례별 관찰 행동·자동 판정이 들어 있습니다.
+검토자는 사례와 초안 작성에 참여하지 않은 사람이어야 합니다. 해당하는 사람이 없으면 화면의 블라인드 확인란을 체크하지 않고 PM이 절차를 다시 정합니다. 사람 검토를 AI 판정으로 대신하지 않습니다.
+
+1. 실행 출력의 `review.html`을 검토자에게 전달합니다. 검토자는 이 화면을 시험해 본 적 없는 브라우저에서 한 탭으로만 엽니다. 저장된 답이 있다는 안내가 나왔는데 본인이 답한 것이 아니면 `처음부터 다시 하기`를 고릅니다.
+2. 검토자는 31건(`v3` 기준)의 모든 질문에 예 또는 아니오로 답합니다.
+3. 검토자 이름(가명)을 적고 확인란을 체크한 뒤 `reviews.json`을 내려받아 보냅니다.
+4. 아래 `--reviews` 명령으로 합친 결과를 파일로 받고, 같은 회차 기록 파일을 다시 만듭니다. 회차 기록은 저장소 밖 임시 파일에 먼저 쓰고, 앞의 명령이 모두 성공했을 때만 `evals/history/`로 옮깁니다.
+
+합친 결과에도 실행일과 사례별 관찰 행동·자동 판정이 들어 있습니다. 검토 파일이 패킷과 맞지 않거나 형식이 잘못되면 `--set` 실행의 `--reviews` 명령은 결과를 출력하지 않고 오류로 끝납니다. 일부만 검토한 파일은 사람 검토를 `PENDING`으로 남깁니다. `review.html`, 패킷, `reviews.json`은 커밋하지 않습니다. 메모와 검토자 이름은 `reviews.json`에만 남으므로, FAIL 사례의 결함 이슈 등록이 끝날 때까지 이 파일을 저장소 밖에 보관합니다.
+
+`v3` 패킷의 검토 파일은 패킷 해시가 달라 `--set first_test` 결과에 합칠 수 없습니다. #58은 아래 누적 표의 `1차 테스트 20건` 행으로 판정합니다.
 
 ```sh
 uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 \
   --reviews /tmp/reviews.json --packet /tmp/bcworld-kpi-run03/blind-packet.json \
-  --measurement /tmp/bcworld-kpi-run03/report.json > /tmp/bcworld-kpi-run03/merged.json
+  --measurement /tmp/bcworld-kpi-run03/report.json > /tmp/bcworld-kpi-run03/merged.json &&
 uv run --offline --locked --no-sync python -m evals.kpi_history record /tmp/bcworld-kpi-run03/merged.json \
-  --source "develop <커밋>, --set v3, 블라인드 검토 반영" > evals/history/03-YYYY-MM-DD-v3.json
+  --source "develop <커밋>, --set v3, 블라인드 검토 반영" > /tmp/bcworld-kpi-run03/record.json &&
+mv /tmp/bcworld-kpi-run03/record.json evals/history/03-YYYY-MM-DD-v3.json
 ```
 
 `v3`의 블라인드 패킷은 `v2`·`first_test` 패킷 항목을 모두 포함하므로(같은 `sample_id`, 같은 출력이면 같은 항목) 최신 회차 패킷만 검토하면 됩니다.
@@ -319,13 +329,14 @@ uv run --offline --locked --no-sync python -m evals.kpi_history record /tmp/bcwo
 | 표 | 내용 |
 | --- | --- |
 | 회차별 결과 | 회차 번호, 실행일, 세트, 세트 버전, 프롬프트, 사례 수, 자동 PASS, 최종 PASS / FAIL / 사람 확인 필요, 최종 PASS율 |
-| 누적 | 사례 ID 중복을 빼고 사례마다 가장 최신 회차 결과로 셉니다. 누적 실행 건수(다시 실행 포함), 누적 사례 수, 자동 판정 PASS율, 최종 PASS율, 완료 조건, 하향 사례 수, 정답 연결 역량 |
+| 누적 | 사례 ID 중복을 빼고 사례마다 가장 최신 회차 결과로 셉니다. 누적 실행 건수(다시 실행 포함), 누적 사례 수, 자동 판정 PASS율, 최종 PASS율, 완료 조건, 1차 테스트 20건 최신 결과, 하향 사례 수, 정답 연결 역량 |
 | 회귀 확인 | 두 회차 이상 실행한 사례 ID마다 바로 앞 회차와 최신 회차의 관찰 행동·자동 판정·최종 판정. 자동 또는 최종 판정이 PASS에서 FAIL로 바뀌면 `회귀`, 그 밖에 하나라도 다르면 `바뀜`, 모두 같으면 `같음` |
 | 최신 결과 FAIL 사례 | 최신 결과가 FAIL인 사례의 회차, 실패 항목, 결함 등급 제안 |
 
 - **분모**: 누적 사례 수(사례 ID 중복 제외)입니다. 같은 사례를 다시 실행해도 분모는 늘지 않습니다.
 - **분자**: 최신 결과가 PASS인 사례 수입니다. `사람 확인 필요`는 PASS로 세지 않습니다. 자동 판정 기준(자동 PASS)과 최종 판정 기준(최종 PASS)을 둘 다 적고, 완료 조건은 최종 판정으로 봅니다.
 - **완료 조건**: 누적 사례 수가 기준 건수(기본 50건) 이상이고 최종 PASS가 누적 사례 수의 85% 이상(올림)이면 `PASS`입니다. 누적 사례 수가 모자라거나 사람 확인이 모두 PASS여도 85%에 못 미치면 `FAIL`, 그 밖에 사람 확인이 남아 있으면 `PENDING`입니다. 누적 50건이면 43건, 60건이면 51건이 필요합니다.
+- **1차 테스트 20건**(#58): `FIRST_TEST_IDS` 20개 사례의 최신 결과만 셉니다. PASS가 17건 이상이면 `PASS`입니다. 실행되지 않은 사례는 PASS로 세지 않습니다. PASS, 사람 확인 필요, 실행되지 않은 사례를 모두 더해도 17건에 못 미치면 `FAIL`, 그 밖은 `PENDING`입니다.
 - 같은 사례 ID는 같은 사례로 봅니다. 평가셋 버전을 올릴 때 기존 사례의 ID·내용을 바꾸지 않는 규칙(`synthetic-kpi-v3` 참고)을 지킵니다.
 
 ## 5주차 하향 평가 시나리오 테스트 (#65)
@@ -356,5 +367,6 @@ uv run pytest tests/integration/test_downward_flows.py -k "S1 or S2 or S3 or S4 
 
 ## 기준표 승인 상태
 
-- 상태: **PM 승인 대기** (사람 확인 필요 — 이슈 #54 댓글에 PM 승인 기록 예정)
-- #66 개정(하향 사례의 `role_attribution` 정의, 성격·태도 단정의 `appropriate` 실패 명시, `competencies` 자동 판정): **PM 승인 대기** (이슈 #66 댓글에 PM 승인 기록 예정)
+- 상태: **PM 승인** (2026-12-22, 이슈 #54 댓글)
+- #66 개정(하향 사례의 `role_attribution` 정의, 성격·태도 단정의 `appropriate` 실패 명시, `competencies` 자동 판정): **PM 승인** (2026-12-22, 이슈 #66 댓글)
+- `cause_response_plan`의 "대응 문장을 생략해도 PASS" 문구는 위 승인 뒤 같은 날 PM 동의를 받아 보완했습니다(근거: 이슈 #154).
