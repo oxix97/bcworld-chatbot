@@ -19,6 +19,7 @@ from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.ai.prompts import VERSION as PROMPT_VERSION
 from review_chatbot.domain.models import SELF_STAGE, Experience, P
 
+from . import review_sheet
 from .kpi_cases import (
     CASE_TYPE_LABELS,
     CASE_TYPES,
@@ -905,6 +906,8 @@ def main_v2(parser, args):
             )
         reviews = json.loads(args.reviews.read_text(encoding="utf-8"))
         merged = merge_reviews(measurement, packet, reviews)
+        if merged["appropriateness"]["status"] == "INVALID":
+            parser.error("review file does not match this packet or is malformed")
         merged["rows"] = [
             {
                 key: row[key]
@@ -934,6 +937,12 @@ def main_v2(parser, args):
     write_json(args.output / "report.json", report)
     write_json(args.output / "blind-packet.json", packet)
     (args.output / "results.md").write_text(render_markdown(report), encoding="utf-8")
+    sheet = review_sheet.render(
+        packet,
+        packet_sha256=report["blind_packet_sha256"],
+        checks={item["sample_id"]: required_checks(item["case_type"]) for item in packet},
+    )
+    (args.output / "review.html").write_text(sheet, encoding="utf-8")
     print(
         json.dumps(
             {k: v for k, v in report.items() if k != "rows"},

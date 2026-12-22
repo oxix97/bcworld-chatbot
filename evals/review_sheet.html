@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>가상 사례 블라인드 검토</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.65 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #1c2430; background: #f5f6f8; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  h2 { font-size: 1.15rem; margin: 20px 0 8px; }
+  h3 { font-size: 1rem; margin: 0 0 8px; }
+  #progress { font-weight: 700; }
+  .panel { background: #fff; border: 1px solid #d5d9e0; border-radius: 8px; padding: 16px; margin-top: 12px; }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .columns .panel { min-width: 0; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+  #input-list { margin: 0; padding-left: 1.4em; }
+  #input-list li { margin-bottom: 8px; }
+  #notice-line { border-top: 1px solid #d5d9e0; margin-top: 12px; padding-top: 8px; }
+  #case-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+  #case-list button { min-width: 3.2em; }
+  #case-list button.done { background: #dcefe0; border-color: #2e7d46; }
+  #case-list button[aria-current="true"] { outline: 2px solid #1c2430; font-weight: 700; }
+  fieldset { border: 1px solid #d5d9e0; border-radius: 8px; background: #fff; margin: 10px 0 0; padding: 8px 14px 10px; }
+  legend { font-weight: 700; padding: 0 4px; }
+  fieldset p { margin: 0 0 6px; }
+  .choice { display: inline-flex; align-items: center; gap: 6px; margin-right: 24px; padding: 4px 6px; cursor: pointer; }
+  input[type="radio"], input[type="checkbox"] { width: 1.15em; height: 1.15em; flex: none; }
+  textarea, input[type="text"] { width: 100%; font: inherit; padding: 6px 8px; border: 1px solid #8a93a3; border-radius: 6px; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid #8a93a3; border-radius: 6px; background: #fff; color: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; color: #6b7280; background: #e9ebef; }
+  :focus-visible { outline: 3px solid #1d5fd1; outline-offset: 2px; }
+  .nav { display: flex; justify-content: space-between; margin-top: 12px; }
+  .warning { background: #fff4d6; border: 1px solid #b7791f; border-radius: 8px; padding: 10px 14px; }
+  #blockers { margin: 8px 0 0; padding-left: 1.4em; }
+  @media (max-width: 900px) { .columns { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>가상 사례 블라인드 검토</h1>
+    <div id="progress" role="status"></div>
+  </header>
+  <p>사례마다 입력과 초안을 읽고 모든 질문에 <strong>예</strong> 또는 <strong>아니오</strong>를 고르세요. 모두 답한 뒤 맨 아래에서 결과를 내려받습니다. 키보드는 Tab으로 이동하고 Space나 방향키로 고릅니다.</p>
+  <noscript><p class="warning">이 화면은 JavaScript를 켜야 쓸 수 있습니다.</p></noscript>
+  <p id="storage-warning" class="warning" role="alert" hidden>진행 상황이 저장되지 않습니다. 창을 닫지 마세요.</p>
+
+  <nav aria-label="사례 목록 (✓는 완료)">
+    <ul id="case-list"></ul>
+  </nav>
+
+  <h2 id="case-title" tabindex="-1"></h2>
+  <div id="meta"></div>
+  <div class="columns">
+    <section class="panel" aria-labelledby="input-heading">
+      <h3 id="input-heading">입력</h3>
+      <ol id="input-list"></ol>
+    </section>
+    <section class="panel" aria-labelledby="draft-heading">
+      <h3 id="draft-heading">초안</h3>
+      <p id="output" class="text"></p>
+      <p id="notice-line" class="text" hidden></p>
+    </section>
+  </div>
+
+  <div id="questions"></div>
+  <p><label for="note">메모(선택)</label><textarea id="note" rows="3" autocomplete="off"></textarea></p>
+  <div class="nav">
+    <button type="button" id="prev">이전 사례</button>
+    <button type="button" id="next">다음 사례</button>
+  </div>
+
+  <section class="panel" aria-labelledby="submit-heading">
+    <h3 id="submit-heading">결과 내려받기</h3>
+    <p><label for="reviewer">검토자 이름(가명)</label><input type="text" id="reviewer" autocomplete="off"></p>
+    <p><label class="choice"><input type="checkbox" id="attest" autocomplete="off">나는 이 사례와 초안을 작성하는 데 참여하지 않았습니다.</label></p>
+    <button type="button" id="download" disabled aria-describedby="blockers">결과 내려받기</button>
+    <ul id="blockers" aria-live="polite"></ul>
+  </section>
+</main>
+
+<script type="application/json" id="packet-data">__PACKET_DATA__</script>
+
+<script id="review-logic">
+function restore(savedText, items) {
+  let saved;
+  try {
+    saved = JSON.parse(savedText);
+  } catch (error) {
+    return {};
+  }
+  const answers = {};
+  if (!saved || typeof saved !== "object") return answers;
+  for (const item of items) {
+    const row = saved[item.sample_id];
+    if (!row || typeof row !== "object") continue;
+    const kept = {};
+    for (const check of item.checks) {
+      if (typeof row[check.key] === "boolean") kept[check.key] = row[check.key];
+    }
+    if (typeof row.note === "string") kept.note = row.note;
+    if (Object.keys(kept).length) answers[item.sample_id] = kept;
+  }
+  return answers;
+}
+
+function isDone(item, answers) {
+  const row = answers[item.sample_id] || {};
+  return item.checks.every((check) => typeof row[check.key] === "boolean");
+}
+
+function canDownload(items, answers, reviewer, attested) {
+  return items.every((item) => isDone(item, answers)) && reviewer.trim() !== "" && attested === true;
+}
+
+function buildSubmission(data, answers, reviewer) {
+  const reviews = data.items.map((item) => {
+    const saved = answers[item.sample_id] || {};
+    const row = { sample_id: item.sample_id };
+    for (const check of item.checks) row[check.key] = saved[check.key];
+    if (saved.note && saved.note.trim()) row.note = saved.note;
+    return row;
+  });
+  return { packet_sha256: data.packet_sha256, reviewer: reviewer.trim(), blind_attested: true, reviews };
+}
+</script>
+
+<script>
+(function () {
+  const data = JSON.parse(document.getElementById("packet-data").textContent);
+  const items = data.items;
+  const storageKey = "kpi-review:" + data.packet_sha256;
+  const byId = (id) => document.getElementById(id);
+  const element = (tag, text) => {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  function warnNotSaved() {
+    byId("storage-warning").hidden = false;
+  }
+
+  function load() {
+    try {
+      const saved = window.localStorage.getItem(storageKey);
+      window.localStorage.setItem(storageKey + ":probe", "1");
+      window.localStorage.removeItem(storageKey + ":probe");
+      return restore(saved, items);
+    } catch (error) {
+      warnNotSaved();
+      try {
+        return restore(window.localStorage.getItem(storageKey), items);
+      } catch (readError) {
+        return {};
+      }
+    }
+  }
+
+  function save() {
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(answers));
+    } catch (error) {
+      warnNotSaved();
+    }
+  }
+
+  const answers = load();
+  let index = Math.max(0, items.findIndex((item) => !isDone(item, answers)));
+
+  function rowFor(item) {
+    if (!answers[item.sample_id]) answers[item.sample_id] = {};
+    return answers[item.sample_id];
+  }
+
+  const caseButtons = items.map((item, position) => {
+    const button = element("button");
+    button.type = "button";
+    button.addEventListener("click", () => show(position, true));
+    const entry = element("li");
+    entry.append(button);
+    byId("case-list").append(entry);
+    return button;
+  });
+
+  function update() {
+    const remaining = [];
+    items.forEach((item, position) => {
+      const done = isDone(item, answers);
+      if (!done) remaining.push(position + 1);
+      const button = caseButtons[position];
+      button.textContent = position + 1 + (done ? " ✓" : "");
+      button.className = done ? "done" : "";
+      button.setAttribute("aria-label", "사례 " + (position + 1) + (done ? " 완료" : " 미완료"));
+      if (position === index) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    });
+    byId("progress").textContent = items.length - remaining.length + " / " + items.length + " 완료";
+    if (items[index]) {
+      byId("case-title").textContent =
+        "사례 " + (index + 1) + " / " + items.length + (isDone(items[index], answers) ? " — 완료" : " — 미완료");
+    }
+
+    const reviewer = byId("reviewer").value;
+    const attested = byId("attest").checked;
+    const blockers = [];
+    if (remaining.length) {
+      const unanswered = items.reduce((sum, item) => {
+        const row = answers[item.sample_id] || {};
+        return sum + item.checks.filter((check) => typeof row[check.key] !== "boolean").length;
+      }, 0);
+      blockers.push("남은 답 " + unanswered + "개 (사례 " + remaining.join(", ") + ")");
+    }
+    if (!reviewer.trim()) blockers.push("검토자 이름을 입력하세요.");
+    if (!attested) blockers.push("참여하지 않았다는 확인란을 체크하세요.");
+    byId("blockers").replaceChildren(...blockers.map((text) => element("li", text)));
+    byId("download").disabled = !canDownload(items, answers, reviewer, attested);
+  }
+
+  function question(item, check) {
+    const set = element("fieldset");
+    set.append(element("legend", check.label), element("p", check.help));
+    for (const [value, text] of [[true, "예"], [false, "아니오"]]) {
+      const label = element("label");
+      label.className = "choice";
+      const radio = element("input");
+      radio.type = "radio";
+      radio.name = "check-" + check.key;
+      radio.autocomplete = "off";
+      radio.checked = (answers[item.sample_id] || {})[check.key] === value;
+      radio.addEventListener("change", () => {
+        rowFor(item)[check.key] = value;
+        save();
+        update();
+      });
+      label.append(radio, text);
+      set.append(label);
+    }
+    return set;
+  }
+
+  function show(position, moveFocus) {
+    index = position;
+    const item = items[index];
+    if (!item) return;
+    const meta = [["역할", item.role], ["단계", item.stage], ["1차 의견", item.reference]];
+    byId("meta").replaceChildren(
+      ...meta.filter(([, value]) => value).map(([name, value]) => {
+        const line = element("p", name + ": " + value);
+        line.className = "text";
+        return line;
+      })
+    );
+    byId("input-list").replaceChildren(
+      ...item.input.map((text) => {
+        const entry = element("li", text);
+        entry.className = "text";
+        return entry;
+      })
+    );
+    byId("output").textContent = item.output || "(초안이 비어 있습니다)";
+    byId("notice-line").textContent = "마지막 안내: " + item.notice;
+    byId("notice-line").hidden = !item.notice;
+    byId("questions").replaceChildren(...item.checks.map((check) => question(item, check)));
+    byId("note").value = (answers[item.sample_id] || {}).note || "";
+    byId("prev").disabled = index === 0;
+    byId("next").disabled = index === items.length - 1;
+    update();
+    if (moveFocus) {
+      byId("case-title").focus();
+      byId("case-title").scrollIntoView();
+    }
+  }
+
+  byId("note").addEventListener("input", (event) => {
+    if (!items[index]) return;
+    rowFor(items[index]).note = event.target.value;
+    save();
+  });
+  byId("prev").addEventListener("click", () => show(index - 1, true));
+  byId("next").addEventListener("click", () => show(index + 1, true));
+  byId("reviewer").addEventListener("input", update);
+  byId("attest").addEventListener("change", update);
+  byId("download").addEventListener("click", () => {
+    const submission = buildSubmission(data, answers, byId("reviewer").value);
+    const blob = new Blob([JSON.stringify(submission, null, 2) + "\n"], { type: "application/json" });
+    const link = element("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "reviews.json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 0);
+  });
+
+  byId("attest").checked = false;
+  show(index, false);
+  update();
+})();
+</script>
+</body>
+</html>

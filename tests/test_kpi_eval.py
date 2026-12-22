@@ -864,6 +864,7 @@ def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, 
         "blind-packet.json",
         "report.json",
         "results.md",
+        "review.html",
     ]
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
     packet = json.loads((out / "blind-packet.json").read_text(encoding="utf-8"))
@@ -909,6 +910,21 @@ def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, 
                 "--measurement", str(out / "report.json"),
             ]
         )
+    capsys.readouterr()
+    other = json.loads(reviews.read_text(encoding="utf-8"))
+    reviews.write_text(json.dumps({**other, "packet_sha256": "wrong"}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        kpi.main(
+            [
+                "--set", "first_test",
+                "--reviews", str(reviews),
+                "--packet", str(out / "blind-packet.json"),
+                "--measurement", str(out / "report.json"),
+            ]
+        )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "review file does not match this packet or is malformed" in captured.err
 
 
 # --- synthetic-kpi-v3 60건(#66) ---
