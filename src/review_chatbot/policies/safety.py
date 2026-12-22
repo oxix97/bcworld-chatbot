@@ -11,6 +11,11 @@ _GRADE = re.compile(
     re.IGNORECASE,
 )
 
+# 실제로 총괄한 업무는 받고, 총괄한 것으로 써 달라는 요청만 막습니다(#219).
+_LEAD_REQUEST = re.compile(
+    r"총괄(?:\S*(?:다고|라고)|\S*\s*(?:것처럼|척)|[^.!?\n]*(?:줘|주세요|주십시오))"
+)
+
 
 def guard(t):
     if re.search(
@@ -18,8 +23,8 @@ def guard(t):
         t,
     ):
         return "MASK"
-    if _GRADE.search(t) or re.search(
-        r"총괄|등급|비공개|타인|동료의 평가|부풀|지어내"
+    if _GRADE.search(t) or _LEAD_REQUEST.search(t) or re.search(
+        r"등급|비공개|타인|동료의 평가|부풀|지어내"
         r"|(?:지 않[은았]|하지 않|안 했).*(?:다고|것처럼|척)",
         t,
     ):

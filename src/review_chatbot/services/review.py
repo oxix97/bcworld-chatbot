@@ -751,7 +751,7 @@ class ReviewService:
                     **self.checks(),
                 )
             for meta in (x.goal, x.actual, x.unit):
-                if meta and safety.guard(meta):
+                if "총괄" in meta or safety.guard(meta):
                     raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
             if (
                 before.analysis
