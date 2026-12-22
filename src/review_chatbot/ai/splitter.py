@@ -51,8 +51,8 @@ _TOPIC_RE = re.compile(
     r"(.{2,25}?)(?:\s+(?:작업|업무)(?:은|는|에서는|에서)|(?:은|는|에서는))\s+(.+)$",
     re.DOTALL,
 )
-_PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본인이|직접)(?=\s|$)")
-_TEAM_ACTOR_RE = re.compile(
+PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본인이|직접)(?=\s|$)")
+TEAM_ACTOR_RE = re.compile(
     r"(?:^|[\s,])(?:팀이|팀에서|팀은|팀원이|팀원들이|팀 공통)(?=\s|$)"
 )
 _ACTOR_SPLIT_RE = re.compile(
@@ -180,7 +180,7 @@ def split_actor_clauses(text: str) -> list[str]:
         part = sentence.strip()
         if not part:
             continue
-        if _TEAM_ACTOR_RE.search(part) and _PERSONAL_ACTOR_RE.search(part):
+        if TEAM_ACTOR_RE.search(part) and PERSONAL_ACTOR_RE.search(part):
             pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
             clauses.extend(pieces)
         else:
@@ -327,7 +327,7 @@ def _continues_result(clause: str) -> bool:
     예: '…차이를 찾았습니다. 차이는 입력 누락이었습니다.'의 둘째 문장. 행동으로 두면 초안에서
     결과 앞으로 옮겨져 입력한 순서가 바뀝니다."""
     return not (
-        _PERSONAL_ACTOR_RE.search(clause)
+        PERSONAL_ACTOR_RE.search(clause)
         or EVALUEE_SUBJECT_RE.search(clause)
         or _CONCRETE_VERB_RE.search(clause)
     )
@@ -417,8 +417,8 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         if downward and (support := evaluator_support(clause)):
             team_parts.append(support)
             continue
-        has_team =bool(_TEAM_ACTOR_RE.search(clause))
-        has_personal = bool(_PERSONAL_ACTOR_RE.search(clause))
+        has_team =bool(TEAM_ACTOR_RE.search(clause))
+        has_personal = bool(PERSONAL_ACTOR_RE.search(clause))
         if has_team and not has_personal:
             team_parts.append(clause)
             continue

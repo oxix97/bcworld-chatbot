@@ -8,6 +8,7 @@ from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
 from .questions import is_shortfall, shortfall_values
 from .writing import (
     formal,
+    observed_own_sentences,
     observed_sentences,
     polite_sentence,
     sentence_key,
@@ -183,7 +184,7 @@ def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
         return []
     parts: list[tuple[str | None, str]] = [("목표·실적", goal_actual_sentence(x))]
     if downward:
-        parts += [(None, s) for s in observed_sentences(_activities(x))]
+        parts += [(None, s) for s in observed_own_sentences(_activities(x))]
         parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
         if not x.empty_response:
             parts += [

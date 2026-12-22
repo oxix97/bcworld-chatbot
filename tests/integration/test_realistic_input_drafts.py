@@ -281,3 +281,58 @@ def test_reason_written_right_before_the_goal_is_not_a_work_name(head):
     client.get(URL)
     data = _send(client, "import", f"{head} 목표 10건, 실적 7건으로 미달.")
     assert _body(data).startswith("목표 ")
+
+
+DOWN_GOAL = "피평가자의 신규 계약 목표는 40건이었는데 실제 계약은 31건이었습니다. "
+
+
+@pytest.mark.parametrize("goal", [DOWN_GOAL, DOWN_GOAL.replace("피평가자의 ", "")])
+def test_team_sentences_in_chat_are_not_own_action(goal):
+    ai = MockAIClient()
+    x = Experience()
+    ai.extract_evidence(
+        x,
+        goal + "우리 팀은 제안서를 함께 작성했습니다. 팀원들이 고객 명단을 정리했습니다.",
+        stage="하향 1차" if "피평가자" in goal else "셀프 평가",
+    )
+    assert x.action == ""
+
+
+def test_own_clause_next_to_a_team_clause_is_kept():
+    x = Experience()
+    MockAIClient().extract_evidence(
+        x,
+        "신규 계약 목표는 40건이었는데 실제 계약은 31건이었습니다. "
+        "제가 고객에게 다시 연락했습니다. 팀은 견적을 공유했고 저는 방문 일정을 기록했습니다.",
+    )
+    assert x.action == "저는 방문 일정을 기록했습니다."
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "고객사가 납기 일정을 두 번 바꿨습니다.",
+        "시장 상황이 좋지 않았습니다.",
+        "이번 분기 주요 고객사가 일정을 바꿨습니다.",
+    ],
+)
+def test_downward_sentence_with_another_subject_is_left_as_written(other):
+    ai = MockAIClient()
+    x = Experience()
+    ai.extract_evidence(x, DOWN_GOAL + other + " 방문 일정을 매주 기록했습니다.", stage="하향 1차")
+    for body in (
+        ai.generate_performance(x, stage="하향 1차").body,
+        ai.generate_competency(x, "책임감", stage="하향 1차").body,
+    ):
+        assert f"피평가자는 {other}" not in body
+        assert other in body
+        assert "피평가자는 방문 일정을 매주 기록했습니다." in body
+
+
+def test_downward_pasted_sentence_with_another_subject_is_left_as_written():
+    client = TestClient(app)
+    client.get(URL)
+    _send(client, "role", "직책자")
+    _send(client, "stage", "하향 1차")
+    data = _send(client, "import", "- 신규 계약: 목표 40건, 실적 31건으로 미달. 고객사가 예산을 줄임.")
+    assert "피평가자는 고객사가" not in _body(data)

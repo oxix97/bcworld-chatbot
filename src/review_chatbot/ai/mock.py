@@ -5,9 +5,22 @@ from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import bindings
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
-from ..policies.writing import formal, observed, polite_sentence, unique_sentences
+from ..policies.writing import (
+    formal,
+    observed,
+    observed_own_sentences,
+    polite_sentence,
+    unique_sentences,
+)
 from .schemas import Draft, SplitResult
-from .splitter import extract_goal_actual, not_own_action, split_memo_text
+from .splitter import (
+    PERSONAL_ACTOR_RE,
+    TEAM_ACTOR_RE,
+    extract_goal_actual,
+    not_own_action,
+    split_actor_clauses,
+    split_memo_text,
+)
 from .titles import (
     ACTION_CORE,
     CONTEXT_PREFIX,
@@ -75,6 +88,10 @@ def _sentence(text: str) -> str:
     return f"{cleaned}." if cleaned else ""
 
 
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
+
+
 def _is_empty_response(text: str) -> bool:
     return bool(_EMPTY_RESPONSE_RE.fullmatch(text.strip()))
 
@@ -105,17 +122,18 @@ def _fill_shortfall_sentence(x, sentence: str) -> bool:
 
 
 def _keep_activity(x, sentence: str) -> None:
-    """원인·대응·계획이 아닌 문장을 버리지 않고 본인 행동에 원문 순서대로 둡니다(#156)."""
-    if (
-        _TEAM_HEAD.match(sentence)
-        or not_own_action(sentence, False)
-        or _UNKNOWN_ANSWER_RE.search(sentence)
-        or _SHORTFALL_PLAN_RE.search(sentence)
-    ):
-        return
-    cleaned = _sentence(sentence)
-    if cleaned not in x.action:
-        x.action = " ".join(filter(None, (polite_sentence(x.action), cleaned)))
+    """원인·대응·계획이 아닌 본인 문장을 버리지 않고 본인 행동에 원문 순서대로 둡니다(#156)."""
+    for clause in split_actor_clauses(sentence):
+        if (
+            (TEAM_ACTOR_RE.search(clause) and not PERSONAL_ACTOR_RE.search(clause))
+            or not_own_action(clause, False)
+            or _UNKNOWN_ANSWER_RE.search(clause)
+            or _SHORTFALL_PLAN_RE.search(clause)
+        ):
+            continue
+        cleaned = _sentence(clause)
+        if cleaned not in x.action:
+            x.action = " ".join(filter(None, (polite_sentence(x.action), cleaned)))
 
 
 def _apply_shortfall_correction(x, raw: str) -> bool:
@@ -248,7 +266,12 @@ def _downward_facts(x) -> str:
     붙여넣기 메모는 부분마다 마침표가 없어(예: '…대조', '누락 2건을 찾음') 한 절로 이어지면
     근거 대조가 수치를 다른 항목에 묶습니다. 부분마다 정중한 서술형 문장으로 끝맺습니다(#101).
     """
-    parts = (observed(x.action), x.result, x.team_action)
+    action = (
+        " ".join(observed_own_sentences(_sentences(x.action)))
+        if is_shortfall(x)
+        else observed(x.action)
+    )
+    parts = (action, x.result, x.team_action)
     return unique_sentences(" ".join(filter(None, map(polite_sentence, parts))))
 
 
