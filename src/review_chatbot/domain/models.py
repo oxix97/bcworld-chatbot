@@ -9,8 +9,8 @@ from ..ai.schemas import Analysis
 from .enums import Action, EvidenceSource, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
-criteria = json.loads((DATA / "competencies.json").read_text())
-GRADES = json.loads((DATA / "grades.json").read_text())
+criteria = json.loads((DATA / "competencies.json").read_text(encoding="utf-8"))
+GRADES = json.loads((DATA / "grades.json").read_text(encoding="utf-8"))
 P = ["성과 1", "성과 2"]
 C = list(criteria["active"])
 O = "종합평가"
@@ -126,7 +126,7 @@ class Review(Model):
     id: str = Field(default_factory=lambda: uuid4().hex)
     user: UserContext = Field(
         default_factory=lambda: UserContext.model_validate_json(
-            (DATA / "user.json").read_text()
+            (DATA / "user.json").read_text(encoding="utf-8")
         )
     )
     experiences: dict[str, Experience] = {}
