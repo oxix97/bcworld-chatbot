@@ -243,3 +243,18 @@ def test_shortfall_cause_mentioning_other_work_is_recorded():
     review = run("신청이 몰렸습니다. 다른 업무로 인력이 빠져 착수가 늦었습니다.")
     source = review["entries"][P[0]]["source"]
     assert "인력이 빠져" in review["experiences"][source]["cause"]
+
+
+def test_chat_records_every_sentence_of_one_message():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    text = "제가 가상 신청서를 점검했습니다. 누락이 5건에서 2건으로 줄었습니다."
+    response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+    assert response.status_code == 200, response.text
+    review = response.json()["review"]
+    entry = review["entries"][P[0]]
+    assert "가상 신청서를 점검했습니다" in entry["body"]
+    assert "누락이 5건에서 2건으로 줄었습니다" in entry["body"]
+    assert next(iter(review["experiences"].values()))["result"]
+    assert entry["turns"][-1]["reply"] != "그 뒤 어떤 변화가 있었나요?"

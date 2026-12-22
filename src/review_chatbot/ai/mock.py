@@ -19,10 +19,13 @@ from ..policies.writing import (
 )
 from .schemas import Draft, SplitResult
 from .splitter import (
+    CONCRETE_VERB_RE,
     PERSONAL_ACTOR_RE,
+    RESULT_SIGNAL_RE,
     TEAM_ACTOR_RE,
     extract_goal_actual,
     not_own_action,
+    split_action_and_result,
     split_actor_clauses,
     split_memo_text,
 )
@@ -240,6 +243,147 @@ def _correct_count(x, text: str, unit: str) -> None:
         setattr(x, key, re.sub(rf"(?<![\d.,]){targets[0]}", new, getattr(x, key)))
 
 
+_COUNT_RE = re.compile(r"(\d+)(건|시간|분)(?!이 아니라)")
+_CORRECTION_RE = re.compile("정정|고쳐|아니라|수정|바꿔|변경")
+
+
+def _count_conflicts(x, count: re.Match, stage) -> bool:
+    """메시지의 수치가 앞 사실의 같은 단위 수치와 다르면 참입니다."""
+    # 하향 평가에서 팀 행동·평가자 지원(team_action)의 수치는 피평가자 수치와 견주지 않습니다(#139).
+    own = (
+        " ".join(filter(None, (x.action, x.result, x.cause, x.response, x.plan)))
+        if stage in DOWNWARD_STAGES
+        else x.facts
+    )
+    return bool(re.search(r"\d+" + count[2], own)) and count[0] not in own
+
+
+# 여러 문장 입력(#193)에서 문장을 나누는 기준입니다.
+_NOT_EVIDENCE_RE = re.compile(
+    r"\?$|주세요|바랍니다|부탁(?:드|해|합)|겠|예정(?!표|서|일)|계획(?!을|를|표|서)|모르"
+)
+_CONNECTIVE_END_RE = re.compile(r"(?:([았었였했])(?:고|으며|며|는데|지만|으나)|하(?:고|며))$")
+_LEADING_CONJUNCTION_RE = re.compile(r"^(?:그리고|또한|그래서|이후)[\s,]+")
+# TEAM_ACTOR_RE가 놓치는 다른 주어입니다. 본인 주어 없는 문장이 본인 행동이 되지 않게 합니다.
+_OTHER_ACTOR = (
+    r"(?:(?:(?:팀|팀원|팀장|동료|선배|후배|파트장|부서|대리|과장|차장|부장|사원|주임|매니저"
+    r"|직원|인원|담당자|업체)(?:님)?(?:들)?(?:\s\S{1,3}\s?명)?|[가-힣]+\s?님)"
+    r"(?:\s(?:모두|전체|전원)(?:이|가|은|는|도)?|이|가|은|는|도|에서|에서는|께서|께서는)"
+    r"|우리(?:는|가))(?=\s)"
+)
+_OTHER_ACTOR_RE = re.compile(rf"(?:^|\s){_OTHER_ACTOR}")
+# splitter.split_actor_clauses는 팀 주어 앞에서만 나눕니다. 다른 주어 앞의 연결 어미에서도 나눕니다.
+_OTHER_ACTOR_SPLIT_RE = re.compile(rf"(?<=[고며데만나])\s+(?={_OTHER_ACTOR})")
+# 이름처럼 목록에 없는 주어도 있어, 주어 조사가 보이는 문장은 본인 행동으로 잇지 않고 결과로 둡니다.
+# shortcut: '같은'·'많이'도 걸립니다. 형태소 분석을 들이면 좁힙니다.
+_MAYBE_SUBJECT_RE = re.compile(r"[가-힣](?:이|가|은|는|께서|에서)\s")
+_DUTY_RE = re.compile(r"(?:담당했|담당하였|담당이었|맡았|맡게 됐|책임졌|책임을 졌)[가-힣]*[.]?$")
+_PASSIVE_RE = re.compile(r"됐|되었|졌|줄었|늘었|받았")
+
+
+def _is_past(sentence: str) -> bool:
+    words = re.sub(r"[^가-힣\s]", " ", sentence).split()
+    if not words:
+        return False
+    last = words[-1]
+    # 받침 ㅆ(종성 20)인 글자가 있으면 과거형입니다. '있'·'겠'은 뺍니다.
+    return last.endswith(("함", "음", "임")) or any(
+        (ord(ch) - 0xAC00) % 28 == 20 and ch not in "있겠" for ch in last
+    )
+
+
+def _ends_with_action(clause: str) -> bool:
+    words = clause.rstrip(".!").split()
+    tail = " ".join(words[-2:] if words[-1].startswith(("했", "하였")) else words[-1:])
+    if _PASSIVE_RE.search(tail):
+        return False
+    return bool(
+        CONCRETE_VERB_RE.search(RESULT_SIGNAL_RE.sub("", tail))
+        or re.search(_HADA_ACTION, tail)
+    )
+
+
+def _record_sentences(x, sentences: list[str], stage):
+    """한 메시지의 여러 문장을 행동·결과·상황·책임·팀 행동으로 나누어 기록합니다(#193)."""
+    text = " ".join(sentences)
+    if _apply_shortfall_correction(x, text):
+        return x
+    actor = _EVALUEE_ACTOR if stage in DOWNWARD_STAGES else _SELF_ACTOR
+    actor_re = re.compile(rf"(^|\s)(?:{actor})\s+")
+    if x.facts:
+        for sentence in sentences:
+            count = _COUNT_RE.search(sentence)
+            if (
+                count
+                and _CORRECTION_RE.search(sentence)
+                and not actor_re.search(sentence)
+                # 바꿀 수치가 없으면 정정이 아닙니다. 나머지 문장을 버리지 않습니다.
+                and re.search(r"\d+" + count[2], f"{x.action} {x.result}")
+            ):
+                _correct_count(x, sentence, count[2])
+                x.conflict = False
+                return x
+    if any(_count_conflicts(x, count, stage) for count in _COUNT_RE.finditer(text)):
+        x.conflict = True
+        return x
+
+    answering = bool(x.asked) and x.asked[-1] in C
+    anchored = bool(x.action)
+    situation, task, team, action, result = [], [], [], [], []
+    for sentence in sentences:
+        if _NOT_EVIDENCE_RE.search(sentence.rstrip(".! ")):
+            continue
+        for clause in (
+            part
+            for piece in split_actor_clauses(sentence)
+            for part in _OTHER_ACTOR_SPLIT_RE.split(piece)
+        ):
+            clause = _CONNECTIVE_END_RE.sub(
+                lambda m: f"{m[1] or '했'}습니다", clause.rstrip(".! ")
+            )
+            if not _is_past(clause):
+                continue
+            clause = f"{clause}."
+            own = bool(actor_re.search(clause))
+            if not own and (
+                TEAM_ACTOR_RE.search(clause) or _OTHER_ACTOR_RE.search(clause)
+            ):
+                team.append(clause)
+                continue
+            body = _LEADING_CONJUNCTION_RE.sub("", clause)
+            body = actor_re.sub(r"\1", body, count=1)
+            if own and not answering and _DUTY_RE.search(clause):
+                task.append(body)
+            elif own or (
+                anchored
+                and not _MAYBE_SUBJECT_RE.search(body)
+                and _ends_with_action(body)
+            ):
+                done, outcome = split_action_and_result(body.rstrip("."))
+                action.append(done)
+                result.append(outcome)
+            elif anchored:
+                result.append(body)
+            else:
+                situation.append(body)
+            anchored = anchored or own
+
+    def joined(*parts: str) -> str:
+        return unique_sentences(" ".join(map(polite_sentence, filter(None, parts))))
+
+    if action:
+        x.action = joined(x.action if answering else "", *action)
+    if any(result):
+        x.result = joined(x.result if answering else "", *result)
+    if team:
+        x.team_action = joined(x.team_action, *team)
+    if task:
+        x.task = joined(*task)
+    if situation and not x.situation:
+        x.situation = joined(*situation)
+    return x
+
+
 def _downward_support(x, raw: str) -> str:
     """하향 입력에서 평가자 지원('제가 ~')과 팀 행동('팀은 ~') 문장을 team_action으로 옮기고,
     피평가자 관찰 문장만 돌려줍니다."""
@@ -312,6 +456,13 @@ class MockAIClient:
                 else x.result
             )
             return x
+        sentences = _sentences(raw)
+        if (
+            len(sentences) > 1
+            and not is_shortfall(x)
+            and not all(extract_goal_actual(raw)[:2])
+        ):
+            return _record_sentences(x, sentences, stage)
         if (
             x.asked
             and x.asked[-1] in C
@@ -390,18 +541,12 @@ class MockAIClient:
                 x.response = _sentence(raw)
                 x.empty_response = False
                 return x
-        n = find(r"(\d+)(건|시간|분)(?!이 아니라)")
-        if n and x.facts and find("정정|고쳐|아니라|수정|바꿔|변경"):
+        n = _COUNT_RE.search(t)
+        if n and x.facts and _CORRECTION_RE.search(t):
             _correct_count(x, t, n[2])
             x.conflict = False
             return x
-        # 하향 평가에서 팀 행동·평가자 지원(team_action)의 수치는 피평가자 수치와 견주지 않습니다(#139).
-        own = (
-            " ".join(filter(None, (x.action, x.result, x.cause, x.response, x.plan)))
-            if stage in DOWNWARD_STAGES
-            else x.facts
-        )
-        if n and re.search(r"\d+" + n[2], own) and n[0] not in own:
+        if n and _count_conflicts(x, n, stage):
             x.conflict = True
             return x
         if (
