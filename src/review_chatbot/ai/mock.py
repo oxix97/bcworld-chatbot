@@ -5,9 +5,22 @@ from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import bindings
 from ..policies.questions import SHORTFALL_GAPS, is_shortfall
-from ..policies.writing import formal, observed, polite_sentence, unique_sentences
+from ..policies.writing import (
+    formal,
+    observed,
+    observed_own_sentences,
+    polite_sentence,
+    unique_sentences,
+)
 from .schemas import Draft, SplitResult
-from .splitter import extract_goal_actual, split_memo_text
+from .splitter import (
+    PERSONAL_ACTOR_RE,
+    TEAM_ACTOR_RE,
+    extract_goal_actual,
+    not_own_action,
+    split_actor_clauses,
+    split_memo_text,
+)
 from .titles import (
     ACTION_CORE,
     CONTEXT_PREFIX,
@@ -75,6 +88,10 @@ def _sentence(text: str) -> str:
     return f"{cleaned}." if cleaned else ""
 
 
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
+
+
 def _is_empty_response(text: str) -> bool:
     return bool(_EMPTY_RESPONSE_RE.fullmatch(text.strip()))
 
@@ -102,6 +119,20 @@ def _fill_shortfall_sentence(x, sentence: str) -> bool:
         x.empty_response = False
         return True
     return False
+
+
+def _keep_activity(x, sentence: str) -> None:
+    """원인·대응·계획이 아닌 본인 문장을 버리지 않고 본인 행동에 원문 순서대로 둡니다(#156)."""
+    for clause in split_actor_clauses(sentence):
+        if (
+            (TEAM_ACTOR_RE.search(clause) and not PERSONAL_ACTOR_RE.search(clause))
+            or not_own_action(clause, False)
+            or _UNKNOWN_ANSWER_RE.search(clause)
+            or _SHORTFALL_PLAN_RE.search(clause)
+        ):
+            continue
+        kept = (polite_sentence(x.action), _sentence(clause))
+        x.action = unique_sentences(" ".join(filter(None, kept)))
 
 
 def _apply_shortfall_correction(x, raw: str) -> bool:
@@ -234,7 +265,12 @@ def _downward_facts(x) -> str:
     붙여넣기 메모는 부분마다 마침표가 없어(예: '…대조', '누락 2건을 찾음') 한 절로 이어지면
     근거 대조가 수치를 다른 항목에 묶습니다. 부분마다 정중한 서술형 문장으로 끝맺습니다(#101).
     """
-    parts = (observed(x.action), x.result, x.team_action)
+    action = (
+        " ".join(observed_own_sentences(_sentences(x.action)))
+        if is_shortfall(x)
+        else observed(x.action)
+    )
+    parts = (action, x.result, x.team_action)
     return unique_sentences(" ".join(filter(None, map(polite_sentence, parts))))
 
 
@@ -278,18 +314,25 @@ class MockAIClient:
                 or find(COMPETENCY_EVIDENCE.get(x.asked[-1], _SKILL_ANSWER))
             )
         ):
-            x.action += " " + t + "."
+            # 메모체로 끝난 행동 절('…다시 전달함')을 먼저 끝맺어 답변과 한 문장으로 붙지 않게 합니다(#151).
+            x.action = f"{polite_sentence(x.action)} {t}."
             return x
         goal, actual, unit = extract_goal_actual(raw)
         if goal and actual:
             x.goal, x.actual, x.unit = goal, actual, unit
             x.conflict = False
             if not x.situation:
-                x.situation = t
+                # 앞선 활동 문장이 업무명 자리에 들어가지 않게 목표·실적이 적힌 문장을 씁니다(#156).
+                goals = [s.rstrip(".") for s in _sentences(raw) if any(extract_goal_actual(s))]
+                x.situation = goals[0] if goals and is_shortfall(x) else t
             if is_shortfall(x):
                 for sent in re.split(r"(?<=[.!?])\s+", raw):
-                    if sent.strip() and extract_goal_actual(sent) == ("", "", ""):
-                        _fill_shortfall_sentence(x, sent)
+                    if (
+                        sent.strip()
+                        and extract_goal_actual(sent) == ("", "", "")
+                        and not _fill_shortfall_sentence(x, sent)
+                    ):
+                        _keep_activity(x, sent.strip())
                 return x
         if _apply_shortfall_correction(x, raw):
             return x
@@ -442,7 +485,8 @@ class MockAIClient:
     def generate_competency(self, x, key, *, stage=SELF_STAGE):
         if stage in DOWNWARD_STAGES:
             return Draft(body=f"{key} 관련 관찰 내용입니다. " + _downward_facts(x))
-        return Draft(body=f"{key} 관련 행동입니다. " + x.facts)
+        # 붙여넣기 미달 사례는 대응 절이 본인 행동과 대응에 함께 있어 같은 문장을 한 번만 씁니다(#151).
+        return Draft(body=unique_sentences(f"{key} 관련 행동입니다. " + x.facts))
 
     def generate_overall(self, items, *, stage=SELF_STAGE):
         return Draft(

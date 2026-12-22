@@ -12,7 +12,7 @@ from review_chatbot.domain.models import P
 URL = "/api/review"
 SELF = ("팀원", None)
 DOWN = ("직책자", "하향 1차")
-SHORTFALL_BODY = "목표 30건 대비 실적은 22건에 그쳐 목표에 미치지 못했습니다."
+SHORTFALL_BODY = "반품 처리 목표 30건 대비 실적은 22건에 그쳐 목표에 미치지 못했습니다."
 
 
 def send(client, op, text="", expected=200):

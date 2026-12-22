@@ -1,0 +1,43 @@
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_vercel_json_deploys_only_main_branch():
+    config = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+
+    assert config["installCommand"] == "npm --prefix web ci"
+    assert config["buildCommand"] == "npm --prefix web run build"
+    assert config["outputDirectory"] == "web/dist"
+    assert config["rewrites"] == [
+        {
+            "source": "/api/review",
+            "destination": "https://stockwellness.duckdns.org/bcworldchatbot/api/review",
+        }
+    ]
+
+    enabled = config.get("git", {}).get("deploymentEnabled", {})
+    assert enabled.get("*") is False
+    assert enabled.get("main") is True
+    assert "develop" not in enabled or enabled["develop"] is False
+
+
+def test_ci_workflow_validates_develop_and_main_without_backend_cd():
+    workflow_path = ROOT / ".github" / "workflows" / "ci.yml"
+    assert workflow_path.is_file(), "GitHub Actions CI 워크플로가 있어야 합니다."
+
+    text = workflow_path.read_text(encoding="utf-8")
+    assert "pull_request:" in text
+    assert "push:" in text
+    assert "develop" in text
+    assert "main" in text
+    assert "uv run pytest -q" in text
+    assert "uv run ruff check ." in text
+    assert "npm --prefix web ci" in text
+    assert "npm --prefix web run build" in text
+
+    # 백엔드는 수동 배포를 유지하므로 원격 배포/컨테이너 푸시 단계가 없어야 합니다.
+    assert "docker/build-push-action" not in text
+    assert "ghcr.io" not in text
+    assert "/home/" not in text

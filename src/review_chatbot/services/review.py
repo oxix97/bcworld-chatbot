@@ -360,7 +360,9 @@ class ReviewService:
 
     def _rank_import(self, x: Experience) -> tuple[int, int, int]:
         return (
-            1 if x.action else 0,
+            # 목표 미달 사례는 본인 행동이 없어도 목표·실적이 근거입니다(#152 전 배정 순서 유지).
+            # 결과만 있는 줄도 결과 없는 줄보다 뒤로 밀지 않습니다(#156).
+            1 if (x.action or x.result or questions.is_shortfall(x)) else 0,
             1 if (x.result or questions.is_shortfall(x)) else 0,
             1 if self.ai.recommend_competencies(x) else 0,
         )
@@ -680,6 +682,8 @@ class ReviewService:
         if (
             op == "chat"
             and not x.action
+            # 본인 행동 없는 붙여넣기 미달 업무(#152)의 첫 답은 지금처럼 원인·대응·계획으로 받습니다.
+            and not questions.is_shortfall(x)
             and not e.turns
             and activity_only(t)
             and "행동" not in x.asked
@@ -891,10 +895,18 @@ class ReviewService:
             **self.checks(),
         )
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
+        # 붙여넣기 메모의 목표 미달 줄은 목표·실적 절을 본인 행동에 넣지 않으므로(#152) 메모 원문에서
+        # 확인한 목표·실적만으로도 성과 초안을 만듭니다. 대화 경로(원문 없음)는 지금처럼 원인·대응·계획을 기다립니다.
+        # 결과만 적은 붙여넣기 줄은 결과 문장 초안을 보여 주고 본인 행동은 계속 묻습니다(#156).
         has_evidence = bool(x.action) or (
             k in P
-            and questions.is_shortfall(x)
-            and bool(x.cause or x.response or x.plan)
+            and (
+                (
+                    questions.is_shortfall(x)
+                    and bool(x.cause or x.response or x.plan or x.source_quote)
+                )
+                or bool(x.source_quote and x.result)
+            )
         )
         if not has_evidence or (k in C and k not in rec) or self.needs_question(k, x):
             if e.edited:

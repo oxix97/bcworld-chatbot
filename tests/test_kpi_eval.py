@@ -796,7 +796,7 @@ def test_first_test_report_separates_auto_and_human_review(kpi):
     assert {item["case_type"] for item in packet} == {
         "normal", "shortfall", "exception", "forbidden",
     }
-    assert set(packet[0]) == {"sample_id", "case_type", "role", "input", "output"}
+    assert set(packet[0]) == {"sample_id", "case_type", "role", "input", "output", "notice"}
 
 
 def test_http_failure_in_v2_stays_in_denominator_and_fails_case(kpi, monkeypatch):
@@ -864,6 +864,7 @@ def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, 
         "blind-packet.json",
         "report.json",
         "results.md",
+        "review.html",
     ]
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
     packet = json.loads((out / "blind-packet.json").read_text(encoding="utf-8"))
@@ -909,7 +910,71 @@ def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, 
                 "--measurement", str(out / "report.json"),
             ]
         )
+    capsys.readouterr()
+    other = json.loads(reviews.read_text(encoding="utf-8"))
+    reviews.write_text(json.dumps({**other, "packet_sha256": "wrong"}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        kpi.main(
+            [
+                "--set", "first_test",
+                "--reviews", str(reviews),
+                "--packet", str(out / "blind-packet.json"),
+                "--measurement", str(out / "report.json"),
+            ]
+        )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "review file does not match this packet or is malformed" in captured.err
 
+
+def test_main_output_sheet_matches_packet_and_partial_review_stays_pending(kpi, tmp_path, capsys):
+    import json
+    import re
+
+    out = tmp_path / "first"
+    kpi.main(["--set", "first_test", "--output", str(out)])
+    packet = json.loads((out / "blind-packet.json").read_text(encoding="utf-8"))
+    html = (out / "review.html").read_text(encoding="utf-8")
+    embedded = re.search(r'<script[^>]*id="packet-data"[^>]*>(.*?)</script>', html, re.DOTALL)
+    data = json.loads(embedded.group(1))
+    assert data["packet_sha256"] == kpi.packet_hash(packet)
+    types = {item["sample_id"]: item["case_type"] for item in packet}
+    assert {i["sample_id"] for i in data["items"]} == set(types)
+    assert "shortfall" in types.values() and set(types.values()) != {"shortfall"}
+    assert all(
+        len(i["checks"]) == (8 if types[i["sample_id"]] == "shortfall" else 5)
+        for i in data["items"]
+    )
+    first = packet[0]
+    reviews = tmp_path / "reviews.json"
+    reviews.write_text(
+        json.dumps(
+            {
+                "packet_sha256": kpi.packet_hash(packet),
+                "reviewer": "reviewer-v2",
+                "blind_attested": True,
+                "reviews": [
+                    {
+                        "sample_id": first["sample_id"],
+                        **dict.fromkeys(kpi.required_checks(first["case_type"]), True),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    kpi.main(
+        [
+            "--set", "first_test",
+            "--reviews", str(reviews),
+            "--packet", str(out / "blind-packet.json"),
+            "--measurement", str(out / "report.json"),
+        ]
+    )
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["appropriateness"]["status"] == "PENDING"
+    assert merged["appropriateness"]["reviewed"] == 1
 
 # --- synthetic-kpi-v3 60건(#66) ---
 
@@ -1094,6 +1159,19 @@ def test_kpi_doc_defines_downward_criteria_and_v3_set():
     assert "--set v3" in part and "synthetic-kpi-v3" in part
 
 
+def test_kpi_doc_covers_no_response_rule_approval_and_review_sheet():
+    text = (Path(__file__).resolve().parents[1] / "docs" / "kpi-validation.md").read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if line.startswith("| `cause_response_plan`"))
+    assert "생략해도 PASS" in row
+    approval = text[text.index("## 기준표 승인 상태") :]
+    assert "2026-12-22" in approval and "#54" in approval and "#66" in approval and "승인 대기" not in approval
+    review = text[text.index("### 사람 검토 결과 반영") :].split("\n### ", 1)[0]
+    assert "review.html" in review and "참여하지 않은" in review and "1차 테스트 20건" in review
+    assert "오류로 끝" in review
+    counting = text[text.index("### 표와 계산 기준") :].split("\n## ", 1)[0]
+    assert "1차 테스트 20건" in counting and "17건 이상" in counting and "실행되지 않은" in counting
+
+
 # --- 누적 결과표(#67) ---
 
 
@@ -1153,3 +1231,20 @@ def test_review_merge_output_keeps_fields_for_cumulative_table(kpi, tmp_path, mo
     assert rows["NOR-10"]["stage"] == "하향 1차"
     assert rows["NOR-09"]["competencies"]["expected"]
     assert "chat_ms" not in rows["NOR-01"] and "asks" not in rows["NOR-01"]
+
+
+def test_review_output_labels_comment_and_achievement(kpi):
+    assert kpi.review_output("코멘트 문장", "실적 문장") == "[코멘트]\n코멘트 문장\n[실적]\n실적 문장"
+    assert kpi.review_output("코멘트 문장", " ") == "[코멘트]\n코멘트 문장"
+    assert kpi.review_output(" ", "실적 문장") == ""
+
+
+def test_v3_packet_shows_last_notice_for_every_case_without_answers(kpi):
+    report, packet = kpi.evaluate_v2("v3")
+    items = {item["sample_id"]: item for item in packet}
+    assert len(packet) == 31 and all(item["notice"].strip() for item in packet)
+    assert items[kpi.v2_sample_id("EXC-06")]["notice"].startswith("수치가 충돌합니다.")
+    assert items[kpi.v2_sample_id("NOR-01")]["output"].startswith("[코멘트]\n")
+    allowed = {"sample_id", "case_type", "role", "input", "output", "notice", "stage", "reference"}
+    assert all(set(item) <= allowed for item in packet)
+    assert all("notice" not in row for row in report["rows"])
