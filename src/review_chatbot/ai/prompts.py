@@ -1,6 +1,6 @@
 from ..domain.models import criteria
 
-VERSION = "v11"
+VERSION = "v12"
 CRITERIA = "\n".join(f"- {k}: {v}" for k, v in criteria["active"].items())
 QUESTIONS = {
     "업무": "어떤 업무를 맡으셨나요?",
