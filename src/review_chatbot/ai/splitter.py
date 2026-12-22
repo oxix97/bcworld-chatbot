@@ -1,6 +1,12 @@
 import re
 
-from ..policies.grounding import bindings, evaluator_voice, normalized, token
+from ..policies.grounding import (
+    UNIT_PATTERN,
+    bindings,
+    evaluator_voice,
+    normalized,
+    token,
+)
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
@@ -59,9 +65,8 @@ _ACTOR_SPLIT_RE = re.compile(
     r"(?:(?<=고)|(?<=며)|(?<=는데)|(?<=지만)|(?<=으나))\s+"
     r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
 )
-_UNIT = r"(?:명|건|회|권|곳|개|시간|분|일|개월|주|%p|%|만원|억원|원)"
 _NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
-_QTY = rf"{_NUM}\s*({_UNIT})?"
+_QTY = rf"{_NUM}\s*({UNIT_PATTERN})?"
 _GOAL_ACTUAL_PATTERNS = (
     re.compile(
         rf"목표\s*{_QTY}\s*(?:중|대비|→|->|~|에서)\s*(?:(?:실제|실적)\s*)?{_QTY}"
@@ -340,7 +345,7 @@ _SHORTFALL_STATEMENT_RE = re.compile(r"(?:미달|미치지\s*못|그쳤|그쳐)[
 # 목표나 실적 하나만 적고 끝나는 문장('제출률 목표는 95%였습니다.'·'실적 88%.')입니다.
 # '목표 고객 방문 30건'·'실제로 방문한 고객은 55명'처럼 다른 수치를 적은 문장은 활동일 수 있어 잡지 않습니다.
 _QUANTITY_STATEMENT_RE = re.compile(
-    rf"(?:^|\s)(?:목표|실적|실제(?!로\s+\S+[한된]\s))\S*\s(?:(?:\S+\s){{0,3}}\S+[은는이가]\s)?{_NUM}\s*{_UNIT}"
+    rf"(?:^|\s)(?:목표|실적|실제(?!로\s+\S+[한된]\s))\S*\s(?:(?:\S+\s){{0,3}}\S+[은는이가]\s)?{_NUM}\s*{UNIT_PATTERN}"
     r"(?:이었습니다|였습니다|입니다|이었음|였음|임)?[.]?$"
 )
 
