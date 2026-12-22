@@ -25,7 +25,7 @@ from .services.review import ReviewService, RoleChangeLocked
 
 app = FastAPI()
 settings = Settings()
-pending = set()
+pending: set[str] = set()
 
 
 @app.exception_handler(ProviderError)
@@ -104,7 +104,7 @@ def view(s):
         "level": getattr(getattr(s.ai, "config", None), "level", None),
         "usage": getattr(s.ai, "usage", {}),
         "reasons": {
-            p: dict(zip(C, [a.problem, a.expertise]))
+            p: dict(zip(C, [a.problem, a.expertise], strict=False))
             for p in s.confirmed(P)
             if (a := s.r.experiences[s.r.entries[p].source].analysis)
         },

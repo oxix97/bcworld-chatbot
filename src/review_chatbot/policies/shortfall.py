@@ -1,7 +1,7 @@
 """목표 미달 사례 초안의 구간(목표·실적 → 원인 → 대응 → 계획) 구성과 라벨."""
 
 import re
-from typing import TypedDict
+from typing import TypedDict, cast
 
 from ..ai.schemas import Draft
 from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
@@ -149,7 +149,7 @@ def goal_actual_sentence(x) -> str:
     """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
     if not is_shortfall(x):
         return ""
-    _, _, unit = shortfall_values(x)
+    _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
     head = subject(x)
     prefix = f"{head} " if head else ""
     return (

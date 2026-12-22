@@ -14,7 +14,17 @@ dev=[
     "pytest",
     "ruff",
     "httpx2",
+    "mypy",
 ]
 [build-system]
 requires=["hatchling"]
 build-backend="hatchling.build"
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error"]
+
+[tool.ruff.lint]
+extend-select = ["B905"]
+
+[tool.mypy]
+files = ["src/review_chatbot"]

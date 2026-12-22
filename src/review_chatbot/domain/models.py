@@ -17,10 +17,10 @@ O = "종합평가"
 LEAD_ROLE = "직책자"
 WRITING_ROLES = ("팀원", LEAD_ROLE)
 Stage = Literal["셀프 평가", "하향 1차", "하향 2차"]
-STAGES: tuple[str, ...] = get_args(Stage)
+STAGES: tuple[Stage, ...] = get_args(Stage)
 SELF_STAGE = STAGES[0]
 SECOND_STAGE = STAGES[2]
-DOWNWARD_STAGES: tuple[str, ...] = STAGES[1:]
+DOWNWARD_STAGES: tuple[Stage, ...] = STAGES[1:]
 UNUSED_SLOT = "사용 안 함"
 IMPORT_SLOTS = (*P, UNUSED_SLOT)
 # link_all 요청의 key입니다. 특정 항목이 아니라 활성 역량 전체를 대상으로 합니다(#39).
@@ -122,6 +122,14 @@ class Overall(Entry):
     sources: list[str] = []
 
 
+def _empty_entries() -> dict[str, Performance | Competency | Overall]:
+    return {
+        **{k: Performance() for k in P},
+        **{k: Competency() for k in C},
+        O: Overall(),
+    }
+
+
 class Review(Model):
     id: str = Field(default_factory=lambda: uuid4().hex)
     user: UserContext = Field(
@@ -132,11 +140,7 @@ class Review(Model):
     experiences: dict[str, Experience] = {}
     import_ids: list[str] = Field(default_factory=list)
     entries: dict[str, Performance | Competency | Overall] = Field(
-        default_factory=lambda: {
-            **{k: Performance() for k in P},
-            **{k: Competency() for k in C},
-            O: Overall(),
-        }
+        default_factory=_empty_entries
     )
     # 하향 2차에서 참고 자료로만 받는 1차 의견입니다(시연에서는 가상 입력).
     # 근거 사례(experiences)가 아니므로 생성 문안의 근거로 쓰지 않습니다.

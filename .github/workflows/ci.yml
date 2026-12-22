@@ -38,6 +38,9 @@ jobs:
       - name: Run ruff
         run: uv run ruff check .
 
+      - name: Run mypy
+        run: uv run mypy
+
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
