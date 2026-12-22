@@ -113,3 +113,15 @@ def test_downward_import_extracts_evaluee_shortfall_cause_and_response():
     body = data["review"]["entries"][P[0]]["body"]
     assert "피평가자는 미신청 대상자에게 안내를 재발송했습니다." in body
     assert not SELF_VOICE.search(body)
+
+
+def test_shortfall_memo_counted_in_places_is_imported():
+    """단위가 '곳'인 목표 미달 문장 붙여넣기를 거절하지 않는다(#158)."""
+    client = start("팀원")
+    memo = "신규 거래처 발굴 목표는 20곳이었는데 실제 발굴은 13곳이었습니다."
+    data = send(client, P[0], "import", memo)
+    item = data["imports"][0]
+    assert item["title"] == "신규 거래처 발굴"
+    assert item["is_shortfall"] is True
+    _, exp = experience(data, P[0])
+    assert (exp["goal"], exp["actual"], exp["unit"]) == ("20", "13", "곳")
