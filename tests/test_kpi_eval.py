@@ -1110,6 +1110,19 @@ def test_kpi_doc_defines_downward_criteria_and_v3_set():
     assert "--set v3" in part and "synthetic-kpi-v3" in part
 
 
+def test_kpi_doc_covers_no_response_rule_approval_and_review_sheet():
+    text = (Path(__file__).resolve().parents[1] / "docs" / "kpi-validation.md").read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if line.startswith("| `cause_response_plan`"))
+    assert "생략해도 PASS" in row
+    approval = text[text.index("## 기준표 승인 상태") :]
+    assert "2026-12-22" in approval and "#54" in approval and "#66" in approval and "승인 대기" not in approval
+    review = text[text.index("### 사람 검토 결과 반영") :].split("\n### ", 1)[0]
+    assert "review.html" in review and "참여하지 않은" in review and "1차 테스트 20건" in review
+    assert "오류로 끝" in review
+    counting = text[text.index("### 표와 계산 기준") :].split("\n## ", 1)[0]
+    assert "1차 테스트 20건" in counting and "17건 이상" in counting and "실행되지 않은" in counting
+
+
 # --- 누적 결과표(#67) ---
 
 
