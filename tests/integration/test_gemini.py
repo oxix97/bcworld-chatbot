@@ -11,6 +11,10 @@ from review_chatbot.domain.models import C, O, P
 from review_chatbot.services.review import ReviewService
 
 
+def note(name, reason="", comment=""):
+    return {name: {"reason": reason, "comment": comment}}
+
+
 def analysis(**updates):
     return {
         "situation": "결산",
@@ -20,13 +24,10 @@ def analysis(**updates):
         "conflict": False,
         "multiple": False,
         "reject": False,
-        "problem": "원인 분석",
-        "expertise": "",
+        "competencies": note(C[0], "원인 분석", "원인을 분석했습니다."),
         "title": "결산 오류 분석",
         "achievement": "누락을 발견했습니다.",
         "comment": "원인을 분석했습니다. 누락을 발견했습니다.",
-        "problem_comment": "원인을 분석했습니다.",
-        "expertise_comment": "",
         "feedback": "개인 행동이 명확합니다.",
         **updates,
     }
@@ -114,7 +115,7 @@ def test_gemini_flow(monkeypatch):
     send(P[0], "feedback")
     send(P[0], "revise")
     send(P[0], "apply")
-    assert send(P[0], "confirm")["reasons"][P[0]][C[0]] == "원인 분석"
+    assert send(P[0], "confirm")["recommendations"][P[0]] == [C[0]]
     send(C[0], "link", source=P[0])
     send(C[0], "confirm")
     data = send(O, "overall")
@@ -242,8 +243,7 @@ def test_correct_count_keeps_link():
         result="중복 전표 2건을 발견했습니다.",
         comment="중복 전표 2건을 발견했습니다.",
         achievement="중복 전표 2건 발견",
-        expertise="전표 대조",
-        expertise_comment="증빙과 전표를 대조했습니다.",
+        competencies=note(C[1], "전표 대조", "증빙과 전표를 대조했습니다."),
     )
     s = ReviewService(client=client_for(a))
     s.run(P[1], text=a["action"] + a["result"])
@@ -256,7 +256,7 @@ def test_correct_count_keeps_link():
     )
     assert "1건" in s.r.entries[P[1]].achievement
     assert s.r.entries[C[1]].status == "NEEDS_REVIEW"
-    assert s.r.entries[C[1]].body == a["expertise_comment"]
+    assert s.r.entries[C[1]].body == a["competencies"][C[1]]["comment"]
     s.run(C[1], "confirm")
 
 
@@ -327,7 +327,7 @@ def test_linked_skill_asks_before_drafting():
         result="",
         achievement="누락 항목을 팀에 전달했습니다.",
         comment="저는 반려 사유를 분류하고 누락 항목을 팀에 전달함",
-        problem_comment="분류 결과를 팀에 전달함",
+        competencies=note(C[0], "원인 분석", "분류 결과를 팀에 전달함"),
     )
     s = ReviewService(client=client_for(original, followup))
     s.run(P[0], text=original["action"] + original["result"])
@@ -353,8 +353,7 @@ def test_linked_skill_asks_before_drafting():
 def test_weak_expertise():
     a = analysis(
         action="전표를 검토했습니다.",
-        expertise="검토",
-        expertise_comment="전표를 검토함",
+        competencies=note(C[1], "검토", "전표를 검토함"),
     )
     s = ReviewService(client=client_for(a))
     s.run(P[1], text=a["action"] + a["result"])
@@ -459,12 +458,15 @@ def test_overall_keeps_distinct_counts():
 
 
 def test_role_change_reopens_answered_skill_after_question_limit():
-    original = analysis(action="반려 사유를 분류했습니다.", problem="분류")
+    original = analysis(
+        action="반려 사유를 분류했습니다.",
+        competencies=note(C[0], "분류", "원인을 분석했습니다."),
+    )
     answer = "영수증 누락이 반복된다는 점을 파악해 팀에 전달했습니다."
     detailed = analysis(
         action=original["action"] + " " + answer,
         comment=answer,
-        problem_comment=answer,
+        competencies=note(C[0], "원인 분석", answer),
     )
     reconfirmed = {**detailed, "comment": original["action"]}
     s = ReviewService(client=client_for(original, detailed, reconfirmed))
@@ -757,13 +759,10 @@ def test_gemini_shortfall_extract_flow_and_questions():
         "conflict": False,
         "multiple": False,
         "reject": False,
-        "problem": "",
-        "expertise": "",
+        "competencies": {},
         "title": "안내 설명회 모집 개선",
         "achievement": "",
         "comment": "",
-        "problem_comment": "",
-        "expertise_comment": "",
         "feedback": "목표와 실적, 미달 원인을 확인했습니다.",
         "goal": "40",
         "actual": "28",
@@ -857,13 +856,10 @@ def test_gemini_shortfall_empty_response_flow():
         "conflict": False,
         "multiple": False,
         "reject": False,
-        "problem": "",
-        "expertise": "",
+        "competencies": {},
         "title": "전시장 점검 개선",
         "achievement": "",
         "comment": "",
-        "problem_comment": "",
-        "expertise_comment": "",
         "feedback": "목표 미달 원인과 계획을 확인했습니다.",
         "goal": "20",
         "actual": "14",
@@ -916,8 +912,7 @@ def test_gemini_shortfall_rejects_invalid_or_ungrounded_fields(bad_updates):
         "result": "",
         "achievement": "",
         "comment": "",
-        "problem": "",
-        "problem_comment": "",
+        "competencies": {},
         "goal": "40",
         "actual": "28",
         "unit": "명",
@@ -942,11 +937,10 @@ def shortfall_analysis(**updates):
             "situation": "가상 하늘빛 우체국 안내 설명회 참석자 모집",
             "action": "",
             "result": "",
-            "problem": "",
+            "competencies": {},
             "title": "안내 설명회 참석자 모집",
             "achievement": "",
             "comment": "",
-            "problem_comment": "",
             "feedback": "목표와 실적을 확인했습니다.",
             "goal": "40",
             "actual": "28",
@@ -1045,10 +1039,7 @@ def test_gemini_downward_sends_downward_prompts_and_keeps_self_prompt():
         result="누락 항목을 찾았습니다.",
         achievement="누락 항목을 찾았습니다.",
         comment=action,
-        problem="",
-        expertise="기록 대조",
-        problem_comment="",
-        expertise_comment=action,
+        competencies=note(C[1], "기록 대조", action),
         feedback="확인 방법을 보완하면 좋습니다.",
     )
     ai, sent = capturing_client(
@@ -1154,3 +1145,85 @@ def test_gemini_split_memo_accepts_stage_like_other_calls():
     ai = client_for({"cases": [], "reject": False})
     assert ai.split_memo("   \n  ", stage="하향 1차").cases == []
     assert ai.usage["attempts"] == 0
+
+
+def drafted(a):
+    s = ReviewService(client=client_for(a))
+    s.run(P[0], text=a["action"] + a["result"])
+    return s
+
+
+@pytest.mark.parametrize("key", C)
+def test_every_competency_is_recommended_and_drafted(key):
+    comment = f"{key} 기준에 맞게 원인을 분석했습니다."
+    s = drafted(analysis(competencies=note(key, "원인 분석", comment)))
+    x = next(iter(s.r.experiences.values()))
+    assert s.ai.recommend_competencies(x) == [key]
+    s.run(P[0], "confirm")
+    s.run(key, "link", source=P[0])
+    assert s.r.entries[key].body == comment
+
+
+def test_ungrounded_number_in_any_competency_is_rejected():
+    a = analysis(competencies=note(C[2], "공유", "99건을 팀에 공유했습니다."))
+    s = ReviewService(client=client_for(a))
+    before = s.r.model_dump()
+    with pytest.raises(ValueError):
+        s.run(P[0], text=a["action"] + a["result"])
+    assert s.r.model_dump() == before
+
+
+def test_count_correction_updates_every_competency():
+    a = analysis(
+        action="전표와 증빙을 대조했습니다.",
+        result="중복 전표 2건을 발견했습니다.",
+        comment="중복 전표 2건을 발견했습니다.",
+        achievement="중복 전표 2건 발견",
+        competencies={
+            **note(C[1], "중복 전표 2건 대조", "중복 전표 2건을 대조했습니다."),
+            **note(C[4], "후속 확인", "중복 전표 2건을 확인했습니다."),
+        },
+    )
+    s = drafted(a)
+    s.run(P[0], text="중복 전표는 1건입니다.")
+    notes = next(iter(s.r.experiences.values())).analysis.competencies
+    assert notes[C[1]].reason == "중복 전표 1건 대조"
+    assert [n.comment for n in notes.values()] == [
+        "중복 전표 1건을 대조했습니다.",
+        "중복 전표 1건을 확인했습니다.",
+    ]
+
+
+@pytest.mark.parametrize("key", C)
+def test_reason_without_comment_is_rejected(key):
+    s = ReviewService(client=client_for(analysis(competencies=note(key, "근거"))))
+    before = s.r.model_dump()
+    with pytest.raises(ProviderError):
+        s.run(P[0], text="결산 때 제가 원인을 분석해서 누락을 발견했습니다.")
+    assert s.r.model_dump() == before
+
+
+def test_unknown_competency_is_not_recommended():
+    s = drafted(
+        analysis(
+            competencies={
+                **note("없는역량", "근거", "원인을 분석했습니다."),
+                **note(C[2], "공유", "원인을 분석했습니다."),
+            }
+        )
+    )
+    x = next(iter(s.r.experiences.values()))
+    assert s.ai.recommend_competencies(x) == [C[2]]
+
+
+def test_empty_or_unknown_competency_notes_do_not_invalidate_confirmed():
+    a = analysis(competencies={})
+    b = analysis(competencies={**note(C[0]), **note("없는역량", "근거", "문안")})
+    s = ReviewService(client=client_for(a, b))
+    s.run(P[0], text=a["action"] + a["result"])
+    s.run(P[0], "confirm")
+    before = next(iter(s.r.experiences.values()))
+    s.run(P[0], text=a["action"])
+    assert s.ai.usage["attempts"] == 2
+    after = next(iter(s.r.experiences.values()))
+    assert after.revision == before.revision
