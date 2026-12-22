@@ -30,6 +30,7 @@ def test_progressive():
         ["결산을 개선했어요", "제가 반려 사유를 분석했어요", "누락을 미리 발견했어요"],
         ["ASK", "ASK", "DRAFT"],
         ["EMPTY", "PARTIAL", "SUFFICIENT"],
+        strict=True,
     ):
         assert s.run(P[0], text=t) == a
         assert s.r.entries[P[0]].quality == q
@@ -251,7 +252,7 @@ def test_downward_stage_writes_all_ten_entries(stage):
     s.run(P[0], "stage", stage)
     assert list(s.r.entries) == [*P, *C, O] and len(s.r.entries) == 10
     skills = list(DOWNWARD_CASES)
-    for p, skill in zip(P, skills[:2]):
+    for p, skill in zip(P, skills[:2], strict=True):
         assert s.run(p, text=DOWNWARD_CASES[skill]) == "DRAFT"
         s.run(p, "confirm")
         assert s.run(skill, "link", source=p) == "DRAFT"
@@ -957,7 +958,7 @@ def test_import_three_tasks_assigns_two_and_excludes_one():
         assert x.evidence_sources
         assert all(src == "memo" for src in x.evidence_sources.values())
 
-    for slot, expected_title in zip(P, ["증빙 목록 대조", "반품 표식 정비"]):
+    for slot, expected_title in zip(P, ["증빙 목록 대조", "반품 표식 정비"], strict=True):
         entry = s.r.entries[slot]
         assert entry.title == expected_title
         assert entry.body

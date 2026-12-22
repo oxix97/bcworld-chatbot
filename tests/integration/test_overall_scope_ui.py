@@ -154,7 +154,7 @@ def test_overall_primary_moves_from_finish_to_rebuild_to_confirm(stage):
             send(client, P[0], "stage", stage)
             if stage == "하향 2차":
                 send(client, P[0], "reference", REFERENCE)
-        for p, skill in zip(P, C[:2]):
+        for p, skill in zip(P, C[:2], strict=True):
             send(client, p, "chat", cases[p])
             send(client, p, "confirm")
             send(client, skill, "link", "", p)

@@ -315,7 +315,7 @@ def test_F2_memo_filled_fields_are_not_asked_again():
     _, memo_case = experience(data, slot)
 
     # 화면이 첫 질문(원인)을 보여 주고 사용자가 차례로 답합니다.
-    for answer, next_gap in zip(SHORTFALL_ANSWERS, ["대응", "계획", None]):
+    for answer, next_gap in zip(SHORTFALL_ANSWERS, ["대응", "계획", None], strict=True):
         data = send(client, slot, "chat", answer)
         entry, x = experience(data, slot)
         assert not set(x["asked"]) & MEMO_FIELDS

@@ -229,7 +229,7 @@ def test_leader_writes_all_ten_items_in_downward_stage(stage):
             assert data["review"]["reference"] == REFERENCE
             assert data["review"]["experiences"] == {}
             assert data["role_change_allowed"] is False
-        for p, skill in zip(P, C[:2]):
+        for p, skill in zip(P, C[:2], strict=True):
             send(client, p, "chat", CASES[skill])
             send(client, p, "confirm")
             send(client, skill, "link", "", p)
@@ -444,7 +444,7 @@ def test_downward_answer_chips_use_evaluatee_voice():
     changed = set()
     for group, chips in down_chips.items():
         assert [label for label, _ in chips] == [label for label, _ in self_chips[group]], group
-        for (label, text), (_, self_text) in zip(chips, self_chips[group]):
+        for (label, text), (_, self_text) in zip(chips, self_chips[group], strict=True):
             assert not SELF_VOICE.search(text), (group, label, text)
             if text != self_text:
                 changed.add((group, label))
