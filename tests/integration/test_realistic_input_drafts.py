@@ -414,3 +414,9 @@ def test_unknown_answer_and_second_plan_are_not_activities(sentences):
 def test_promise_in_action_is_not_listed_as_an_activity():
     x = Experience(goal="10", actual="7", unit="건", action="다음에는 안내를 앞당기겠습니다.")
     assert [label for label, _ in shortfall.draft_parts(x)] == ["목표·실적"]
+
+
+def test_shorter_sentence_contained_in_an_earlier_one_is_kept():
+    x = Experience()
+    MockAIClient().extract_evidence(x, GOAL + "교육 자료를 발송했습니다. 자료를 발송했습니다.")
+    assert x.action == "교육 자료를 발송했습니다. 자료를 발송했습니다."

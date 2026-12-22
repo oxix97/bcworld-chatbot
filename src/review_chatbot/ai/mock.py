@@ -131,9 +131,8 @@ def _keep_activity(x, sentence: str) -> None:
             or _SHORTFALL_PLAN_RE.search(clause)
         ):
             continue
-        cleaned = _sentence(clause)
-        if cleaned not in x.action:
-            x.action = " ".join(filter(None, (polite_sentence(x.action), cleaned)))
+        kept = (polite_sentence(x.action), _sentence(clause))
+        x.action = unique_sentences(" ".join(filter(None, kept)))
 
 
 def _apply_shortfall_correction(x, raw: str) -> bool:
