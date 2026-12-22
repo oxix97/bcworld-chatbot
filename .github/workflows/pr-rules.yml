@@ -1,0 +1,23 @@
+name: PR Rules
+
+on:
+  pull_request:
+    branches: [develop, main]
+    # 본문이나 대상 브랜치를 고쳤을 때도 다시 검사한다.
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-rules:
+    name: PR Rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check branch, commits and body
+        run: python3 .github/scripts/pr_rules.py "$GITHUB_EVENT_PATH"
