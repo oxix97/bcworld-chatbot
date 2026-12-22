@@ -6,14 +6,14 @@ env:
 on:
   push:
     tags:
-      - '**'
+      - 'production-*'
 jobs:
   deploy-production:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Vercel CLI
-        run: npm install --global vercel@latest
+        run: npm install --global vercel@69.7.0
       - name: Pull Vercel environment information
         run: vercel pull --yes --environment=production
       - name: Build project artifacts
