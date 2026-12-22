@@ -387,3 +387,30 @@ def test_result_only_draft_takes_the_answered_action():
     body = _body(_send(client, "chat", "제가 자주 묻는 질문을 정리했습니다."))
     assert "자주 묻는 질문을 정리했습니다." in body
     assert "14건 → 5건" in body
+
+
+def test_concrete_work_before_a_number_change_is_an_action():
+    case = MockAIClient().split_memo("재고 실사 절차 정비 후 차이율 4% → 1%").cases[0]
+    assert case.action and not case.result
+
+
+GOAL = "교육 이수율 목표는 90%였는데 실제 이수율은 72%였습니다. "
+
+
+@pytest.mark.parametrize(
+    "sentences",
+    [
+        "나머지는 잘 모르겠습니다.",
+        "다음에는 인력을 확보할 계획입니다. 교육 자료를 배포할 예정입니다.",
+    ],
+    ids=["unknown-answer", "second-plan"],
+)
+def test_unknown_answer_and_second_plan_are_not_activities(sentences):
+    x = Experience()
+    MockAIClient().extract_evidence(x, GOAL + sentences)
+    assert x.action == ""
+
+
+def test_promise_in_action_is_not_listed_as_an_activity():
+    x = Experience(goal="10", actual="7", unit="건", action="다음에는 안내를 앞당기겠습니다.")
+    assert [label for label, _ in shortfall.draft_parts(x)] == ["목표·실적"]
