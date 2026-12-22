@@ -337,6 +337,14 @@ def _continues_result(clause: str) -> bool:
 _SHORTFALL_STATEMENT_RE = re.compile(r"(?:미달|미치지\s*못|그쳤|그쳐)[가-힣]*[.]?$")
 
 
+# 목표나 실적 하나만 적고 끝나는 문장('제출률 목표는 95%였습니다.'·'실적 88%.')입니다.
+# '목표 고객 방문 30건'처럼 수치 앞이 주어가 아닌 말이면 활동일 수 있어 잡지 않습니다.
+_QUANTITY_STATEMENT_RE = re.compile(
+    rf"(?:^|\s)(?:목표|실적|실제)\S*\s(?:(?:\S+\s){{0,3}}\S+[은는이가]\s)?{_NUM}\s*{_UNIT}"
+    r"(?:이었습니다|였습니다|입니다|이었음|였음|임)?[.]?$"
+)
+
+
 def not_own_action(clause: str, follows_result: bool) -> bool:
     """목표 미달 사례에서 본인 행동·결과로 두지 않는 절이면 참입니다(#151·#152).
 
@@ -345,7 +353,7 @@ def not_own_action(clause: str, follows_result: bool) -> bool:
     행위자도 행동 동사도 없는 원인·계획 문장('원인은 서류 누락이었습니다')은 원인·계획 칸에만 둡니다.
     결과 바로 뒤 설명 문장은 지금처럼 결과에 잇고(#136), 행위자나 행동 동사가 있는 대응 절
     ('제가 … 다시 전달함')은 지금처럼 본인 행동이자 대응입니다."""
-    if extract_goal_actual(clause) != ("", "", ""):
+    if extract_goal_actual(clause) != ("", "", "") or _QUANTITY_STATEMENT_RE.search(clause):
         return True
     if not _continues_result(clause):
         return False

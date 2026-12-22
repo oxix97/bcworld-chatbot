@@ -90,15 +90,17 @@ def observed(text):
     return " ".join(observed_sentences(_SENTENCES.split(text.strip())))
 
 
-# 조사 '이·가·은·는'으로 끝나는 말이 있으면 다른 주어일 수 있다고 봅니다. 넓게 걸리면 원문 그대로일 뿐입니다.
-_MAYBE_SUBJECT = re.compile(r"[가-힣](?:이|가|은|는)\s")
+# 이런 조사로 끝나는 말이 있으면 다른 주어일 수 있다고 봅니다. 넓게 걸리면 원문 그대로일 뿐입니다.
+_MAYBE_SUBJECT = re.compile(r"[가-힣](?:이|가|은|는|도|에서)\s")
 
 
 def observed_own_sentences(sentences):
     """observed_sentences와 같되, 다른 주어가 있을 수 있는 문장에는 '피평가자는'을 붙이지 않습니다(#156)."""
-    kept = [s for s in (strip_actor(s) for s in sentences) if s]
+    written = [s.strip() for s in sentences if strip_actor(s)]
+    kept = [strip_actor(s) for s in written]
     for i, sentence in enumerate(kept):
-        if not _MAYBE_SUBJECT.search(sentence):
+        # 원문에 행위자를 적은 문장은 다른 조사가 있어도 피평가자의 일입니다.
+        if sentence != written[i] or not _MAYBE_SUBJECT.search(sentence):
             kept[i] = f"{EVALUEE} {sentence}"
             break
     return kept

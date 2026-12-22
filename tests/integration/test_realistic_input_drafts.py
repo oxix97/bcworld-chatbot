@@ -7,6 +7,7 @@ from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.api import app
 from review_chatbot.domain.models import Experience, P
 from review_chatbot.policies import shortfall
+from review_chatbot.policies.writing import observed_own_sentences
 
 URL = "/api/review"
 COLLECT = (
@@ -429,3 +430,51 @@ def test_activity_said_before_the_goal_is_written_once_and_not_as_the_work_name(
     body = _body(_send(client, "chat", CAUSE))
     assert body.startswith("법인카드 증빙 제출률 목표 95% 대비 실적은 88%에 그쳐")
     assert body.count("제출 안내 메일을 정리했습니다.") == 1
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kept"),
+    [
+        ("증빙 제출률 목표는 95%였습니다.", False),
+        ("실제 제출률은 88%였습니다.", False),
+        ("실제 신규 계약 건수는 31건이었습니다.", False),
+        ("실적 88%.", False),
+        ("목표 고객 방문 30건.", True),
+        ("안내 메일을 월 2회 보냈습니다.", True),
+    ],
+)
+def test_goal_or_actual_statement_alone_is_not_an_activity(sentence, kept):
+    x = Experience()
+    MockAIClient().extract_evidence(x, "증빙 제출률 목표 95%, 실적 88%로 미달했습니다. " + sentence)
+    assert bool(x.action) is kept
+
+
+def test_goal_and_actual_in_two_sentences_are_written_once():
+    client = TestClient(app)
+    client.get(URL)
+    _send(client, "chat", "증빙 제출률 목표는 95%였습니다. 실제 제출률은 88%였습니다. 안내 메일을 월 2회 보냈습니다.")
+    body = _body(_send(client, "chat", CAUSE))
+    assert (body.count("95%"), body.count("88%")) == (1, 1)
+    assert "안내 메일을 월 2회 보냈습니다." in body
+
+
+def test_situation_said_before_an_achieved_goal_is_kept():
+    x = Experience()
+    MockAIClient().extract_evidence(
+        x, "재고 누락이 잦았습니다. 재고 실사 목표 12건, 실적 13건으로 달성했습니다."
+    )
+    assert x.situation == "재고 누락이 잦았습니다"
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected"),
+    [
+        ("피평가자가 평가 기준을 대조했습니다.", "피평가자는 평가 기준을 대조했습니다."),
+        ("피평가자가 많은 고객을 만났습니다.", "피평가자는 많은 고객을 만났습니다."),
+        ("안내 메일을 보냈습니다.", "피평가자는 안내 메일을 보냈습니다."),
+        ("고객사가 예산을 줄였습니다.", "고객사가 예산을 줄였습니다."),
+        ("고객사에서 예산을 줄였습니다.", "고객사에서 예산을 줄였습니다."),
+    ],
+)
+def test_evaluee_is_named_only_for_their_own_work(sentence, expected):
+    assert observed_own_sentences([sentence]) == [expected]
