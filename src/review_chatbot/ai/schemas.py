@@ -8,6 +8,11 @@ class Draft(BaseModel):
     reason: str = ""
 
 
+class CompetencyNote(BaseModel):
+    reason: str = ""
+    comment: str = ""
+
+
 class Analysis(BaseModel):
     situation: str
     task: str
@@ -16,13 +21,10 @@ class Analysis(BaseModel):
     conflict: bool
     multiple: bool
     reject: bool
-    problem: str
-    expertise: str
+    competencies: dict[str, CompetencyNote]
     title: str
     achievement: str
     comment: str
-    problem_comment: str
-    expertise_comment: str
     feedback: str
     goal: str = ""
     actual: str = ""

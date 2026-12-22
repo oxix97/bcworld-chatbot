@@ -75,7 +75,6 @@
 | `role_change_allowed` | 역할과 평가 단계를 바꿀 수 있는지 |
 | `stage` | 현재 평가 단계. `review.user.evaluation_type`과 같은 값입니다. |
 | `provider`, `model`, `level`, `usage` | 모델 표시 정보. 앱은 Mock으로 동작합니다. |
-| `reasons` | 확정한 성과의 문제해결능력·전문성 분석 근거 |
 | `count` | 확정한 역량 수 |
 | `criteria` | 역량별 가상 행동 기준 |
 | `examples` | 현재 평가 단계에 맞는 가상 예시 |

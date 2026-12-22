@@ -107,6 +107,10 @@ class StageChangeLocked(RoleChangeLocked):
     pass
 
 
+def active_reasons(analysis):
+    return {k: n.reason for k, n in analysis.competencies.items() if k in C and n.reason}
+
+
 class ReviewService:
     def __init__(self, r=None, client: AIClient | None = None):
         self.r = r or Review()
@@ -744,8 +748,7 @@ class ReviewService:
                 and x.model_dump(exclude={"analysis"})
                 == before.model_dump(exclude={"analysis"})
                 and x.analysis
-                and (before.analysis.problem, before.analysis.expertise)
-                == (x.analysis.problem, x.analysis.expertise)
+                and active_reasons(before.analysis) == active_reasons(x.analysis)
             ):
                 x.analysis = before.analysis
             if x.id != before.id:

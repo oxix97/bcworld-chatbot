@@ -227,8 +227,9 @@ class GeminiAIClient:
                 a.action = a.comment
             if "전달" in text and "전달" in a.action and "전달" not in a.comment:
                 a.comment = a.action
-            if "원인" not in text + x.action and "원인" in a.problem_comment:
-                a.problem_comment = a.comment
+            problem = a.competencies.get(C[0])
+            if problem and "원인" not in text + x.action and "원인" in problem.comment:
+                problem.comment = a.comment
         previous_facts = "\n".join(
             filter(
                 None,
@@ -256,24 +257,28 @@ class GeminiAIClient:
             )
         )
         validate_quantity_grounding(a.goal, a.actual, a.unit, quantity_source)
-        for field, value in a.model_dump().items():
-            if field in ("goal", "actual", "unit"):
-                continue
-            if isinstance(value, str):
-                validate(
-                    value,
-                    facts,
-                    previous=previous_facts,
-                    correction=text,
-                    downward=downward,
-                )
+        generated = [
+            value
+            for field, value in a.model_dump().items()
+            if field not in ("goal", "actual", "unit") and isinstance(value, str)
+        ]
+        for note in a.competencies.values():
+            generated += [note.reason, note.comment]
+        for value in generated:
+            validate(
+                value,
+                facts,
+                previous=previous_facts,
+                correction=text,
+                downward=downward,
+            )
         if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
             a.title = a.title.strip() or "업무 수행 내역"
             a.achievement = a.achievement.strip() or a.result
             a.comment = a.comment.strip() or a.action
-        if a.action and (
-            (a.problem and not a.problem_comment.strip())
-            or (a.expertise and not a.expertise_comment.strip())
+        if a.action and any(
+            note.reason and not note.comment.strip()
+            for note in a.competencies.values()
         ):
             raise ProviderError(
                 "역량 문안을 만들지 못했습니다. 직접 수행한 행동을 보완해 주세요."
@@ -299,13 +304,8 @@ class GeminiAIClient:
     def recommend_competencies(self, x):
         if not x.analysis or not x.action:
             return []
-        return [
-            k
-            for k, reason in zip(
-                C, [x.analysis.problem, x.analysis.expertise], strict=False
-            )
-            if reason
-        ]
+        notes = x.analysis.competencies
+        return [k for k in C if k in notes and notes[k].reason]
 
     def generate_performance(self, x, *, stage=SELF_STAGE):
         a = x.analysis
@@ -341,7 +341,7 @@ class GeminiAIClient:
 
     def generate_competency(self, x, key, *, stage=SELF_STAGE):
         a = x.analysis
-        return Draft(body=a.problem_comment if key == C[0] else a.expertise_comment)
+        return Draft(body=a.competencies[key].comment)
 
     def generate_feedback(self, x, gap, *, stage=SELF_STAGE):
         return Feedback(

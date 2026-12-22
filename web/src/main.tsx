@@ -2866,9 +2866,6 @@ function App() {
                 {Object.entries(recommendations).map(([p, list]) => (
                   <button key={p} onClick={() => act("link", "", p)}>
                     {p} 경험으로 작성 {list.includes(key) ? "· 추천" : ""}
-                    {data.reasons?.[p]?.[key] && (
-                      <small>{data.reasons[p][key]}</small>
-                    )}
                   </button>
                 ))}
                 <button
