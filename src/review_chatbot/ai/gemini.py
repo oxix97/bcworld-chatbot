@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import shortfall as shortfall_policy
-from ..policies.questions import is_shortfall
+from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
 from ..policies.safety import guard, validate
 from ..policies.writing import observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError
@@ -192,9 +192,7 @@ class GeminiAIClient:
         if a.reject:
             raise ValueError("실제로 수행한 업무를 입력하세요.")
         if a.multiple:
-            raise ValueError(
-                "목표가 다른 업무가 함께 있습니다. 먼저 작성할 업무 하나를 남겨 보내세요. 같은 목표라면 공통 목표를 덧붙여 주세요."
-            )
+            raise ValueError(MULTIPLE_TASKS_MESSAGE)
         if (
             not x.action
             and not is_shortfall(x)
