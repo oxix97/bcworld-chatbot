@@ -3,7 +3,14 @@ import re
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
-from ..policies.grounding import UNIT_PATTERN, bindings, same_item, source_bindings
+from ..policies.grounding import (
+    QUANTITY,
+    UNIT_PATTERN,
+    bindings,
+    same_item,
+    source_bindings,
+    token,
+)
 from ..policies.questions import (
     MULTIPLE_TASKS_MESSAGE,
     SHORTFALL_GAPS,
@@ -218,27 +225,49 @@ AMBIGUOUS_COUNT_MESSAGE = (
 )
 
 
+def _quantities(text: str, unit: str) -> list[str]:
+    """text에 적힌 그 단위의 수치를 적힌 표기 그대로 돌려줍니다."""
+    return [m[0] for m in QUANTITY.finditer(text) if token(m["unit"]) == unit]
+
+
+def _ambiguous_message(unit: str) -> str:
+    """AMBIGUOUS_COUNT_MESSAGE의 조사를 단위의 받침에 맞춥니다(#213)."""
+    code = ord(unit[-1]) - 0xAC00
+    final = code % 28 if 0 <= code < 11172 else 0
+    message = AMBIGUOUS_COUNT_MESSAGE.format(unit=unit)
+    if not final:
+        message = message.replace("이 아니라", "가 아니라")
+    if final in (0, 8):  # 받침이 없거나 ㄹ
+        message = message.replace("으로 정정", "로 정정")
+    return message
+
+
 def _correct_count(x, text: str, unit: str) -> None:
     """정정 문장이 가리킨 같은 단위 수치 하나만 행동·결과에서 바꿉니다(#96).
 
     'A이 아니라 B'면 A를, 같은 단위 수치가 하나면 그 값을, 'OO B로 정정'이면 근거 대조와
     같은 항목 이름(OO)에 묶인 값을 바꿉니다. 대상을 하나로 정할 수 없으면 거절합니다.
     """
-    number = rf"(?<![\d.,])\d+{unit}"
     fields = ("action", "result")
     present = list(
-        dict.fromkeys(v for key in fields for v in re.findall(number, getattr(x, key)))
+        dict.fromkeys(
+            token(v) for key in fields for v in _quantities(getattr(x, key), unit)
+        )
     )
     if not present:
         return
-    named = re.search(rf"({number})(?:이|가)?\s*아니라\s*({number})", text)
-    new = named[2] if named else re.findall(number, text)[-1]
-    if named and named[1] in present:
-        targets = [named[1]]
+    named = _REPLACED_RE.search(text)
+    if named and token(named["unit"]) != unit:
+        named = None
+    new = named["new"] if named else _quantities(text, unit)[-1]
+    if named and token(named["old"]) in present:
+        targets = [token(named["old"])]
     elif len(present) == 1:
         targets = present
     else:
-        labels = {label for v, label, _ in bindings(text)[0] if v == new and label}
+        labels = {
+            label for v, label, _ in bindings(text)[0] if v == token(new) and label
+        }
         targets = [
             v
             for v in present
@@ -249,8 +278,11 @@ def _correct_count(x, text: str, unit: str) -> None:
             )
         ]
     if len(targets) != 1:
-        raise ValueError(AMBIGUOUS_COUNT_MESSAGE.format(unit=unit))
-    old_pattern = rf"(?<![\d.,]){targets[0]}"
+        raise ValueError(_ambiguous_message(unit))
+
+    def replaced(value: str) -> str:
+        return QUANTITY.sub(lambda m: new if token(m[0]) == targets[0] else m[0], value)
+
     changed = {
         item
         for key in fields
@@ -258,7 +290,7 @@ def _correct_count(x, text: str, unit: str) -> None:
         if item[0] == targets[0]
     }
     for key in fields:
-        setattr(x, key, re.sub(old_pattern, new, getattr(x, key)))
+        setattr(x, key, replaced(getattr(x, key)))
     # 상황·책임은 값·항목·기간이 같은 수치가 있는 문장만 바꿉니다(#209).
     for key in ("situation", "task"):
         parts = re.split(r"((?<=[.!?])\s+)", getattr(x, key))
@@ -266,13 +298,37 @@ def _correct_count(x, text: str, unit: str) -> None:
             x,
             key,
             "".join(
-                re.sub(old_pattern, new, p) if source_bindings(p)[0] & changed else p for p in parts
+                replaced(p) if source_bindings(p)[0] & changed else p for p in parts
             ),
         )
 
 
 _COUNT_RE = re.compile(r"(\d+)(건|시간|분)(?!이 아니라)")
 _CORRECTION_RE = re.compile("정정|고쳐|아니라|수정|바꿔|변경")
+_COUNT_UNITS = {"건", "시간", "분"}
+# 그 밖의 단위는 업무를 적은 문장일 수 있어, 정정하는 말이 분명할 때만 정정입니다(#213).
+_REPLACED_RE = re.compile(
+    rf"(?P<old>{QUANTITY.pattern.replace('?P<unit>', '?:')})\s*(?:이|가)?\s*아니라\s*"
+    rf"(?P<new>{QUANTITY.pattern})"
+)
+_REQUEST_RE = re.compile(
+    rf"{QUANTITY.pattern}\s*(?:으로|로)\s*"
+    r"(?:정정(?:합니다|했습니다|해\s*주세요)?|(?:수정|변경)(?:합니다|해\s*주세요)"
+    r"|(?:바꿔|고쳐)\s*주세요)[.!]?$"
+)
+
+
+def _corrected_unit(text: str) -> str:
+    """정정하려는 수치의 단위입니다. 정정이 아니면 빈 값입니다."""
+    text = text.strip()
+    if not _OWN_ACTOR_RE.search(text):
+        named = _REPLACED_RE.search(text)
+        if named and _quantities(named["old"], token(named["unit"])):
+            return token(named["unit"])
+        if request := _REQUEST_RE.search(text):
+            return token(request["unit"])
+    count = _COUNT_RE.search(text)
+    return count[2] if count and _CORRECTION_RE.search(text) else ""
 
 
 def _count_conflicts(x, count: re.Match, stage) -> bool:
@@ -344,15 +400,14 @@ def _record_sentences(x, sentences: list[str], stage):
     actor_re = re.compile(rf"(^|\s)(?:{actor})\s+")
     if x.facts:
         for sentence in sentences:
-            count = _COUNT_RE.search(sentence)
+            unit = _corrected_unit(sentence)
             if (
-                count
-                and _CORRECTION_RE.search(sentence)
+                unit
                 and not actor_re.search(sentence)
                 # 바꿀 수치가 없으면 정정이 아닙니다. 나머지 문장을 버리지 않습니다.
-                and re.search(r"\d+" + count[2], f"{x.action} {x.result}")
+                and _quantities(f"{x.action} {x.result}", unit)
             ):
-                _correct_count(x, sentence, count[2])
+                _correct_count(x, sentence, unit)
                 x.conflict = False
                 return x
     if any(_count_conflicts(x, count, stage) for count in _COUNT_RE.finditer(text)):
@@ -667,11 +722,17 @@ class MockAIClient:
                 x.response = _sentence(raw)
                 x.empty_response = False
                 return x
-        n = _COUNT_RE.search(t)
-        if n and x.facts and _CORRECTION_RE.search(t):
-            _correct_count(x, t, n[2])
+        unit = _corrected_unit(t)
+        # 건·시간·분 밖의 단위는 바꿀 수치가 없으면 정정으로 보지 않습니다.
+        if (
+            unit
+            and x.facts
+            and (unit in _COUNT_UNITS or _quantities(f"{x.action} {x.result}", unit))
+        ):
+            _correct_count(x, t, unit)
             x.conflict = False
             return x
+        n = _COUNT_RE.search(t)
         if n and _count_conflicts(x, n, stage):
             x.conflict = True
             return x
