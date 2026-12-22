@@ -82,12 +82,17 @@ _HADA_ACTION = (
 _EVALUEE_SUBJECT = re.compile(r"피평가자(?:가|는|도)\s")
 _EVALUATOR_HEAD = re.compile(r"^(?:제가|저는)\s+(.+)$")
 _TEAM_HEAD = re.compile(r"^(?:팀은|팀이|팀에서)\s")
+_OWN_INTRO = "제가 맡은 부분은 다음과 같습니다. "
 _QTY_RE = rf"(\d+(?:,\d+)*(?:\.\d+)?)\s*({UNIT_PATTERN})?"
 _SHORTFALL_CORRECT_KW = re.compile(r"정정|수정|변경|바꿔|아니라")
 _SHORTFALL_CORRECT_GOAL_RE = re.compile(rf"목표(?:를|는|은|가)?\s*{_QTY_RE}")
 _SHORTFALL_CORRECT_ACTUAL_RE = re.compile(
     rf"(?:실적|실제)(?:을|를|은|는|이|가)?\s*{_QTY_RE}"
 )
+
+
+def _own_facts(x) -> str:
+    return x.model_copy(update={"team_action": ""}).facts
 
 
 def _sentence(text: str) -> str:
@@ -702,27 +707,33 @@ class MockAIClient:
                 achievement=polite_sentence(x.result or observed(x.action)),
                 body=_downward_facts(x),
             )
+        if "팀이 만든" in x.result:
+            return Draft(
+                title=_derive_title(x), achievement=x.result, body="저는 " + x.action
+            )
+        # 팀의 일이 '제가 맡은 부분'으로 읽히지 않게 소개 문구 앞에 둡니다(#203).
+        own = _own_facts(x)
+        intro = f"{_OWN_INTRO}{own}" if own else ""
         return Draft(
             title=_derive_title(x),
-            achievement=x.result if "팀이 만든" in x.result else x.facts,
-            body=(
-                "저는 " + x.action
-                if "팀이 만든" in x.result
-                else "제가 맡은 부분은 다음과 같습니다. " + x.facts
-            ),
+            achievement=x.facts,
+            body=" ".join(filter(None, (polite_sentence(x.team_action), intro))),
         )
 
     def generate_competency(self, x, key, *, stage=SELF_STAGE):
         if stage in DOWNWARD_STAGES:
             return Draft(body=f"{key} 관련 관찰 내용입니다. " + _downward_facts(x))
         # 붙여넣기 미달 사례는 대응 절이 본인 행동과 대응에 함께 있어 같은 문장을 한 번만 씁니다(#151).
-        return Draft(body=unique_sentences(f"{key} 관련 행동입니다. " + x.facts))
+        # "관련 행동입니다." 바로 뒤에 팀의 일이 오지 않게 맨 뒤에 둡니다(#203).
+        return Draft(
+            body=unique_sentences(
+                f"{key} 관련 행동입니다. {_own_facts(x)} {polite_sentence(x.team_action)}"
+            )
+        )
 
     def generate_overall(self, items, *, stage=SELF_STAGE):
         return Draft(
-            body=" ".join(dict.fromkeys(items)).replace(
-                "제가 맡은 부분은 다음과 같습니다. ", ""
-            )
+            body=" ".join(dict.fromkeys(items)).replace(_OWN_INTRO, "")
         )
 
     def generate_feedback(self, x, gap, *, stage=SELF_STAGE):
@@ -752,7 +763,5 @@ class MockAIClient:
 
     def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
         return Draft(
-            body=body.removeprefix("제가 맡은 부분은 다음과 같습니다. ").replace(
-                "했습니다.", "하였습니다."
-            )
+            body=body.replace(_OWN_INTRO, "", 1).replace("했습니다.", "하였습니다.")
         )

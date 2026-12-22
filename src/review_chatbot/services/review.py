@@ -83,7 +83,12 @@ def experience_facts(x):
 
 def evidence(entry):
     achievement = getattr(entry, "achievement", "")
-    if achievement and achievement not in entry.body:
+    # 팀 문장 자리만 달라 모든 문장이 본문에 있으면 덧붙이지 않습니다(#203).
+    if (
+        achievement
+        and achievement not in entry.body
+        and unique_sentences(achievement, exclude=entry.body)
+    ):
         return achievement + " " + entry.body
     return entry.body
 
