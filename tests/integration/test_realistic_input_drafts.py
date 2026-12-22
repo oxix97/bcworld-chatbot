@@ -420,3 +420,12 @@ def test_shorter_sentence_contained_in_an_earlier_one_is_kept():
     x = Experience()
     MockAIClient().extract_evidence(x, GOAL + "교육 자료를 발송했습니다. 자료를 발송했습니다.")
     assert x.action == "교육 자료를 발송했습니다. 자료를 발송했습니다."
+
+
+def test_activity_said_before_the_goal_is_written_once_and_not_as_the_work_name():
+    client = TestClient(app)
+    client.get(URL)
+    _send(client, "chat", "제출 안내 메일을 정리했습니다. 법인카드 증빙 제출률 목표 95%, 실적 88%로 미달했습니다.")
+    body = _body(_send(client, "chat", CAUSE))
+    assert body.startswith("법인카드 증빙 제출률 목표 95% 대비 실적은 88%에 그쳐")
+    assert body.count("제출 안내 메일을 정리했습니다.") == 1

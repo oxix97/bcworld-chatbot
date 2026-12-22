@@ -322,7 +322,10 @@ class MockAIClient:
             x.goal, x.actual, x.unit = goal, actual, unit
             x.conflict = False
             if not x.situation:
-                x.situation = t
+                # 앞선 활동 문장이 업무명 자리에 들어가지 않게 목표·실적이 적힌 문장을 씁니다(#156).
+                x.situation = next(
+                    (s.rstrip(".") for s in _sentences(raw) if any(extract_goal_actual(s))), t
+                )
             if is_shortfall(x):
                 for sent in re.split(r"(?<=[.!?])\s+", raw):
                     if (
