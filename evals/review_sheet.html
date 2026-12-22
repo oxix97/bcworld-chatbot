@@ -296,7 +296,8 @@ function buildSubmission(data, answers, reviewer) {
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 0);
+    // Safari처럼 내려받기를 늦게 시작하는 브라우저를 위해 임시 주소를 바로 해제하지 않습니다.
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   });
 
   byId("attest").checked = false;
