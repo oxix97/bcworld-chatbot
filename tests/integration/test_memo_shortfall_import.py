@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from runpy import run_path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from review_chatbot.ai.prompts import QUESTIONS
@@ -125,3 +126,27 @@ def test_shortfall_memo_counted_in_places_is_imported():
     assert item["is_shortfall"] is True
     _, exp = experience(data, P[0])
     assert (exp["goal"], exp["actual"], exp["unit"]) == ("20", "13", "곳")
+
+
+@pytest.mark.parametrize(
+    ("memo", "unit"),
+    [
+        ("설비 운영 목표는 20개월이었는데 실제 운영은 13개월이었습니다.", "개월"),
+        ("설비 운영 목표 20개월 대비 실제 13개월.", "개월"),
+        ("설비 운영 목표는 20초였는데 실제 운영은 13초였습니다.", "초"),
+        ("설비 운영 목표는 20퍼센트였는데 실제 운영은 13퍼센트였습니다.", "%"),
+    ],
+)
+def test_shortfall_memo_unit_reaches_draft(memo, unit):
+    """개월·초·퍼센트 미달 문장이 거절되지 않고 초안에 단위가 남는다(#160)."""
+    client = start("팀원")
+    data = send(client, P[0], "import", memo)
+    assert data["imports"][0]["is_shortfall"] is True
+    for answer in (
+        "부품 입고가 늦어 일정이 지연되었습니다.",
+        "제가 작업 순서를 다시 조정했습니다.",
+        "다음에는 입고 일정을 먼저 확인하겠습니다.",
+    ):
+        data = send(client, P[0], "chat", answer)
+    body = data["review"]["entries"][P[0]]["body"]
+    assert f"목표 20{unit} 대비 실적은 13{unit}에 그쳐" in body
