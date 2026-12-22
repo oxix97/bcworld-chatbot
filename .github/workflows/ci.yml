@@ -55,5 +55,8 @@ jobs:
       - name: Install dependencies
         run: npm --prefix web ci
 
+      - name: Run web tests
+        run: npm --prefix web test
+
       - name: Build web
         run: npm --prefix web run build

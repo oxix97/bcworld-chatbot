@@ -7,9 +7,10 @@
 - 설치: `uv sync --locked`, `npm --prefix web ci`
 - 테스트: `uv run pytest -q` (전체 약 20초)
 - 린트: `uv run ruff check .`
-- 타입체크와 빌드: `npm --prefix web run build` (웹의 유일한 자동 검증)
+- 웹 테스트: `npm --prefix web test` (`web/src/api.ts` 단위 테스트)
+- 타입체크와 빌드: `npm --prefix web run build`
 - 샌드박스에서 uv 캐시 권한 오류가 나면 `uv run --no-cache ...`로 실행한다.
-- 코드를 바꾸면 테스트, 린트, 빌드를 모두 통과시킨 뒤 완료라고 말한다.
+- 코드를 바꾸면 테스트, 웹 테스트, 린트, 빌드를 모두 통과시킨 뒤 완료라고 말한다.
 
 # 경계 (바꿔야 하면 먼저 사용자에게 확인)
 - 외부 모델로 아무것도 전송하지 않는다. 환경변수나 플래그로 여는 코드도 넣지 않는다.
