@@ -65,6 +65,8 @@ _ACTOR_SPLIT_RE = re.compile(
     r"(?:(?<=고)|(?<=며)|(?<=는데)|(?<=지만)|(?<=으나))\s+"
     r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
 )
+# 나눈 앞 절이 '…했고'로 끊기지 않게 과거형만 끝맺습니다(#203). '…하고'는 행동·결과 나누기에 씁니다.
+_OPEN_PAST_RE = re.compile(r"([았었였했])(?:고|으며|며|는데|지만|으나)$")
 _NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
 _QTY = rf"{_NUM}\s*({UNIT_PATTERN})?"
 _GOAL_ACTUAL_PATTERNS = (
@@ -187,7 +189,7 @@ def split_actor_clauses(text: str) -> list[str]:
             continue
         if TEAM_ACTOR_RE.search(part) and PERSONAL_ACTOR_RE.search(part):
             pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
-            clauses.extend(pieces)
+            clauses.extend(_OPEN_PAST_RE.sub(r"\1습니다.", p) for p in pieces)
         else:
             clauses.append(part)
     return clauses
