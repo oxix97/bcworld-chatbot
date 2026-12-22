@@ -210,6 +210,16 @@ def test_first_test_subset_uses_latest_result_of_20_cases(hist, passed, pending,
     }
 
 
+@pytest.mark.parametrize(("first", "second", "passed"), [("PASS", "FAIL", 0), ("FAIL", "PASS", 1)])
+def test_first_test_subset_prefers_the_second_run_over_the_first(hist, first, second, passed):
+    from evals.kpi_cases import FIRST_TEST_IDS
+
+    case_id = FIRST_TEST_IDS[0]
+    result = hist.cumulative(
+        [_run("2026-12-21", [_row(case_id, first)]), _run("2026-12-22", [_row(case_id, second)])]
+    )
+    assert (result["first_test"]["executed"], result["first_test"]["pass"]) == (1, passed)
+
 def test_table_shows_first_test_subset_from_ledger(hist):
     _, runs = _ledger(hist)
     # 1·2회차 기준: 이후 회차(사람 검토 반영)가 추가되면 값이 달라진다.

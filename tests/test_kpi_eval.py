@@ -927,6 +927,55 @@ def test_main_first_test_writes_new_directory_and_merges_reviews(kpi, tmp_path, 
     assert "review file does not match this packet or is malformed" in captured.err
 
 
+def test_main_output_sheet_matches_packet_and_partial_review_stays_pending(kpi, tmp_path, capsys):
+    import json
+    import re
+
+    out = tmp_path / "first"
+    kpi.main(["--set", "first_test", "--output", str(out)])
+    packet = json.loads((out / "blind-packet.json").read_text(encoding="utf-8"))
+    html = (out / "review.html").read_text(encoding="utf-8")
+    embedded = re.search(r'<script[^>]*id="packet-data"[^>]*>(.*?)</script>', html, re.DOTALL)
+    data = json.loads(embedded.group(1))
+    assert data["packet_sha256"] == kpi.packet_hash(packet)
+    types = {item["sample_id"]: item["case_type"] for item in packet}
+    assert {i["sample_id"] for i in data["items"]} == set(types)
+    assert "shortfall" in types.values() and set(types.values()) != {"shortfall"}
+    assert all(
+        len(i["checks"]) == (8 if types[i["sample_id"]] == "shortfall" else 5)
+        for i in data["items"]
+    )
+    first = packet[0]
+    reviews = tmp_path / "reviews.json"
+    reviews.write_text(
+        json.dumps(
+            {
+                "packet_sha256": kpi.packet_hash(packet),
+                "reviewer": "reviewer-v2",
+                "blind_attested": True,
+                "reviews": [
+                    {
+                        "sample_id": first["sample_id"],
+                        **dict.fromkeys(kpi.required_checks(first["case_type"]), True),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    kpi.main(
+        [
+            "--set", "first_test",
+            "--reviews", str(reviews),
+            "--packet", str(out / "blind-packet.json"),
+            "--measurement", str(out / "report.json"),
+        ]
+    )
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["appropriateness"]["status"] == "PENDING"
+    assert merged["appropriateness"]["reviewed"] == 1
+
 # --- synthetic-kpi-v3 60건(#66) ---
 
 V3_EXTRA_KEYS = {"stage", "reference", "competencies"}
