@@ -81,3 +81,41 @@ def test_mixed_headerless_and_header_lines_keep_header_titles():
     data = send(start(*DOWN), "import", memo)
     assert [item["title"] for item in data["imports"]] == ["반품 처리", "반품 목록 대조", "업무 수행 내역"]
     assert entry(data)["body"] == SHORTFALL_BODY
+
+
+# 이슈 #222: 목적어 끝 글자를 조사로 다시 떼지 않고, 자주 쓰는 동사와 '~ 완료' 줄에서도 업무 이름을 만든다.
+@pytest.mark.parametrize(
+    ("line", "title"),
+    [
+        ("온실별 차이를 분석했습니다.", "온실별 차이 분석"),
+        ("주간 회의를 운영했습니다.", "주간 회의 운영"),
+        ("전시실 도서 평가를 정리했습니다.", "전시실 도서 평가 정리"),
+        ("전시실 서류 3건을 정리했습니다.", "전시실 서류 정리"),
+        ("전시실 조명 점검표를 정비함.", "전시실 조명 점검표 정비"),
+        ("서가 안내 표지를 배포했습니다.", "서가 안내 표지 배포"),
+        ("매월 대조하는 방법을 제안했습니다.", "매월 대조하는 방법 제안"),
+        ("분실 도서 목록 정비 완료", "분실 도서 목록 정비"),
+    ],
+)
+def test_headerless_line_keeps_the_whole_work_name(line, title):
+    data = send(start(*SELF), "import", line)
+    assert [item["title"] for item in data["imports"]] == [title]
+
+
+def test_need_after_a_result_keeps_the_written_order():
+    data = send(
+        start(*SELF),
+        "import",
+        "전시 안내 양식을 표준화하여 작성 시간을 줄였습니다. 다만 추가 정비가 필요합니다.",
+    )
+    assert entry(data)["body"].endswith(
+        "전시 안내 양식을 표준화했습니다. 작성 시간을 줄였습니다. 다만 추가 정비가 필요합니다."
+    )
+
+
+@pytest.mark.parametrize(("who", "actor"), [(SELF, "제가"), (("직책자", "하향 2차"), "피평가자가")])
+def test_chat_draft_drops_list_marks(who, actor):
+    data = send(start(*who), "chat", f"* {actor} 서가 목록을 대조했습니다.\n• 누락 2건을 찾았습니다.")
+    body = entry(data)["body"]
+    assert "서가 목록을 대조했습니다. 누락 2건을 찾았습니다." in body
+    assert "*" not in body and "•" not in body
