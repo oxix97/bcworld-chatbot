@@ -225,16 +225,23 @@ AMBIGUOUS_COUNT_MESSAGE = (
 )
 
 
+UNREADABLE_COUNT_MESSAGE = (
+    "정정할 수치를 읽지 못했습니다. ‘3{unit}으로 정정합니다.’처럼 다시 적어 주세요."
+)
+# 잘못 쓴 수치('1,50건')까지 통째로 잡아, QUANTITY가 끝까지 읽었는지 견줍니다.
+_WRITTEN_RE = re.compile(rf"\d[\d.,]*[ \t]*(?P<unit>{UNIT_PATTERN})")
+
+
 def _quantities(text: str, unit: str) -> list[str]:
     """text에 적힌 그 단위의 수치를 적힌 표기 그대로 돌려줍니다."""
     return [m[0] for m in QUANTITY.finditer(text) if token(m["unit"]) == unit]
 
 
-def _ambiguous_message(unit: str) -> str:
-    """AMBIGUOUS_COUNT_MESSAGE의 조사를 단위의 받침에 맞춥니다(#213)."""
+def _count_message(template: str, unit: str) -> str:
+    """안내 문구에 단위를 넣고 조사를 단위의 받침에 맞춥니다(#213)."""
     code = ord(unit[-1]) - 0xAC00
     final = code % 28 if 0 <= code < 11172 else 0
-    message = AMBIGUOUS_COUNT_MESSAGE.format(unit=unit)
+    message = template.format(unit=unit)
     if not final:
         message = message.replace("이 아니라", "가 아니라")
     if final in (0, 8):  # 받침이 없거나 ㄹ
@@ -256,6 +263,9 @@ def _correct_count(x, text: str, unit: str) -> None:
     )
     if not present:
         return
+    written = [w[0] for w in _WRITTEN_RE.finditer(text) if token(w["unit"]) == unit]
+    if written[-1:] != _quantities(text, unit)[-1:]:
+        raise ValueError(_count_message(UNREADABLE_COUNT_MESSAGE, unit))
     named = _REPLACED_RE.search(text)
     if named and token(named["unit"]) != unit:
         named = None
@@ -278,7 +288,7 @@ def _correct_count(x, text: str, unit: str) -> None:
             )
         ]
     if len(targets) != 1:
-        raise ValueError(_ambiguous_message(unit))
+        raise ValueError(_count_message(AMBIGUOUS_COUNT_MESSAGE, unit))
 
     def replaced(value: str) -> str:
         return QUANTITY.sub(lambda m: new if token(m[0]) == targets[0] else m[0], value)
