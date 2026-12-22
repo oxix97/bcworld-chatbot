@@ -14,7 +14,8 @@ def headings(text):
 
 
 def problems(head, base, body, commits):
-    if (head, base) == ("develop", "main"):
+    # 두 기본 브랜치 사이의 PR과 GitHub Revert 버튼으로 만든 PR은 형식을 고를 수 없다.
+    if {head, base} == {"develop", "main"} or re.match(r"revert-\d+-", head):
         return []
     body = body or ""
     found = []
