@@ -149,7 +149,16 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 
 Git 연동 프로젝트의 루트는 저장소 최상위로 설정합니다. 웹에서 공용 파일 `data/grades.json`을 참조하므로 `web`만 배포 입력으로 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)에 따라 `web`에서 의존성을 설치하고 빌드한 뒤 `web/dist`만 제공합니다.
 
-- **배포 브랜치 정책(#149):** 일상 개발 PR은 `develop`으로 병합하고 GitHub Actions CI([.github/workflows/ci.yml](.github/workflows/ci.yml): `pytest`, `ruff`, `web` 빌드)로 검증합니다. [vercel.json](vercel.json)의 `git.deploymentEnabled`는 `"*": false`, `"main": true`로 설정해 작업 브랜치·`develop`의 자동 배포를 끄고, **`main` 브랜치에 병합될 때만 Vercel 프로덕션 배포**를 실행합니다(Vercel 프로젝트 설정의 Production Branch도 `main`으로 맞춥니다). 백엔드 API 컨테이너는 위 `Docker` 절의 수동 배포를 유지합니다.
+- **브랜치(#149):** 일상 개발 PR은 `develop`으로 병합하고 GitHub Actions CI([.github/workflows/ci.yml](.github/workflows/ci.yml): `pytest`, `ruff`, `web` 빌드)로 검증합니다. 운영에 낼 변경은 `develop`을 `main`에 반영하는 PR로 모읍니다. [vercel.json](vercel.json)의 `git.deploymentEnabled`는 `"*": false`, `"main": true`로 두며, `main`에 병합하면 Vercel 배포가 하나 만들어지지만 운영 주소는 바뀌지 않습니다.
+- **웹 운영 배포(#170):** `main`의 커밋에 태그를 붙여 push하면 GitHub Actions(`main`의 `.github/workflows/production-tag.yml`)가 Vercel 프로덕션에 배포합니다. **이름과 상관없이 모든 태그가 배포되므로** 다른 용도로 태그를 push하지 않습니다. 태그 이름은 `production-YYYY-MM-DD`로 씁니다.
+
+  ```bash
+  git fetch origin
+  git tag production-YYYY-MM-DD origin/main
+  git push origin refs/tags/production-YYYY-MM-DD
+  ```
+
+- **백엔드 API:** 태그로 배포되지 않습니다. 위 `Docker` 절의 수동 배포를 유지합니다.
 
 [vercel.json](vercel.json)은 `/api/review`만 운영 리뷰 API로 전달합니다. 같은 경로의 Dashboard Routing Rule을 별도로 추가하지 않습니다.
 
