@@ -5,9 +5,27 @@ from typing import TypedDict
 
 SHORTFALL_GAPS = ("원인", "대응", "계획")
 
+MULTIPLE_TASKS_MESSAGE = (
+    "목표가 다른 업무가 함께 있습니다. 먼저 작성할 업무 하나를 남겨 보내세요. "
+    "여러 업무는 시작 화면의 ‘기존 실적 자료로 시작하기’에서 한 번에 정리할 수 있습니다."
+)
+
 _QUANTITY = re.compile(
     r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%p|[가-힣A-Za-z%]*)\s*$"
 )
+
+# 둘째 문장부터 "또 다른 업무로/로는/도", "다른 업무로는", "다른 업무로 제가/피평가자가"로 시작할 때만
+# 여러 업무로 봅니다(별도·별개, 일·과제 포함). 한 업무의 원인 설명을 거절하지 않도록 좁혔습니다(#187).
+_OTHER_TASK_RE = re.compile(
+    r"(?<=[.!?\n])\s*(?:[-*•]\s*|\d+[.)]\s*)?(?:(?:그리고|또한|아울러)\s*,?\s*)?"
+    r"(?:또\s*다른\s*(?:업무|일|과제)(?:로는|로|도)\s"
+    r"|(?:또\s*)?(?:다른|별도(?:의)?|별개(?:의)?)\s*(?:업무|일|과제)"
+    r"(?:로는\s|로\s+(?:제가|저는|피평가자가|피평가자는)\s))"
+)
+
+
+def has_multiple_tasks(text: str) -> bool:
+    return _OTHER_TASK_RE.search(text) is not None
 
 
 def _normalize_unit(unit: str) -> str:
