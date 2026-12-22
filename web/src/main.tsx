@@ -546,7 +546,7 @@ function PasteScreen({
           <section className="guideCard">
             <div className="guideCardHead">
               <ShieldCheck />
-              <strong>개인정보 자동 가림</strong>
+              <strong>개인정보 입력 주의</strong>
             </div>
             <ul>
               <li>
