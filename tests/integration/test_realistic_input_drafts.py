@@ -439,6 +439,8 @@ def test_activity_said_before_the_goal_is_written_once_and_not_as_the_work_name(
         ("실제 제출률은 88%였습니다.", False),
         ("실제 신규 계약 건수는 31건이었습니다.", False),
         ("실적 88%.", False),
+        ("실제로는 31건이었습니다.", False),
+        ("실제로 방문한 고객은 55명이었습니다.", True),
         ("목표 고객 방문 30건.", True),
         ("안내 메일을 월 2회 보냈습니다.", True),
     ],
@@ -474,6 +476,7 @@ def test_situation_said_before_an_achieved_goal_is_kept():
         ("안내 메일을 보냈습니다.", "피평가자는 안내 메일을 보냈습니다."),
         ("고객사가 예산을 줄였습니다.", "고객사가 예산을 줄였습니다."),
         ("고객사에서 예산을 줄였습니다.", "고객사에서 예산을 줄였습니다."),
+        ("고객사도 예산을 줄였습니다.", "고객사도 예산을 줄였습니다."),
     ],
 )
 def test_evaluee_is_named_only_for_their_own_work(sentence, expected):
