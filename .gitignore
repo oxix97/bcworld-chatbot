@@ -16,9 +16,6 @@ web/dist/
 .coverage.*
 htmlcov/
 
-# Streamlit credentials
-.streamlit/secrets.toml
-
 # Logs and OS files
 *.log
 .DS_Store
@@ -37,7 +34,6 @@ outputs/
 /private/
 /deploy/
 /scripts/
-/.streamlit/
 /compose.yaml
 /requirements.md
 /today.md

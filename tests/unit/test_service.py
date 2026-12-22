@@ -18,11 +18,10 @@ from review_chatbot.domain.models import (
     criteria,
     grade_label,
 )
+from review_chatbot.examples import EXAMPLES
 from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
 from review_chatbot.services.review import ReviewService, StageChangeLocked
-from review_chatbot.storage.session import SessionRepository
-from review_chatbot.ui.chat import EXAMPLES
 
 
 def test_progressive():
@@ -80,9 +79,8 @@ def test_partial():
 
 
 def test_isolation():
-    a, b = SessionRepository({}), SessionRepository({})
-    assert a.read().id != b.read().id
-    s = ReviewService(a.read())
+    assert Review().id != Review().id
+    s = ReviewService()
     s.run(P[1], text=EXAMPLES[1][0])
     s.run(P[1], "confirm")
     s.run(C[1], "link", source=P[1])
