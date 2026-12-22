@@ -465,7 +465,7 @@ def _keep_earlier_action(x, action: str, result: str, text: str) -> None:
 
 
 def _drop_replaced_claim(x, action: str) -> None:
-    """정정으로 버린 본인 행동 문장이 상황·책임에 남으면 비웁니다(#205).
+    """정정으로 버린 행동 문장과 낱말이 겹치는 본인 상황·책임 문장은 비웁니다(#205).
 
     action은 이 메시지를 처리하기 전 값입니다.
     """
@@ -476,7 +476,7 @@ def _drop_replaced_claim(x, action: str) -> None:
     for field in ("situation", "task"):
         value = getattr(x, field)
         words = _words(polite_sentence(value))
-        if _OWN_ACTOR_RE.search(value) and any(claim <= words for claim in dropped):
+        if _OWN_ACTOR_RE.search(value) and any(claim & words for claim in dropped):
             setattr(x, field, "")
 
 
