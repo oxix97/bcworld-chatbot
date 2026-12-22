@@ -36,9 +36,10 @@ def render(
     packet: list[dict], *, packet_sha256: str, checks: dict[str, tuple[str, ...]]
 ) -> str:
     """Return the review page; `checks` maps each sample_id to its check keys."""
+    # case_type은 화면이 쓰지 않고 검토자에게 유형을 알려 주므로 내장 데이터에서 뺍니다.
     items = [
         {
-            **item,
+            **{key: value for key, value in item.items() if key != "case_type"},
             "checks": [
                 {"key": key, "label": CHECK_TEXT[key][0], "help": CHECK_TEXT[key][1]}
                 for key in checks[item["sample_id"]]

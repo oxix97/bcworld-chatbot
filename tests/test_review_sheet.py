@@ -55,7 +55,10 @@ def test_sheet_embeds_packet_and_checks_by_type(kpi):
     html = sheet(kpi, packet)
     data = json.loads(script(html, "packet-data"))
     assert data["packet_sha256"] == kpi.packet_hash(packet) and len(data["items"]) == 31
-    assert all(len(i["checks"]) == (8 if i["case_type"] == "shortfall" else 5) for i in data["items"])
+    types = {item["sample_id"]: item["case_type"] for item in packet}
+    assert all(len(i["checks"]) == (8 if types[i["sample_id"]] == "shortfall" else 5) for i in data["items"])
+    assert all("case_type" not in i for i in data["items"])
+    assert all("case_type" in item for item in packet)
     assert not re.search(r"\b(NOR|PST|SHF|EXC|FRB)-\d{2}\b", html)
     assert "expected_action" not in html and "auto_status" not in html
     assert not re.search(r"https?://", html)
@@ -156,3 +159,43 @@ def test_restore_keeps_current_answers_and_note(kpi):
         saved=json.dumps(saved),
     )
     assert restored == {"a": {"grounded": False, "note": "메모"}}
+
+
+def test_sheet_template_preselects_no_input():
+    text = TEMPLATE.read_text(encoding="utf-8")
+    assert not re.search(r"<input[^>]*\schecked\b", text)
+
+
+@needs_node
+def test_choices_record_yes_as_true_and_no_as_false(kpi):
+    assert run_logic(sheet(kpi, []), "CHOICES") == [[True, "예"], [False, "아니오"]]
+
+
+@needs_node
+def test_saved_answers_are_counted_and_need_a_choice(kpi):
+    saved = [
+        {},
+        {"a": {"note": "  "}},
+        {"a": {"note": "메모"}},
+        {"a": {"grounded": False}},
+        {"a": {"grounded": True, "appropriate": False, "note": "메모"}, "b": {"grounded": True}},
+    ]
+    results = run_logic(
+        sheet(kpi, []),
+        "input.saved.map(answers => [countSaved(answers), needsResumeChoice(answers)])",
+        saved=saved,
+    )
+    assert results == [[0, False], [0, False], [0, True], [1, True], [3, True]]
+
+
+@needs_node
+def test_download_stays_off_while_choice_is_pending_or_another_tab_changed(kpi):
+    done = {"a": {"grounded": True, "appropriate": True}}
+    results = run_logic(
+        sheet(kpi, []),
+        "input.states.map(s => canDownload(input.items, input.done, 'reviewer-a', true, isLocked(s[0], s[1])))",
+        items=[ITEM],
+        done=done,
+        states=[[False, False], [True, False], [False, True]],
+    )
+    assert results == [True, False, False]

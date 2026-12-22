@@ -37,6 +37,9 @@
   :focus-visible { outline: 3px solid #1d5fd1; outline-offset: 2px; }
   .nav { display: flex; justify-content: space-between; margin-top: 12px; }
   .warning { background: #fff4d6; border: 1px solid #b7791f; border-radius: 8px; padding: 10px 14px; }
+  #entry { border: 0; border-radius: 0; background: none; margin: 0; padding: 0; min-width: 0; }
+  #stale-warning { position: sticky; top: 0; z-index: 1; }
+  #resume-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
   #blockers { margin: 8px 0 0; padding-left: 1.4em; }
   @media (max-width: 900px) { .columns { grid-template-columns: 1fr; } }
 </style>
@@ -50,6 +53,14 @@
   <p>사례마다 입력과 초안을 읽고 모든 질문에 <strong>예</strong> 또는 <strong>아니오</strong>를 고르세요. 모두 답한 뒤 맨 아래에서 결과를 내려받습니다. 키보드는 Tab으로 이동하고 Space나 방향키로 고릅니다.</p>
   <noscript><p class="warning">이 화면은 JavaScript를 켜야 쓸 수 있습니다.</p></noscript>
   <p id="storage-warning" class="warning" role="alert" hidden>진행 상황이 저장되지 않습니다. 창을 닫지 마세요.</p>
+  <p id="stale-warning" class="warning" role="alert" hidden>다른 탭에서 답이 바뀌었습니다. 이 탭을 새로고침한 뒤 이어서 하세요.</p>
+  <section id="resume" class="warning" aria-labelledby="resume-text" hidden>
+    <p id="resume-text"></p>
+    <p id="resume-actions">
+      <button type="button" id="resume-keep">이어서 하기</button>
+      <button type="button" id="resume-reset">처음부터 다시 하기</button>
+    </p>
+  </section>
 
   <nav aria-label="사례 목록 (✓는 완료)">
     <ul id="case-list"></ul>
@@ -69,8 +80,10 @@
     </section>
   </div>
 
-  <div id="questions"></div>
-  <p><label for="note">메모(선택)</label><textarea id="note" rows="3" autocomplete="off"></textarea></p>
+  <fieldset id="entry">
+    <div id="questions"></div>
+    <p><label for="note">메모(선택)</label><textarea id="note" rows="3" autocomplete="off"></textarea></p>
+  </fieldset>
   <div class="nav">
     <button type="button" id="prev">이전 사례</button>
     <button type="button" id="next">다음 사례</button>
@@ -88,6 +101,23 @@
 <script type="application/json" id="packet-data">__PACKET_DATA__</script>
 
 <script id="review-logic">
+const CHOICES = [[true, "예"], [false, "아니오"]];
+
+function countSaved(answers) {
+  return Object.values(answers).reduce(
+    (sum, row) => sum + Object.values(row).filter((value) => typeof value === "boolean").length,
+    0
+  );
+}
+
+function needsResumeChoice(answers) {
+  return countSaved(answers) > 0 || Object.values(answers).some((row) => (row.note || "").trim() !== "");
+}
+
+function isLocked(choicePending, changedElsewhere) {
+  return choicePending || changedElsewhere;
+}
+
 function restore(savedText, items) {
   let saved;
   try {
@@ -115,8 +145,8 @@ function isDone(item, answers) {
   return item.checks.every((check) => typeof row[check.key] === "boolean");
 }
 
-function canDownload(items, answers, reviewer, attested) {
-  return items.every((item) => isDone(item, answers)) && reviewer.trim() !== "" && attested === true;
+function canDownload(items, answers, reviewer, attested, locked) {
+  return !locked && items.every((item) => isDone(item, answers)) && reviewer.trim() !== "" && attested === true;
 }
 
 function buildSubmission(data, answers, reviewer) {
@@ -164,6 +194,7 @@ function buildSubmission(data, answers, reviewer) {
   }
 
   function save() {
+    if (isLocked(choicePending, changedElsewhere)) return;
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(answers));
     } catch (error) {
@@ -172,6 +203,8 @@ function buildSubmission(data, answers, reviewer) {
   }
 
   const answers = load();
+  let choicePending = needsResumeChoice(answers);
+  let changedElsewhere = false;
   let index = Math.max(0, items.findIndex((item) => !isDone(item, answers)));
 
   function rowFor(item) {
@@ -209,7 +242,13 @@ function buildSubmission(data, answers, reviewer) {
 
     const reviewer = byId("reviewer").value;
     const attested = byId("attest").checked;
+    const locked = isLocked(choicePending, changedElsewhere);
+    byId("entry").disabled = locked;
+    byId("resume").hidden = !choicePending || changedElsewhere;
+    byId("stale-warning").hidden = !changedElsewhere;
     const blockers = [];
+    if (changedElsewhere) blockers.push("다른 탭에서 답이 바뀌었습니다. 이 탭을 새로고침하세요.");
+    else if (choicePending) blockers.push("저장된 답을 이어서 쓸지 고르세요.");
     if (remaining.length) {
       const unanswered = items.reduce((sum, item) => {
         const row = answers[item.sample_id] || {};
@@ -220,13 +259,13 @@ function buildSubmission(data, answers, reviewer) {
     if (!reviewer.trim()) blockers.push("검토자 이름을 입력하세요.");
     if (!attested) blockers.push("참여하지 않았다는 확인란을 체크하세요.");
     byId("blockers").replaceChildren(...blockers.map((text) => element("li", text)));
-    byId("download").disabled = !canDownload(items, answers, reviewer, attested);
+    byId("download").disabled = !canDownload(items, answers, reviewer, attested, locked);
   }
 
   function question(item, check) {
     const set = element("fieldset");
     set.append(element("legend", check.label), element("p", check.help));
-    for (const [value, text] of [[true, "예"], [false, "아니오"]]) {
+    for (const [value, text] of CHOICES) {
       const label = element("label");
       label.className = "choice";
       const radio = element("input");
@@ -287,7 +326,28 @@ function buildSubmission(data, answers, reviewer) {
   byId("next").addEventListener("click", () => show(index + 1, true));
   byId("reviewer").addEventListener("input", update);
   byId("attest").addEventListener("change", update);
+  byId("resume-keep").addEventListener("click", () => {
+    choicePending = false;
+    show(index, true);
+  });
+  byId("resume-reset").addEventListener("click", () => {
+    if (!window.confirm("저장된 답을 모두 지우고 처음부터 다시 할까요?")) return;
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch (error) {
+      warnNotSaved();
+    }
+    for (const key of Object.keys(answers)) delete answers[key];
+    choicePending = false;
+    show(0, true);
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key !== storageKey) return;
+    changedElsewhere = true;
+    update();
+  });
   byId("download").addEventListener("click", () => {
+    if (isLocked(choicePending, changedElsewhere)) return;
     const submission = buildSubmission(data, answers, byId("reviewer").value);
     const blob = new Blob([JSON.stringify(submission, null, 2) + "\n"], { type: "application/json" });
     const link = element("a");
@@ -301,6 +361,8 @@ function buildSubmission(data, answers, reviewer) {
   });
 
   byId("attest").checked = false;
+  byId("resume-text").textContent =
+    "이 브라우저에 저장된 답 " + countSaved(answers) + "개를 불러왔습니다. 본인이 답한 것이 아니면 처음부터 다시 하세요.";
   show(index, false);
   update();
 })();
