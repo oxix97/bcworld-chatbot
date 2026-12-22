@@ -29,7 +29,7 @@ def test_accepts_branch_with_issue_number(head):
 
 @pytest.mark.parametrize(
     "head",
-    ["feature/gitignore-local-secrets", "feature/171-check", "docs/#171-check", "fix/#171", "develop"],
+    ["feature/gitignore-local-secrets", "feature/171-check", "docs/#171-check", "fix/#171", "develop", "revert-rules"],
 )
 def test_rejects_branch_without_type_or_issue_number(head):
     found = problems(head=head)
@@ -67,8 +67,14 @@ def test_empty_body_is_reported_without_crashing():
     assert problems(body=None)
 
 
-def test_release_pr_from_develop_to_main_is_exempt():
-    assert problems("develop", "main", "반영합니다.", ["chore: 예전 커밋"]) == []
+@pytest.mark.parametrize(("head", "base"), [("develop", "main"), ("main", "develop")])
+def test_pr_between_develop_and_main_is_exempt(head, base):
+    assert problems(head, base, "반영합니다.", ["chore: 예전 커밋"]) == []
+
+
+def test_github_revert_button_pr_is_exempt():
+    head = "revert-172-feature/#171-pr-rules-check"
+    assert problems(head, body="Reverts #172", commits=['Revert "feat: 추가"']) == []
 
 
 def test_other_branch_to_main_is_checked():
