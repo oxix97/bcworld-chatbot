@@ -641,6 +641,7 @@ def test_downward_split_validation_still_rejects_ungrounded_or_moved_evaluator_n
         "문의가 많은 항목을 정리했습니다.",
         "안내 방식이 어렵다는 의견을 정리했습니다.",
         "안내문이 제각각이라는 의견을 정리했습니다.",
+        "요건이 맞지 않아 실제 신청에는 이르지 못했으나 검토 절차를 정리했습니다.",
     ],
 )
 def test_modifier_ending_is_not_cut_as_a_topic(sentence):
