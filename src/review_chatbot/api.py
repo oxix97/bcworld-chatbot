@@ -103,11 +103,6 @@ def view(s):
         "model": getattr(s.ai, "last_model", "Mock AI"),
         "level": getattr(getattr(s.ai, "config", None), "level", None),
         "usage": getattr(s.ai, "usage", {}),
-        "reasons": {
-            p: dict(zip(C, [a.problem, a.expertise], strict=False))
-            for p in s.confirmed(P)
-            if (a := s.r.experiences[s.r.entries[p].source].analysis)
-        },
         "count": s.r.count,
         "criteria": criteria,
         "examples": examples_for(s.r.user.evaluation_type),

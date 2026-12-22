@@ -2,7 +2,8 @@
 
 import re
 
-from .schemas import Analysis
+from ..domain.models import C
+from .schemas import Analysis, CompetencyNote
 
 
 def correct(previous: Analysis | None, text: str) -> Analysis | None:
@@ -25,10 +26,15 @@ def correct(previous: Analysis | None, text: str) -> Analysis | None:
             and int(old[:-1]) != int(new[:-1]) + int(remainder)
         ):
             raise ValueError("기존 건수와 정정할 건수를 확인하세요.")
+        def replace(value):
+            return re.sub(r"(?<!\d)" + old, new, value)
+
         updates = {
-            k: re.sub(r"(?<!\d)" + old, new, v)
-            for k, v in previous.model_dump().items()
-            if isinstance(v, str)
+            k: replace(v) for k, v in previous.model_dump().items() if isinstance(v, str)
+        }
+        updates["competencies"] = {
+            k: CompetencyNote(reason=replace(n.reason), comment=replace(n.comment))
+            for k, n in previous.competencies.items()
         }
         return previous.model_copy(update={**updates, "conflict": False})
 
@@ -48,10 +54,12 @@ def correct(previous: Analysis | None, text: str) -> Analysis | None:
                 "title": role[2] + " " + role[3],
                 "achievement": f"{role[1]} 제작은 팀이 담당했습니다. {previous.result}".strip(),
                 "comment": f"저는 {role[2]}를 {role[3]}했습니다.",
-                "problem": role[2] + " " + role[3],
-                "problem_comment": f"저는 {role[2]}를 {role[3]}했습니다.",
-                "expertise": "",
-                "expertise_comment": "",
+                "competencies": {
+                    C[0]: CompetencyNote(
+                        reason=role[2] + " " + role[3],
+                        comment=f"저는 {role[2]}를 {role[3]}했습니다.",
+                    )
+                },
                 "feedback": "팀과 개인의 역할을 구분했습니다.",
             }
         )

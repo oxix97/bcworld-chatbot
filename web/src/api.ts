@@ -115,7 +115,6 @@ export type Data = {
     output_tokens?: number;
     thinking_tokens?: number;
   };
-  reasons: Record<string, Record<string, string>>;
   count: number;
   criteria: { active: Record<string, string>; inactive: string[] };
   examples: Record<string, string[]>;
