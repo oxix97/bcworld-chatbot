@@ -1,0 +1,10 @@
+scripts:
+  setup: |
+    uv sync --locked
+    npm --prefix web ci
+setupAgentStartupPolicy: wait-for-setup
+worktree:
+  sharedDirectories:
+    - docs/superpowers
+    - docs/decisions
+    - docs/design
