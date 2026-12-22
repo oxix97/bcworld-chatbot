@@ -32,8 +32,8 @@
 3. **도구 설정 부재.** Ruff는 기본 규칙만 쓰고, Python 타입 검사와 pytest 설정(`[tool.pytest]`, 경고 처리)이 없습니다. 짧은 식별자가 많은 코드라 타입 검사의 이득이 큽니다.
 4. **`ReviewService.change` 비대.** 붙여넣기, 배정, 합치기, 평가 단계 등은 별도 메서드로 나뉘었지만 `change` 자체는 232줄에서 311줄로 늘었습니다. `services/review.py` 전체는 942줄입니다. 먼저 하기로 했던 테스트 보강이 끝나(분기 포함 94%) 이제 나눌 수 있습니다.
 5. **규칙 기반 문장 해석의 잦은 수정.** 붙여넣은 메모와 답변을 정규식으로 해석하는 `ai/splitter.py`(719줄)와 `ai/mock.py`(527줄)에 수정이 몰립니다. 첫 점검 커밋(3c34596) 이후 `fix:` 커밋 45개 중 15개가 `splitter.py`를, 16개가 `mock.py`를 고쳤습니다(겹치는 커밋 포함). 목표 미달 문장의 단위나 어미가 조금만 달라도 거절되거나 내용이 빠지는 문제가 되풀이됐습니다. `splitter._parse_case`는 134줄, `mock.extract_evidence`는 176줄입니다.
-6. **옛 평가 코드.** `evals/runner.py`, `compare.py`, `scorer.py`, `dashboard.py`는 출처 검증 대기로 실행이 차단되어 커버리지가 0~30%입니다. 차단 경로(`--live` 거부, `pending_provenance` 거부)는 테스트가 있습니다. 지울지, 그대로 둘지만 정하면 됩니다.
-7. **인코딩 미지정.** `domain/models.py`의 `read_text()` 3곳과 `evals/dashboard.py` 1곳에 `encoding`이 없어 Windows 기본 인코딩에서 한글 JSON 읽기가 깨질 수 있습니다. `encoding="utf-8"` 추가로 끝납니다.
+6. **옛 평가 코드.** `evals/runner.py`, `compare.py`, `scorer.py`는 출처 검증 대기로 실행이 차단되어 커버리지가 0~30%입니다. 차단 경로(`--live` 거부, `pending_provenance` 거부)는 테스트가 있습니다. 지울지, 그대로 둘지만 정하면 됩니다.
+7. **인코딩 미지정.** `domain/models.py`의 `read_text()` 3곳에 `encoding`이 없어 Windows 기본 인코딩에서 한글 JSON 읽기가 깨질 수 있습니다. `encoding="utf-8"` 추가로 끝납니다.
 8. **프로세스 메모리 세션.** 단일 워커 전용이고 재시작하면 사라집니다. 시연 범위에서는 감수할 수 있어 서비스 전환 시점에 다시 봅니다.
 
 ## 해결된 항목

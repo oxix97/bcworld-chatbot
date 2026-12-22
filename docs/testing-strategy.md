@@ -6,14 +6,14 @@
 
 - 테스트 약 1,400개가 약 20초에 통과합니다. PR마다 CI에서 실행하고, 통과해야 `develop`과 `main`에 병합할 수 있습니다.
 - 분기 포함 커버리지는 `src`와 `evals` 합계 89%, `src/review_chatbot`만 보면 94%입니다.
-- `src/review_chatbot`에서 90%보다 낮은 모듈은 `ai/titles.py` 68%, `ui/draft.py` 81%, `ai/mock.py` 88%, `ui/home.py` 89%입니다.
-- `evals`에서는 실행이 차단된 옛 평가 실행기(`runner.py` 22%, `compare.py` 30%, `scorer.py` 7%, `dashboard.py` 0%)가 수치를 끌어내립니다.
+- `src/review_chatbot`에서 90%보다 낮은 모듈은 `ai/titles.py` 68%, `ai/mock.py` 88%입니다.
+- `evals`에서는 실행이 차단된 옛 평가 실행기(`runner.py` 22%, `compare.py` 30%, `scorer.py` 7%)가 수치를 끌어내립니다.
 - 웹(`web/src`)은 실행해 보는 자동 테스트가 없습니다. `npm run build`의 타입 검사와, `main.tsx` 소스 문자열을 대조하는 Python 테스트 파일 14개가 전부입니다.
 
 | 계층 | 위치 | 비고 |
 |---|---|---|
 | 단위 | `tests/unit/` | 서비스 규칙, 정책, 메모 나누기, 초안 문체, 배포 설정, PR 규칙 |
-| 통합 | `tests/integration/` | API, 핵심 흐름, Streamlit `AppTest`, Gemini 어댑터(`MockTransport`), 경계 정책, 웹 소스 대조 |
+| 통합 | `tests/integration/` | API, 핵심 흐름, Gemini 어댑터(`MockTransport`), 경계 정책, 웹 소스 대조 |
 | 경계·평가 | `tests/test_*.py` | 시연 예시 해시, KPI 검증과 집계, 기능 명세·결함 기록 문서 |
 | E2E | 없음 | 웹 화면 흐름은 수동 확인 |
 
@@ -44,7 +44,6 @@ uv run --with coverage coverage report
 | 웹 전체 흐름 | Playwright 1~2개 | 로컬 Mock API로 성과 → 역량 → 종합 → 확정 | 없음 → 스모크 |
 | `ai/titles.py` | 단위 | `fit_title`이 30자를 넘는 제목을 단어 단위로 줄이는 경로 | 68% → 95% |
 | `ai/mock.py` | 단위 | 목표 미달 답변을 원인·대응·계획에 차례로 채우는 경로 | 88% → 95% |
-| `ui/draft.py` | Streamlit `AppTest` | 제안 적용·유지, 표현 수정 제안, 직접 편집 | 81% → 85% |
 | `services/review.py` | 단위 | 역량에 연결된 업무를 합칠 때 연결 이동, 직접 편집한 본문의 근거가 부족해졌을 때 처리 | 94% → 95% |
 | `api.py` | 통합 | 세션 100개 초과 시 503, 응답 형식 오류 시 422, `/health` | 96% → 세 경로 확인 |
 | `policies/` | 단위, 표 기반 | 유지. 규칙을 고칠 때 사례 추가 | 98% → 95% 이상 유지 |
