@@ -128,3 +128,11 @@ def test_shortened_item_name_correction_through_api():
     send(client, "chat", "제가 가상 신청서 누락 5건을 정리했습니다.")
     entry, _ = first(send(client, "chat", "누락 3건으로 정정합니다."))
     assert "누락 3건" in entry["body"]
+
+
+def test_joined_action_and_count_through_api():
+    client = TestClient(app)
+    assert client.get(URL).status_code == 200
+    data = send(client, "chat", "제가 가상 신청서 40건을 점검해 누락 5건을 찾았습니다.")
+    entry, _ = first(data)
+    assert "누락 5건을 찾았습니다" in entry["body"]
