@@ -61,9 +61,33 @@ PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본�
 TEAM_ACTOR_RE = re.compile(
     r"(?:^|[\s,])(?:팀이|팀에서|팀은|팀원이|팀원들이|팀 공통)(?=\s|$)"
 )
+# TEAM_ACTOR_RE가 놓치는 다른 주어입니다. 본인 주어 없는 문장이 본인 행동이 되지 않게 합니다.
+OTHER_ACTOR = (
+    r"(?:(?:(?:팀|팀원|팀장|동료|선배|후배|파트장|부서|대리|과장|차장|부장|사원|주임|매니저"
+    r"|직원|인원|담당자|업체)(?:님)?(?:들)?(?:\s\S{1,3}\s?명)?|[가-힣]+\s?님)"
+    r"(?:\s(?:모두|전체|전원)(?:이|가|은|는|도)?|이|가|은|는|도|에서|에서는|께서|께서는)"
+    r"|우리(?:는|가))(?=\s)"
+)
+# '담당자가 놓친'·'담당자가 직접 적어 둔'처럼 주어 뒤가 꾸미는 꼴이면 꾸미는 절의 주어입니다.
+# 꾸미는 낱말 앞에는 목적어가 아닌 낱말 하나와 '~어/아' 낱말 하나까지 올 수 있습니다.
+# '은·는'으로 끝난 주어는 문장의 주어입니다.
+# shortcut: 끝 글자로만 봅니다. '동료가 어제 급한 요청을 …'·'팀장이 오래된 양식을 …'처럼 목적어 앞
+# 형용사도 꾸미는 절이 됩니다. 형태소 분석을 들이면 좁힙니다.
+NOT_MODIFYING = (
+    r"(?!(?:(?<=이)|(?<=가)|(?<=에서)|(?<=께서))"
+    r"(?:\s+\S+(?<![을를]))?(?:\s+\S*[어아해워와여려겨져쳐춰줘둬봐놔써켜혀꿔])?"
+    r"\s+\S*(?<!에)(?<!에서)(?<!로)[은는던한된친든쓴준낸온본둔린힌킨진긴꾼눈춘](?=\s))"
+)
+_TEAM_SUBJECT = r"(?:팀이|팀에서|팀은|팀원이|팀원들이)"
+_OTHER_SUBJECT_RE = re.compile(
+    rf"(?:^|[\s,])(?:{OTHER_ACTOR}|{_TEAM_SUBJECT}(?=\s)){NOT_MODIFYING}"
+)
+_OWN_SUBJECT = r"(?:내가|나는|제가|저는|본인이|피평가자(?:가|는|도))(?=\s)"
+_OWN_SUBJECT_RE = re.compile(rf"(?:^|[\s,]){_OWN_SUBJECT}")
 _ACTOR_SPLIT_RE = re.compile(
     r"(?:(?<=고)|(?<=며)|(?<=는데)|(?<=지만)|(?<=으나))\s+"
-    r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
+    rf"(?=(?:{_OWN_SUBJECT}|{_TEAM_SUBJECT}{NOT_MODIFYING}"
+    rf"|{OTHER_ACTOR}{NOT_MODIFYING}))"
 )
 # 나눈 앞 절이 '…했고'·'…하고'로 끊기지 않게 끝맺습니다(#203·#207).
 # 과거형 글자: 받침 ㅆ(종성 20)인 음절. '있'·'겠'은 뺍니다.
@@ -232,14 +256,24 @@ def close_clauses(clauses: list[str], sentence: str) -> list[str]:
     return [_OPEN_PAST_RE.sub(r"\1습니다.", c) for c in clauses]
 
 
+def names_other(text: str) -> bool:
+    """팀이나 다른 사람이 주어이면 참입니다. 꾸미는 말에만 나오면 거짓입니다."""
+    return bool(_OTHER_SUBJECT_RE.search(text))
+
+
+def names_own(text: str) -> bool:
+    """셀프 주어나 피평가자 주어가 있으면 참입니다."""
+    return bool(_OWN_SUBJECT_RE.search(text))
+
+
 def split_actor_clauses(text: str) -> list[str]:
-    """한 문장에 팀 주어와 개인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
+    """한 문장에 다른 사람의 주어와 본인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
     clauses: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
         part = sentence.strip()
         if not part:
             continue
-        if TEAM_ACTOR_RE.search(part) and PERSONAL_ACTOR_RE.search(part):
+        if names_other(part) and names_own(part):
             pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
             clauses.extend(close_clauses(pieces, part))
         else:
@@ -336,8 +370,12 @@ _TOPIC_MODIFIER_END_RE = re.compile(rf"(?:^|\s){ROLE_MODIFIER_WORDS}$")
 def _plain_topic(match: re.Match) -> bool:
     head = match.group(1).strip()
     cut = match.string[match.start(1) : match.end(1) + 1]
+    # 다른 주어와 본인 주어가 섞인 줄은 주어가 든 앞부분을 주제로 떼지 않습니다(#211).
+    topic = match.string[: match.start(2)]
+    mixed = names_other(match.string) and names_own(match.string)
     return not (
-        _TOPIC_ACTOR_RE.match(head)
+        (mixed and (names_other(topic) or names_own(topic)))
+        or _TOPIC_ACTOR_RE.match(head)
         or ROLE_MODIFIER.match(head)
         or _TOPIC_MODIFIER_END_RE.search(cut)
     )
@@ -478,15 +516,18 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     result_parts: list[str] = []
     shortfall_texts: list[str] = []
 
+    # 다른 사람만 나오는 줄은 그대로 둡니다. 본인 주어와 섞인 줄의 다른 사람 절만 팀 행동으로 옮깁니다(#211).
+    has_own = names_own(content)
     after_result = False
     for clause in clauses:
         follows_result, after_result = after_result, False
         if downward and (support := evaluator_support(clause)):
             team_parts.append(support)
             continue
-        has_team =bool(TEAM_ACTOR_RE.search(clause))
         has_personal = bool(PERSONAL_ACTOR_RE.search(clause))
-        if has_team and not has_personal:
+        if (TEAM_ACTOR_RE.search(clause) and not has_personal) or (
+            has_own and names_other(clause) and not names_own(clause)
+        ):
             team_parts.append(clause)
             continue
 
