@@ -4,6 +4,7 @@ import re
 from typing import TypedDict
 
 from ..ai.schemas import Draft
+from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
 from .questions import is_shortfall, shortfall_values
 from .writing import (
     formal,
@@ -32,8 +33,9 @@ _SLOT_CLAUSE_RE = re.compile(CLAUSE_RE.pattern + r"|(?:바꿔|바꾸고|고쳐|�
 # 분할이 끝맺음을 바꾼 같은 절('적용해' → '적용했습니다.')을 알아보려고 떼는 종결입니다.
 _CLAUSE_END = re.compile(r"\s*(?:했습니다|하였습니다|바꿨습니다|고쳤습니다|했음|함)?\.?$")
 _TITLE_FRAGMENT = re.compile(
-    r"[했였었았]|(?:해|하여|하며|하고|아서|어서|는데|지만|으나|은|는|에는)$"
+    r"[했였었았]|(?:해|해서|하여|하며|하고|아서|어서|는데|지만|으나|은|는|에는)$"
 )
+_BULLET = re.compile(r"^(?:[-*•·]|\d+[.)])\s+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
@@ -96,11 +98,25 @@ def plan_sentence(sentence: str) -> str:
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 
+def _written_name(x) -> str:
+    """원문이 행위자·꾸밈말을 뺀 '제목 목표'로 시작할 때만 제목을 업무명으로 씁니다(#156).
+
+    제목은 첫 문장의 행동으로 만들거나 기간을 지운 것일 수 있어 그대로 믿지 않습니다."""
+    if not x.title or _TITLE_FRAGMENT.search(x.title):
+        return ""
+    head = _BULLET.sub("", x.source_quote.strip())
+    while True:
+        updated = ROLE_MODIFIER.sub("", ACTOR_PREFIX.sub("", head))
+        if updated == head:
+            break
+        head = updated
+    return x.title if re.match(rf"{re.escape(x.title)}\s*목표", head) else ""
+
+
 def subject(x) -> str:
     """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무·제목에서 찾습니다."""
-    # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156). 문장에서 잘린 제목은 쓰지 않습니다.
-    title = "" if _TITLE_FRAGMENT.search(x.title) else x.title
-    for source in (x.situation, x.task, title):
+    # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156).
+    for source in (x.situation, x.task, _written_name(x)):
         sentences = _sentences(source)
         if not sentences:
             continue

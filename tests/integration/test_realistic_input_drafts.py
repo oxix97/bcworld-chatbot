@@ -229,3 +229,55 @@ def test_sentence_after_before_after_line_stays_an_activity(memo):
     data = _send(client, "import", memo)
     assert "발송" in _experience(data)["action"]
     assert "발송" in _body(data)
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        "제출 안내 메일을 정리했습니다. 법인카드 증빙 제출률 목표 95%, 실적 88%로 미달했습니다.",
+        "- 거래처 연락처를 정리함. 미수금 회수 목표 12건, 실적 8건으로 미달.",
+        "지난 분기의 교육 이수 목표 30명, 실적 21명으로 미달. 교육 자료를 배포함.",
+        "2분기까지 계약 갱신 목표 30건, 실적 21건으로 미달. 계약 목록을 갱신함.",
+        "1월부터 3월까지 신규 계약 목표 30건, 실적 21건으로 미달. 제안서를 배포함.",
+        "2025년에 진행한 신규 계약 목표 30건, 실적 21건으로 미달. 제안서를 배포함.",
+        "3월 말까지 재고 정리 목표 30건, 실적 21건으로 미달. 재고표를 갱신함.",
+    ],
+)
+def test_work_name_that_was_not_written_before_the_goal_is_not_used(memo):
+    client = TestClient(app)
+    client.get(URL)
+    assert _body(_send(client, "import", memo)).startswith("목표 ")
+
+
+def test_merged_lines_do_not_borrow_the_other_line_title():
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(
+        client,
+        "import",
+        "- 거래처 연락처를 정리함.\n- 미수금 회수 목표 12건, 실적 8건으로 미달.",
+    )
+    first, second = (item["id"] for item in data["imports"])
+    res = client.post(URL, json={"key": P[0], "op": "merge", "text": second, "source": first})
+    assert _body(res.json()).startswith("목표 ")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- 제가 맡은 가상 반품 처리 목표 30건, 실적 22건으로 미달.",
+        "1. 피평가자가 담당한 반품 처리 목표 30건, 실적 22건으로 미달.",
+    ],
+)
+def test_actor_and_modifier_before_the_work_name_are_allowed(line):
+    client = TestClient(app)
+    client.get(URL)
+    assert _body(_send(client, "import", line)).startswith("반품 처리 목표 ")
+
+
+@pytest.mark.parametrize("head", ["실적이 부진해", "인력이 부족해서"])
+def test_reason_written_right_before_the_goal_is_not_a_work_name(head):
+    client = TestClient(app)
+    client.get(URL)
+    data = _send(client, "import", f"{head} 목표 10건, 실적 7건으로 미달.")
+    assert _body(data).startswith("목표 ")
