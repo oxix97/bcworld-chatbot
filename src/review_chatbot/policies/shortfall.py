@@ -27,6 +27,8 @@ CLAUSE_RE = re.compile(
     r"(?<=[가-힣])(?<!을 위)(?<!를 위)(?<!을 통)(?<!를 통)(?<!에 대)(?<!에 관)(?<!로 인)"
     r"(?:하고|해|하여)\s+"
 )
+# 분할이 행동 절을 끝맺을 때 없애는 연결 어미까지, 겹침을 비교할 때만 더 나눕니다.
+_SLOT_CLAUSE_RE = re.compile(CLAUSE_RE.pattern + r"|(?:바꿔|바꾸고|고쳐|배포한 뒤)\s+")
 # 분할이 끝맺음을 바꾼 같은 절('적용해' → '적용했습니다.')을 알아보려고 떼는 종결입니다.
 _CLAUSE_END = re.compile(r"\s*(?:했습니다|하였습니다|바꿨습니다|고쳤습니다|했음|함)?\.?$")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -132,17 +134,22 @@ def downward_plan(sentence: str) -> str:
 
 def _activities(x) -> list[str]:
     """본인 행동 중 원인·대응·계획에 아직 들지 않은 절입니다(#156)."""
-    used = (x.cause, x.response, x.plan)
+    def stem(clause: str) -> str:
+        return _CLAUSE_END.sub("", clause.strip())
 
-    def covered(clause: str) -> bool:
-        stem = _CLAUSE_END.sub("", clause.strip())
-        return any(stem in slot for slot in used)
+    # 짧은 활동('확인함')이 다른 문장의 일부로 보이지 않게 절 전체가 같을 때만 겹침입니다.
+    used = {
+        stem(clause)
+        for slot in (x.cause, x.response, x.plan)
+        for sentence in _sentences(slot)
+        for clause in _SLOT_CLAUSE_RE.split(sentence)
+    }
 
     kept: list[str] = []
     for sentence in _sentences(x.action):
         clauses = CLAUSE_RE.split(sentence)
         rest = [c if i == len(clauses) - 1 else f"{c}함" for i, c in enumerate(clauses)]
-        rest = [c for c in rest if not covered(c)]
+        rest = [c for c in rest if stem(c) not in used]
         if len(rest) == len(clauses):
             rest = [sentence]
         kept += [polite_sentence(polite(c)) for c in rest]

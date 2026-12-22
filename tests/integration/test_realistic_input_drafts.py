@@ -1,10 +1,12 @@
 """실무 문체 가상 입력에서 빠지거나 거절되던 사실(#156)."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from review_chatbot.ai.mock import MockAIClient
 from review_chatbot.api import app
 from review_chatbot.domain.models import Experience, P
+from review_chatbot.policies import shortfall
 
 URL = "/api/review"
 COLLECT = (
@@ -122,3 +124,45 @@ def test_before_after_line_is_a_result_and_gets_a_performance_slot():
     first = _experience(data)
     assert first["action"] == ""
     assert "5영업일" in first["result"]
+
+
+@pytest.mark.parametrize(
+    ("action", "cause"),
+    [
+        ("확인함.", "원인은 거래처 확인 지연이었습니다."),
+        ("결과를 공유했습니다.", "원인은 결과를 공유하는 절차의 부족이었습니다."),
+        ("회수 일정을 확인해 안내함.", "원인은 회수 일정을 확인하지 못한 것이었습니다."),
+        ("함.", "원인은 인력 부족이었습니다."),
+    ],
+)
+def test_short_activity_is_not_treated_as_part_of_another_sentence(action, cause):
+    x = Experience(goal="10", actual="7", unit="건", action=action, cause=cause)
+    labels = [label for label, _ in shortfall.draft_parts(x)]
+    assert labels == ["목표·실적", None, "원인"]
+
+
+def test_clause_rewritten_by_the_splitter_is_not_repeated():
+    x = Experience(
+        goal="10",
+        actual="7",
+        unit="건",
+        action="제가 안내 문구를 바꿨습니다.",
+        response="제가 안내 문구를 바꿔 문의를 줄임",
+    )
+    labels = [label for label, _ in shortfall.draft_parts(x)]
+    assert labels == ["목표·실적", "대응"]
+
+
+def test_downward_activities_name_the_evaluee_once():
+    x = Experience(
+        goal="10",
+        actual="7",
+        unit="건",
+        action="제가 일정을 관리함. 회의를 진행했습니다.",
+        empty_response=True,
+    )
+    parts = shortfall.draft_parts(x, downward=True)
+    assert parts[1:] == [
+        (None, "피평가자는 일정을 관리했습니다."),
+        (None, "회의를 진행했습니다."),
+    ]
