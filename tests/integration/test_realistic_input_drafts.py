@@ -336,3 +336,20 @@ def test_downward_pasted_sentence_with_another_subject_is_left_as_written():
     _send(client, "stage", "하향 1차")
     data = _send(client, "import", "- 신규 계약: 목표 40건, 실적 31건으로 미달. 고객사가 예산을 줄임.")
     assert "피평가자는 고객사가" not in _body(data)
+
+
+@pytest.mark.parametrize(
+    ("first", "answer"),
+    [
+        ("미이수자에게 안내 메일을 보냈습니다.", "제가 미이수자에게 안내 메일을 보냈습니다."),
+        ("미이수자에게 안내 메일을 보냄.", "미이수자에게 안내 메일을 보냈습니다."),
+    ],
+)
+def test_activity_repeated_as_the_response_answer_is_written_once(first, answer):
+    client = TestClient(app)
+    client.get(URL)
+    op = "import" if first.endswith("보냄.") else "chat"
+    _send(client, op, f"교육 이수율 목표 90%, 실적 72%로 미달. {first}")
+    data = _chat(client, "참석 인력이 부족했습니다.", answer)
+    assert _body(data).count("안내 메일을 보") == 1
+    assert "대응" in [s["label"] for s in data["draft_segments"][P[0]]]

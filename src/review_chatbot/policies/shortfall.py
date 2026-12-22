@@ -36,6 +36,15 @@ _CLAUSE_END = re.compile(r"\s*(?:했습니다|하였습니다|바꿨습니다|�
 _TITLE_FRAGMENT = re.compile(
     r"[했였었았]|(?:해|해서|하여|하며|하고|아서|어서|는데|지만|으나|은|는|에는)$"
 )
+# 명사형('보냄')과 말로 한 과거형('보냈습니다')을 같은 절로 비교합니다.
+_PAST_TO_NOUN = (
+    ("냈습니다", "냄"),
+    ("렸습니다", "림"),
+    ("웠습니다", "움"),
+    ("쳤습니다", "침"),
+    ("았습니다", "음"),
+    ("었습니다", "음"),
+)
 _BULLET = re.compile(r"^(?:[-*•·]|\d+[.)])\s+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
@@ -157,7 +166,10 @@ def downward_plan(sentence: str) -> str:
 def _activities(x) -> list[str]:
     """본인 행동 중 원인·대응·계획에 아직 들지 않은 절입니다(#156)."""
     def stem(clause: str) -> str:
-        return _CLAUSE_END.sub("", clause.strip())
+        text = _CLAUSE_END.sub("", strip_actor(clause))
+        for past, noun in _PAST_TO_NOUN:
+            text = text.replace(past, noun)
+        return text
 
     # 짧은 활동('확인함')이 다른 문장의 일부로 보이지 않게 절 전체가 같을 때만 겹침입니다.
     used = {
