@@ -65,6 +65,7 @@ class LLMClient:
         system = DOWNWARD_SYSTEM if stage in DOWNWARD_STAGES else SYSTEM
         if guard(text) == "MASK":
             raise ValueError("민감정보를 제거하세요.")
+        wire = wire_schema(schema)
         start = monotonic()
         try:
             with httpx.Client(
@@ -82,7 +83,7 @@ class LLMClient:
                         system=system + "\n" + task,
                         text=text,
                         schema_name=schema.__name__,
-                        schema=wire_schema(schema),
+                        schema=wire,
                     )
                     started = monotonic()
                     status = "transport_error"

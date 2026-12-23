@@ -34,7 +34,8 @@ class GeminiProvider:
 
     def read(self, data: dict) -> Reply:
         usage = data.get("usageMetadata", {})
-        candidate = data["candidates"][0]
+        # 질문이 차단되면 candidates 없이 promptFeedback만 옵니다.
+        candidate = (data.get("candidates") or [{}])[0]
         complete = candidate.get("finishReason") == "STOP"
         # 잘린 답변에는 content가 없을 수 있습니다.
         parts = candidate["content"]["parts"] if complete else []
