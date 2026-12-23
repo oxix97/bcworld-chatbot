@@ -6,6 +6,7 @@ from provider_fakes import GptShapeProvider
 
 from review_chatbot import api
 from review_chatbot.ai.config import Settings, create_client
+from review_chatbot.ai.providers.base import Reply
 
 ANSWER = {
     "type": "message",
@@ -28,15 +29,6 @@ def test_config(monkeypatch):
     assert result.json()["provider"] == "mock"
     assert result.json()["model"] == "Mock AI"
     assert result.json()["level"] is None
-
-
-def test_settings_override(monkeypatch):
-    monkeypatch.setenv("AI_PROVIDER", "gemini")
-    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
-    monkeypatch.setenv("AI_THINKING_LEVEL", "low")
-    settings = Settings.load()
-    assert settings.level == "low" and settings.provider == "gemini"
-    assert "test-only" not in repr(settings)
 
 
 def test_gpt_shape_request():
@@ -93,6 +85,21 @@ def test_gpt_shape_subtracts_reasoning_tokens():
         203,
         832,
     )
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [None, {"input_tokens": 0, "output_tokens": 0, "output_tokens_details": None}],
+)
+@pytest.mark.parametrize(
+    "status,output,text,complete",
+    [("completed", [ANSWER], "답변", True), ("incomplete", [], "", False)],
+)
+def test_gpt_shape_reads_null_usage(usage, status, output, text, complete):
+    reply = GptShapeProvider().read(
+        {"status": status, "output": output, "usage": usage}
+    )
+    assert reply == Reply(text, complete, 0, 0, 0)
 
 
 @pytest.mark.parametrize(

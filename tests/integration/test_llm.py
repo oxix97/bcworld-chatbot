@@ -181,6 +181,25 @@ def test_cut_off_answer_keeps_state():
     rejected_answer_keeps_state(FAKE.cut_off(), "중단")
 
 
+def test_cut_off_answer_still_counts_tokens():
+    ai = client_for(FAKE.cut_off())
+    with pytest.raises(ProviderError, match="중단"):
+        ai.ask("test", {}, Message)
+    tokens = ("input_tokens", "output_tokens", "thinking_tokens")
+    assert [ai.usage[name] for name in tokens] == [10, 4, 2]
+
+
+def test_schema_error_is_not_reported_as_bad_answer(monkeypatch):
+    def broken(_):
+        raise KeyError("properties")
+
+    monkeypatch.setattr(llm, "wire_schema", broken)
+    ai = client_for()
+    with pytest.raises(KeyError):
+        ai.ask("test", {}, Message)
+    assert ai.usage["attempts"] == 0
+
+
 def test_overloaded_status_is_retried(monkeypatch):
     monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     ai = client_for(529, {"body": "원인 분석이 구체적입니다."})

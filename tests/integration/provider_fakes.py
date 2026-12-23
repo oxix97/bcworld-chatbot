@@ -48,8 +48,9 @@ class GptShapeProvider:
         complete = data["status"] == "completed" and not any(
             part["type"] == "refusal" for part in content
         )
-        usage = data.get("usage", {})
-        thinking = usage.get("output_tokens_details", {}).get("reasoning_tokens", 0)
+        usage = data.get("usage") or {}
+        details = usage.get("output_tokens_details") or {}
+        thinking = details.get("reasoning_tokens", 0)
         return Reply(
             text="".join(p["text"] for p in content if p["type"] == "output_text")
             if complete
@@ -90,7 +91,15 @@ class GeminiFake:
 
     def cut_off(self):
         return httpx.Response(
-            200, json={"candidates": [{"finishReason": "MAX_TOKENS"}]}
+            200,
+            json={
+                "candidates": [{"finishReason": "MAX_TOKENS"}],
+                "usageMetadata": {
+                    "promptTokenCount": 10,
+                    "candidatesTokenCount": 4,
+                    "thoughtsTokenCount": 2,
+                },
+            },
         )
 
     def sent(self, req):
@@ -132,7 +141,18 @@ class GptShapeFake:
         )
 
     def cut_off(self):
-        return httpx.Response(200, json={"status": "incomplete", "output": []})
+        return httpx.Response(
+            200,
+            json={
+                "status": "incomplete",
+                "output": [],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 6,
+                    "output_tokens_details": {"reasoning_tokens": 2},
+                },
+            },
+        )
 
     def sent(self, req):
         body = json.loads(req.content)

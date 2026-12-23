@@ -1,11 +1,13 @@
 """제공자와 무관한 AI 설정 이름을 확인합니다. 개발자의 .env는 읽지 않습니다(#228)."""
 
 import os
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
 from review_chatbot.ai.config import Settings
+from review_chatbot.ai.providers import PROVIDERS
 
 
 @pytest.fixture(autouse=True)
@@ -60,9 +62,31 @@ def test_key_of_unselected_provider_is_not_read(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "name,key,model",
+    [
+        ("gemini", "fake-gemini-key", "gemini-3.6-flash"),
+        ("other", "fake-other-key", "other-model"),
+    ],
+)
+def test_selected_provider_decides_key_and_model(monkeypatch, name, key, model):
+    other = SimpleNamespace(
+        name="other", key_env="OTHER_API_KEY", default_model="other-model"
+    )
+    monkeypatch.setitem(PROVIDERS, "other", other)
+    settings = load(
+        monkeypatch,
+        AI_PROVIDER=name,
+        GEMINI_API_KEY="fake-gemini-key",
+        OTHER_API_KEY="fake-other-key",
+    )
+    assert settings.key.get_secret_value() == key
+    assert settings.model == model
+
+
+@pytest.mark.parametrize(
     "kwargs",
     [
-        {"provider": "gpt"},
+        {"provider": "unknown"},
         {"provider": "Gemini"},
         {"model": "a/b"},
         {"fallback": "a b"},

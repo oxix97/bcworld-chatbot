@@ -60,6 +60,14 @@ def test_cut_off_answer_without_content():
     assert (reply.complete, reply.text, reply.input_tokens) == (False, "", 10)
 
 
+def test_blocked_prompt_without_candidates():
+    data = {
+        "promptFeedback": {"blockReason": "SAFETY"},
+        "usageMetadata": {"promptTokenCount": 10, "thoughtsTokenCount": 3},
+    }
+    assert GEMINI.read(data) == Reply("", False, 10, 0, 3)
+
+
 def test_missing_usage_counts_as_zero():
     reply = GEMINI.read(
         {"candidates": [{"finishReason": "STOP", "content": {"parts": []}}]}
