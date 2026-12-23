@@ -1,11 +1,13 @@
 """Keep regression runs offline even when the developer has enabled Gemini."""
 
 import os
+from datetime import date
 
 import httpx
 import pytest
 
 from review_chatbot import api
+from review_chatbot.ai import llm
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.providers import PROVIDERS
 
@@ -24,3 +26,4 @@ def offline(monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse_request)
     monkeypatch.setattr(api, "settings", Settings())
     api.sessions.clear()
+    llm.daily.update(day=date.min, sent=0)
