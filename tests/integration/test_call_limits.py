@@ -76,6 +76,13 @@ def test_timed_out_call_shows_connection_message():
     assert ai.usage["attempts"] == 1
 
 
+def test_whole_limit_is_passed_to_transport():
+    """빠지면 httpx 기본값인 5초가 적용돼 느린 정상 답변도 실패합니다."""
+    sent, handler = recorder()
+    client_for(handler).ask("test", {}, Message)
+    assert sent[0].extensions["timeout"]["read"] == pytest.approx(20, abs=1)
+
+
 def test_no_retry_when_wait_exceeds_remaining_time(monkeypatch):
     monkeypatch.setattr(llm, "sleep", lambda _: pytest.fail("기다리면 안 됩니다."))
     sent, handler = recorder(503, 503)
@@ -158,7 +165,17 @@ def test_day_changes_at_korean_midnight(monkeypatch, now, day):
     assert llm.today() == day
 
 
-def test_parallel_sessions_never_exceed_daily_limit():
+class SlowDict(dict):
+    """읽기와 쓰기 사이를 벌려, 잠금이 없으면 한도를 넘게 합니다."""
+
+    def __getitem__(self, key):
+        value = super().__getitem__(key)
+        time.sleep(0.005)
+        return value
+
+
+def test_parallel_sessions_never_exceed_daily_limit(monkeypatch):
+    monkeypatch.setattr(llm, "daily", SlowDict(llm.daily))
     sent, handler = recorder()
 
     def call(_):

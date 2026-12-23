@@ -53,7 +53,8 @@ def test_failed_chat_returns_to_its_item():
     act = source[source.index("async function act(") :]
     failed = act[act.index("catch (err)") : act.index("finally")]
     # go가 입력창과 안내를 비우므로 이 순서여야 합니다.
-    steps = ['if (op === "chat") {', "go(k);", "type(text);", "msg((err as Error).message);"]
+    # 예시 버튼으로 보낸 때에도 쓰던 글을 지키도록 보낸 글이 아니라 입력창의 글을 되돌립니다.
+    steps = ['if (op === "chat") {', "go(k);", "type(input);", "msg((err as Error).message);"]
     positions = [failed.index(step) for step in steps]
     assert positions == sorted(positions)
 

@@ -2,6 +2,9 @@
 
 실제 전송기의 handle_request를 가짜 함수로 바꾸므로 외부 요청은 없습니다."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -73,9 +76,22 @@ def test_server_start_decides_client(monkeypatch, left_out):
     assert provider == ("mock" if left_out else "gemini")
 
 
-def test_import_alone_stays_mock(monkeypatch):
-    turn_on(monkeypatch)
-    assert TestClient(api.app).get(URL).json()["provider"] == "mock"
+def test_import_alone_stays_mock():
+    """conftest.py가 api.settings를 되돌리므로 별도 프로세스에서 확인합니다."""
+    code = """
+from review_chatbot.ai import config
+config.dotenv_values = lambda *args, **kwargs: {}  # .env를 읽지 않게 먼저 막습니다.
+from review_chatbot import api
+print(api.settings.live_ready, config.Settings.load().live_ready)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, **LIVE},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.split() == ["False", "True"]
 
 
 def test_start_log_names_missing_setting_only(monkeypatch, caplog):
@@ -175,6 +191,16 @@ def test_failure_keeps_review_and_never_uses_mock(monkeypatch, failure):
         assert message in response.json()["detail"]
         assert bool(sent) is bool(handler)
         assert client.get(URL).json()["review"] == before
+
+
+def test_redirect_is_not_followed(monkeypatch):
+    """따라가면 다른 주소로 키가 전달됩니다."""
+    location = {"Location": "https://other.invalid/"}
+    sent = answer_with(monkeypatch, lambda _: httpx.Response(307, headers=location))
+    client = llm.create_client(Settings(live=True, provider="gemini", key="test-only"))
+    with pytest.raises(ProviderError):
+        client.ask("test", {}, Message)
+    assert len(sent) == 1
 
 
 def test_health_reveals_nothing(monkeypatch):

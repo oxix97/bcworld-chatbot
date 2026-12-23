@@ -157,6 +157,17 @@ def test_misplaced_key_is_rejected_without_showing_it(monkeypatch, name):
     assert "AIzaFakeKeyFakeKey0123" not in str(error.value)
 
 
+@pytest.mark.parametrize("extra", ["\u200b", " ", "\n", "\r\n", "\t", "가"])
+def test_key_with_uncopyable_character_is_rejected(monkeypatch, extra):
+    with pytest.raises(ValidationError, match="API 키") as error:
+        load(
+            monkeypatch,
+            AI_PROVIDER="gemini",
+            GEMINI_API_KEY=f"AIzaFake{extra}Key0123",
+        )
+    assert "AIzaFake" not in str(error.value) and "Key0123" not in str(error.value)
+
+
 def test_environment_wins_over_file(monkeypatch):
     monkeypatch.setattr(
         "review_chatbot.ai.config.dotenv_values",

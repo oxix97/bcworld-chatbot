@@ -1255,5 +1255,5 @@ def test_kpi_eval_never_loads_settings(kpi, monkeypatch):
         "review_chatbot.ai.config.dotenv_values",
         lambda *a, **k: pytest.fail("평가 도구가 설정 파일을 읽으면 안 됩니다."),
     )
-    report, _ = kpi.evaluate_v2("first_test")
-    assert report["rows"]
+    for report, _ in (kpi.evaluate(), kpi.evaluate_v2("first_test")):
+        assert report["rows"]
