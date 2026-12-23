@@ -105,7 +105,8 @@ export type Data = {
     experiences: Record<string, Experience>;
     reference?: string;
   };
-  provider: "mock" | "gemini";
+  provider: string;
+  provider_name?: string;
   model: string;
   level: string | null;
   usage: {
