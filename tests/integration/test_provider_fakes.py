@@ -5,7 +5,8 @@ from fastapi.testclient import TestClient
 from provider_fakes import GptShapeProvider
 
 from review_chatbot import api
-from review_chatbot.ai.config import Settings, create_client
+from review_chatbot.ai.config import Settings
+from review_chatbot.ai.llm import create_client
 from review_chatbot.ai.providers.base import Reply
 
 ANSWER = {

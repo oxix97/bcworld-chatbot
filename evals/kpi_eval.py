@@ -384,6 +384,7 @@ def evaluate():
         patch.object(api, "sessions", {}),
         patch.object(api, "pending", set()),
         patch.object(api, "settings", Settings()),
+        patch.object(Settings, "load", Settings),
         patch.object(api, "create_client", side_effect=lambda _: MockAIClient()),
     ):
         rows = [play(case)[0] for case in completion]
@@ -694,6 +695,7 @@ def evaluate_v2(name):
         patch.object(api, "sessions", {}),
         patch.object(api, "pending", set()),
         patch.object(api, "settings", Settings()),
+        patch.object(Settings, "load", Settings),
         patch.object(api, "create_client", side_effect=lambda _: MockAIClient()),
     ):
         played = [(case, *play_v2(case)) for case in cases]

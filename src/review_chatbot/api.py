@@ -1,3 +1,5 @@
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
@@ -9,7 +11,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .ai.config import ProviderError, Settings, create_client
+from .ai.config import ProviderError, Settings
+from .ai.llm import create_client
+from .ai.providers import PROVIDERS
 from .domain.models import (
     ALL_COMPETENCIES,
     IMPORT_SLOTS,
@@ -23,8 +27,34 @@ from .domain.models import (
 from .examples import examples_for
 from .services.review import ReviewService, RoleChangeLocked
 
-app = FastAPI()
+# 앱의 INFO 로그는 서버 화면에 나오지 않아 uvicorn의 로그로 남깁니다.
+server_log = logging.getLogger("uvicorn.error")
 settings = Settings()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """설정은 서버가 시작될 때만 읽습니다. 모듈을 불러오기만 하면 Mock입니다."""
+    global settings
+    settings = Settings.load()
+    if settings.live_ready:
+        server_log.info(
+            "외부 AI 전송 켜짐: %s · %s · %s",
+            PROVIDERS[settings.provider].label,
+            settings.model,
+            settings.level,
+        )
+    elif settings.live:
+        server_log.warning(
+            "AI_LIVE가 켜져 있지만 %s 설정이 없어 Mock으로 동작합니다.",
+            ", ".join(settings.missing),
+        )
+    else:
+        server_log.info("Mock으로 동작합니다. 외부로 전송하지 않습니다.")
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 pending: set[str] = set()
 
 

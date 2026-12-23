@@ -25,6 +25,8 @@ def wire_schema(model: type[BaseModel]) -> dict[str, object]:
             "items": NamedNote.model_json_schema(),
         }
         del schema["$defs"]["CompetencyNote"]
+        if not schema["$defs"]:
+            del schema["$defs"]
     _apply_common_rules(schema)
     return schema
 

@@ -1248,3 +1248,12 @@ def test_v3_packet_shows_last_notice_for_every_case_without_answers(kpi):
     allowed = {"sample_id", "case_type", "role", "input", "output", "notice", "stage", "reference"}
     assert all(set(item) <= allowed for item in packet)
     assert all("notice" not in row for row in report["rows"])
+
+
+def test_kpi_eval_never_loads_settings(kpi, monkeypatch):
+    monkeypatch.setattr(
+        "review_chatbot.ai.config.dotenv_values",
+        lambda *a, **k: pytest.fail("평가 도구가 설정 파일을 읽으면 안 됩니다."),
+    )
+    for report, _ in (kpi.evaluate(), kpi.evaluate_v2("first_test")):
+        assert report["rows"]

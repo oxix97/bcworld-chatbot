@@ -76,6 +76,11 @@ def test_competencies_are_sent_as_named_list():
     assert "CompetencyNote" not in schema.get("$defs", {})
 
 
+def test_empty_definitions_are_not_sent():
+    assert "$defs" not in wire_schema(Analysis)
+    assert "$defs" in wire_schema(SplitResult)
+
+
 def test_every_competency_round_trips():
     notes = read_answer(
         answer([item(k, f"{k} 근거", f"{k} 문안") for k in C]), Analysis

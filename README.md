@@ -38,7 +38,7 @@
 
 ## 지키는 원칙
 
-- **외부 모델로 보내지 않습니다.** 웹은 로컬 Mock으로만 동작합니다. 환경 설정이나 실행 옵션으로 외부 모델을 켤 수 없습니다.
+- **기본 설정은 외부 모델로 보내지 않습니다.** 공개 사이트와 기본 설정은 로컬 Mock으로 동작합니다. 로컬에서 [전송 조건](docs/gemini.md)을 모두 설정했을 때만 Gemini로 보냅니다.
 - **등급은 사람이 고릅니다.** AI는 등급을 추천하거나 판정하지 않습니다.
 - **입력한 근거로만 씁니다.** 초안의 숫자, 단위, 기간을 입력한 근거와 대조하고, 근거를 찾지 못하면 거절합니다. 모든 의미 오류를 자동으로 가려내지는 못합니다.
 - **먼저 걸러냅니다.** 민감정보, 등급 요청, 허위 작성 요청이 감지되면 초안을 만들기 전에 막습니다.
@@ -106,7 +106,7 @@ uv run uvicorn review_chatbot.api:app --host 127.0.0.1 --port 8520 --no-access-l
 
 브라우저에서 `http://127.0.0.1:8520/`에 접속합니다. API 문서는 `http://127.0.0.1:8520/docs`에서 확인할 수 있습니다.
 
-- 키 없이 로컬 Mock으로 동작합니다. 현재 [외부 모델 전송 경계](docs/gemini.md)는 설정값과 무관하게 적용됩니다.
+- 키 없이 로컬 Mock으로 동작합니다. 외부 모델은 [환경 변수](#환경-변수) 세 가지를 모두 설정했을 때만 켜집니다.
 - 화면이 나오지 않고 404가 뜨면 웹을 빌드한 뒤 서버를 다시 시작합니다. 서버는 시작할 때 `web/dist`가 있어야 화면을 제공합니다.
 - Python 코드를 고치면 서버를 다시 시작합니다.
 - `Ctrl+C`로 종료합니다. 종료하면 작성 내용이 사라집니다.
@@ -125,7 +125,23 @@ npm --prefix web run dev
 
 ### 환경 변수
 
-[.env.example](.env.example)의 `AI_PROVIDER`, `AI_MODEL`, `AI_FALLBACK_MODEL`, `AI_THINKING_LEVEL`, `GEMINI_API_KEY`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`는 설정 형식을 보여주는 값입니다. 앱은 이 값과 무관하게 Mock으로 동작하므로 `.env` 없이 실행할 수 있습니다.
+설정이 없으면 Mock이므로 `.env` 없이 실행할 수 있습니다. 아래 세 가지가 모두 있을 때만 Gemini로 전송합니다. 값은 [.env.example](.env.example)을 참고해 프로젝트 최상위의 `.env`나 환경변수에 넣고, 서버를 다시 시작합니다.
+
+- `AI_LIVE=true`
+- `AI_PROVIDER=gemini`
+- `GEMINI_API_KEY`: 결제가 연결된 프로젝트의 키. `.env`에만 넣고 저장소, 이슈, 채팅에 적지 않습니다.
+
+| 변수 | 기본값 | 내용 |
+|---|---|---|
+| `AI_MODEL` | `gemini-3.6-flash` | 사용할 모델 |
+| `AI_FALLBACK_MODEL` | 없음 | 요청이 많다는 응답(429)을 받으면 한 번 바꿔 시도할 모델 |
+| `AI_THINKING_LEVEL` | `medium` | 추론 수준(`minimal`, `low`, `medium`, `high`) |
+| `AI_TIMEOUT_SECONDS` | `20` | 재시도와 대기를 포함한 전체 제한 시간 |
+| `AI_MAX_RETRIES` | `2` | 다시 시도하는 횟수(0~3) |
+| `AI_SESSION_LIMIT` | `40` | 리뷰 하나에서 보낼 수 있는 요청 수 |
+| `AI_DAILY_LIMIT` | `500` | 서버 전체에서 하루(한국 시간)에 보낼 수 있는 요청 수 |
+
+실제 Gemini로 대화, 수정, 피드백, 붙여넣기의 답변을 한 번씩 받았고, 종합평가는 아직 확인하지 못했습니다(2026-12-23). 확인한 결과와 켜는 방법, Google에 남는 기록, 한도의 범위는 [Gemini 연결과 검증](docs/gemini.md)을 먼저 읽으세요.
 
 ### Docker
 
@@ -195,6 +211,6 @@ uv run pytest tests/integration/test_core_flows.py -k F1 -q
 - [평가 범위](docs/evaluation.md): 등급 표기, 역할별 작성 경로, 시연·평가 검증 경계
 - [KPI 검증 설계](docs/kpi-validation.md): 합성 평가 세트, 판정 기준, 블라인드 검토 절차
 - [테스트 전략](docs/testing-strategy.md): 계층별 테스트 현황과 커버리지 점검 기준
-- [Gemini 연결과 검증](docs/gemini.md): 외부 모델 전송 차단 경계와 검증 방법
+- [Gemini 연결과 검증](docs/gemini.md): 외부 모델 전송을 켜는 조건, 한도, 검증 방법
 - [기술 부채 점검](docs/tech-debt.md): 개발 속도·위험 기준 점검 결과
 - [현업 실무자 인터뷰 질문지](docs/interview-questionnaire.md): 작성 흐름 개선을 위한 사전 인터뷰 질문

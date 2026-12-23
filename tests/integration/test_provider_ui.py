@@ -33,3 +33,32 @@ def test_web_shows_name_from_server():
 def test_web_accepts_missing_provider_name():
     assert "provider: string;" in API
     assert "provider_name?: string;" in API
+
+
+def test_paste_notice_follows_provider():
+    source = re.sub(r"\s+", " ", MAIN)
+    assert (
+        "실제 직원·거래처 정보는 넣지 말고 가상 사례만 입력하세요.{\" \"} "
+        "{sentTo ? `${sentTo}에 전송됩니다.` : \"외부 모델로 전송하지 않습니다.\"}"
+    ) in source
+    assert source.count("외부 모델로 전송하지 않습니다.") == 1
+    assert (
+        'sentTo={ data.provider === "mock" ? "" : data.provider_name || data.provider }'
+        in source
+    )
+
+
+def test_failed_chat_returns_to_its_item():
+    source = re.sub(r"\s+", " ", MAIN)
+    act = source[source.index("async function act(") :]
+    failed = act[act.index("catch (err)") : act.index("finally")]
+    # go가 입력창과 안내를 비우므로 이 순서여야 합니다.
+    # 예시 버튼으로 보낸 때에도 쓰던 글을 지키도록 보낸 글이 아니라 입력창의 글을 되돌립니다.
+    steps = ['if (op === "chat") {', "go(k);", "type(input);", "msg((err as Error).message);"]
+    positions = [failed.index(step) for step in steps]
+    assert positions == sorted(positions)
+
+
+def test_final_edit_is_locked_while_waiting():
+    source = re.sub(r"\s+", " ", MAIN)
+    assert '<textarea aria-label="최종 코멘트 편집" disabled={busy}' in source

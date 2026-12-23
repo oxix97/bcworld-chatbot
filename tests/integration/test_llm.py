@@ -207,11 +207,12 @@ def test_overloaded_status_is_retried(monkeypatch):
     assert ai.usage["attempts"] == 2
 
 
-def test_configured_key_is_never_sent():
+def test_configured_key_is_sent_only_in_header():
     seen = []
 
     def handler(req):
-        seen.append(f"{req.url} {req.headers.raw} {req.content.decode()}")
+        assert any("fake-config-key" in value for value in req.headers.values())
+        seen.append(f"{req.url} {req.content.decode()}")
         return response({"body": "원인 분석이 구체적입니다."})
 
     cfg = Settings(provider=FAKE.provider.name, key="fake-config-key")

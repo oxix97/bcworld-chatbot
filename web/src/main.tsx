@@ -117,6 +117,7 @@ export type PasteScreenProps = {
   startMethod: StartMethod | null;
   role: string;
   downward: boolean;
+  sentTo: string;
   text: string;
   maxLength: number;
   busy: boolean;
@@ -429,6 +430,7 @@ function PasteScreen({
   startMethod,
   role,
   downward,
+  sentTo,
   text,
   maxLength,
   busy,
@@ -554,8 +556,10 @@ function PasteScreen({
                 전에 막고, 해당 부분을 지운 뒤 다시 입력하도록 안내합니다.
               </li>
               <li>
-                실제 직원·거래처 정보는 넣지 말고 가상 사례만 입력하세요. 외부
-                모델로 전송하지 않습니다.
+                실제 직원·거래처 정보는 넣지 말고 가상 사례만 입력하세요.{" "}
+                {sentTo
+                  ? `${sentTo}에 전송됩니다.`
+                  : "외부 모델로 전송하지 않습니다."}
               </li>
             </ul>
           </section>
@@ -2003,6 +2007,12 @@ function App() {
       return d;
     } catch (err) {
       if (err instanceof SessionExpired) setExpired(true);
+      if (op === "chat") {
+        // 기다리는 동안 다른 항목으로 옮겼어도 보낸 항목에서 다시 보낼 수 있게 합니다.
+        // 예시 버튼은 입력창을 거치지 않으므로 보낸 글이 아니라 쓰던 글을 되돌립니다.
+        go(k);
+        type(input);
+      }
       msg((err as Error).message);
     } finally {
       lock(false);
@@ -2611,6 +2621,11 @@ function App() {
             startMethod={startMethod}
             role={role}
             downward={downward}
+            sentTo={
+              data.provider === "mock"
+                ? ""
+                : data.provider_name || data.provider
+            }
             text={pasteText}
             maxLength={PASTE_MAX_LENGTH}
             busy={busy}
@@ -2762,6 +2777,7 @@ function App() {
               </div>
               <textarea
                 aria-label="최종 코멘트 편집"
+                disabled={busy}
                 value={edit}
                 onChange={(ev) => write(ev.target.value)}
               />

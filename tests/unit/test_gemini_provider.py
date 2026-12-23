@@ -1,5 +1,7 @@
 """Gemini 형식의 요청 만들기와 응답 읽기를 확인합니다. 외부 요청은 없습니다(#228)."""
 
+import pytest
+
 from review_chatbot.ai.providers import PROVIDERS
 from review_chatbot.ai.providers.base import Reply
 
@@ -17,15 +19,18 @@ def test_request_keeps_current_gemini_format():
         schema={"type": "object"},
     )
     assert call.url == (
-        "https://gemini-test.invalid/v1beta/models/gemini-3.6-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-3.6-flash:generateContent"
     )
     assert call.headers == {"x-goog-api-key": "test-only"}
     assert call.body == {
         "systemInstruction": {"parts": [{"text": "지침"}]},
         "contents": [{"role": "user", "parts": [{"text": "자료"}]}],
+        "store": False,
         "generationConfig": {
-            "responseMimeType": "application/json",
-            "responseJsonSchema": {"type": "object"},
+            "responseFormat": {
+                "text": {"mimeType": "APPLICATION_JSON", "schema": {"type": "object"}}
+            },
             "thinkingConfig": {"thinkingLevel": "MEDIUM"},
         },
     }
@@ -66,6 +71,39 @@ def test_blocked_prompt_without_candidates():
         "usageMetadata": {"promptTokenCount": 10, "thoughtsTokenCount": 3},
     }
     assert GEMINI.read(data) == Reply("", False, 10, 0, 3)
+
+
+@pytest.mark.parametrize(
+    "candidate", [{}, {"content": None}, {"content": {}}, {"content": {"parts": [{}]}}]
+)
+def test_finished_answer_without_text_still_counts_tokens(candidate):
+    data = {
+        "candidates": [{"finishReason": "STOP", **candidate}],
+        "usageMetadata": {
+            "promptTokenCount": 10,
+            "candidatesTokenCount": 4,
+            "thoughtsTokenCount": 2,
+        },
+    }
+    assert GEMINI.read(data) == Reply("", True, 10, 4, 2)
+
+
+@pytest.mark.parametrize(
+    "empty,expected",
+    [
+        ("promptTokenCount", (0, 4, 2)),
+        ("candidatesTokenCount", (10, 0, 2)),
+        ("thoughtsTokenCount", (10, 4, 0)),
+        (None, (0, 0, 0)),
+    ],
+)
+def test_null_tokens_count_as_zero(empty, expected):
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 4, "thoughtsTokenCount": 2}
+    data = {
+        "candidates": [{"finishReason": "STOP"}],
+        "usageMetadata": {**usage, empty: None} if empty else None,
+    }
+    assert GEMINI.read(data) == Reply("", True, *expected)
 
 
 def test_missing_usage_counts_as_zero():

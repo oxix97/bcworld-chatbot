@@ -110,7 +110,7 @@ class GeminiFake:
             level=config["thinkingConfig"]["thinkingLevel"].lower(),
             system=body["systemInstruction"]["parts"][0]["text"],
             text=body["contents"][0]["parts"][0]["text"],
-            schema=config["responseJsonSchema"],
+            schema=config["responseFormat"]["text"]["schema"],
         )
 
 
