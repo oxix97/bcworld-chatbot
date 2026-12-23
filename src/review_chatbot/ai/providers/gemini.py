@@ -1,0 +1,47 @@
+from .base import Call, Reply
+
+
+class GeminiProvider:
+    name = "gemini"
+    label = "Gemini"
+    key_env = "GEMINI_API_KEY"
+    default_model = "gemini-3.6-flash"
+
+    def request(
+        self,
+        *,
+        model: str,
+        level: str,
+        key: str,
+        system: str,
+        text: str,
+        schema_name: str,
+        schema: dict[str, object],
+    ) -> Call:
+        return Call(
+            url=f"https://gemini-test.invalid/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": key},
+            body={
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": text}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "responseJsonSchema": schema,
+                    "thinkingConfig": {"thinkingLevel": level.upper()},
+                },
+            },
+        )
+
+    def read(self, data: dict) -> Reply:
+        usage = data.get("usageMetadata", {})
+        candidate = data["candidates"][0]
+        complete = candidate.get("finishReason") == "STOP"
+        # 잘린 답변에는 content가 없을 수 있습니다.
+        parts = candidate["content"]["parts"] if complete else []
+        return Reply(
+            text="".join(p["text"] for p in parts if not p.get("thought")),
+            complete=complete,
+            input_tokens=int(usage.get("promptTokenCount", 0)),
+            output_tokens=int(usage.get("candidatesTokenCount", 0)),
+            thinking_tokens=int(usage.get("thoughtsTokenCount", 0)),
+        )
