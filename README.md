@@ -59,7 +59,7 @@
 |---|---|
 | 프론트엔드 | React, TypeScript, Vite |
 | 백엔드 | Python 3.12, FastAPI |
-| 모델 연동 | 로컬 Mock, 테스트 전용 Gemini 어댑터 |
+| 모델 연동 | 로컬 Mock, 가짜 응답으로만 시험하는 Gemini 연결부 |
 | 테스트 | pytest, Ruff, mypy, Vitest |
 
 ## 프로젝트 구조
@@ -71,7 +71,7 @@
 │   ├── services/review.py      # 작성 흐름을 조율하는 ReviewService
 │   ├── domain/                 # Pydantic 모델과 상태 코드
 │   ├── policies/               # 질문 선택, 민감정보·등급 요청 차단, 수치 근거 대조, 문체 정리
-│   └── ai/                     # 모델 인터페이스, Mock, 테스트 전용 Gemini 어댑터, 프롬프트
+│   └── ai/                     # 모델 인터페이스, Mock, 공통 클라이언트, providers/(제공자별 요청·응답 변환), 프롬프트
 ├── web/                        # React + Vite 프론트엔드 (빌드 결과는 web/dist)
 ├── data/                       # 역량 기준, 등급 표기, 가상 사용자, 시연 예시
 ├── evals/                      # 평가 실행기, 출처 기록, KPI 검증 도구
@@ -125,7 +125,7 @@ npm --prefix web run dev
 
 ### 환경 변수
 
-[.env.example](.env.example)의 `AI_PROVIDER`, `GEMINI_*`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`는 설정 형식을 보여주는 값입니다. 앱은 이 값과 무관하게 Mock으로 동작하므로 `.env` 없이 실행할 수 있습니다.
+[.env.example](.env.example)의 `AI_PROVIDER`, `AI_MODEL`, `AI_FALLBACK_MODEL`, `AI_THINKING_LEVEL`, `GEMINI_API_KEY`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`는 설정 형식을 보여주는 값입니다. 앱은 이 값과 무관하게 Mock으로 동작하므로 `.env` 없이 실행할 수 있습니다.
 
 ### Docker
 
