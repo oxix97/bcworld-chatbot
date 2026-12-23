@@ -16,6 +16,7 @@ from ..policies.safety import guard, validate
 from ..policies.writing import observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
 from .corrections import correct
+from .mock import MockAIClient
 from .prompts import (
     DOWNWARD_EXTRACT,
     DOWNWARD_OVERALL,
@@ -33,8 +34,6 @@ from .schemas import Analysis, Draft, Message, Revision, SplitResult
 from .splitter import validate_quantity_grounding, validate_split_result
 
 logger = logging.getLogger(__name__)
-# 전송이 막혀 있으므로 설정의 키를 읽지 않고 언제나 이 값을 보냅니다.
-TEST_KEY = "test-only"
 CONNECTION_FAILED = (
     "AI 연결 실패 또는 시간 초과로 작성하지 못했습니다. 잠시 후 다시 시도하세요."
 )
@@ -59,14 +58,19 @@ def today() -> date:
     return datetime.now(timezone(timedelta(hours=9))).date()
 
 
-class LLMClient:
-    """Common client for hermetic tests, not a live connection."""
+def check_transport(config: Settings, transport: httpx.BaseTransport | None) -> None:
+    """가짜 전송기이거나, 켜는 조건이 모두 맞을 때만 통과합니다."""
+    if type(transport) is httpx.MockTransport:
+        return
+    if transport is None or not config.live_ready:
+        raise ProviderError(EXTERNAL_MODEL_BLOCKED)
 
-    def __init__(
-        self, config: Settings, transport: httpx.BaseTransport | None = None
-    ):
-        if type(transport) is not httpx.MockTransport:
-            raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+
+class LLMClient:
+    """앱의 규칙, 제한 시간, 한도, 재시도를 맡는 공통 클라이언트입니다."""
+
+    def __init__(self, config: Settings, transport: httpx.BaseTransport):
+        check_transport(config, transport)
         self.adapter = PROVIDERS[config.provider]
         self.provider = self.adapter.name
         self.provider_name = self.adapter.label
@@ -96,9 +100,8 @@ class LLMClient:
 
     def ask(self, task, payload, schema, *, purpose="analysis", stage=SELF_STAGE):
         transport = self.transport
-        if type(transport) is not httpx.MockTransport:
-            raise ProviderError(EXTERNAL_MODEL_BLOCKED)
         cfg = self.config
+        check_transport(cfg, transport)
         text = json.dumps(payload, ensure_ascii=False)
         system = DOWNWARD_SYSTEM if stage in DOWNWARD_STAGES else SYSTEM
         if guard(text) == "MASK":
@@ -118,7 +121,7 @@ class LLMClient:
                     call = self.adapter.request(
                         model=model,
                         level=cfg.level,
-                        key=TEST_KEY,
+                        key=cfg.key.get_secret_value(),
                         system=system + "\n" + task,
                         text=text,
                         schema_name=schema.__name__,
@@ -435,3 +438,10 @@ class LLMClient:
         )
         validate(a.reason, facts + " " + body, downward=downward)
         return Draft(body=a.body, reason=a.reason)
+
+
+def create_client(config: Settings) -> MockAIClient | LLMClient:
+    """실제 전송기를 만드는 유일한 곳입니다."""
+    if config.live_ready:
+        return LLMClient(config, httpx.HTTPTransport())
+    return MockAIClient()

@@ -12,7 +12,6 @@ from pydantic import (
     model_validator,
 )
 
-from .mock import MockAIClient
 from .providers import PROVIDERS
 
 # 대문자가 섞인 API 키를 이 칸에 잘못 넣으면 거절합니다.
@@ -95,8 +94,3 @@ class ProviderError(RuntimeError):
 
 
 EXTERNAL_MODEL_BLOCKED = "합성 출처가 확인되지 않아 외부 모델 전송이 차단되었습니다."
-
-
-def create_client(config):
-    """Runtime callers cannot authorize external egress by configuration alone."""
-    return MockAIClient()
