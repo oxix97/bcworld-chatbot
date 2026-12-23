@@ -2003,6 +2003,11 @@ function App() {
       return d;
     } catch (err) {
       if (err instanceof SessionExpired) setExpired(true);
+      if (op === "chat") {
+        // 기다리는 동안 다른 항목으로 옮겼어도 보낸 항목에서 다시 보낼 수 있게 합니다.
+        go(k);
+        type(text);
+      }
       msg((err as Error).message);
     } finally {
       lock(false);
@@ -2762,6 +2767,7 @@ function App() {
               </div>
               <textarea
                 aria-label="최종 코멘트 편집"
+                disabled={busy}
                 value={edit}
                 onChange={(ev) => write(ev.target.value)}
               />
