@@ -11,7 +11,7 @@ from ..policies import shortfall as shortfall_policy
 from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
 from ..policies.safety import guard, validate
 from ..policies.writing import observed, unique_sentences
-from .config import EXTERNAL_MODEL_BLOCKED, ProviderError
+from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
 from .corrections import correct
 from .prompts import (
     DOWNWARD_EXTRACT,
@@ -24,20 +24,27 @@ from .prompts import (
     SPLIT,
     SYSTEM,
 )
+from .providers import PROVIDERS
+from .response_format import read_answer, wire_schema
 from .schemas import Analysis, Draft, Message, Revision, SplitResult
 from .splitter import validate_quantity_grounding, validate_split_result
 
 logger = logging.getLogger(__name__)
+# 전송이 막혀 있으므로 설정의 키를 읽지 않고 언제나 이 값을 보냅니다.
+TEST_KEY = "test-only"
 
 
-class GeminiAIClient:
-    """Response contract adapter for hermetic tests, not a live provider."""
+class LLMClient:
+    """Common client for hermetic tests, not a live connection."""
 
-    provider = "gemini"
-
-    def __init__(self, config, transport=None):
+    def __init__(
+        self, config: Settings, transport: httpx.BaseTransport | None = None
+    ):
         if type(transport) is not httpx.MockTransport:
             raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+        self.adapter = PROVIDERS[config.provider]
+        self.provider = self.adapter.name
+        self.provider_name = self.adapter.label
         self.config = config
         self.transport = transport
         self.last_model = config.model
@@ -58,15 +65,6 @@ class GeminiAIClient:
         system = DOWNWARD_SYSTEM if stage in DOWNWARD_STAGES else SYSTEM
         if guard(text) == "MASK":
             raise ValueError("민감정보를 제거하세요.")
-        body = {
-            "systemInstruction": {"parts": [{"text": system + "\n" + task}]},
-            "contents": [{"role": "user", "parts": [{"text": text}]}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": schema.model_json_schema(),
-                "thinkingConfig": {"thinkingLevel": cfg.level.upper()},
-            },
-        }
         start = monotonic()
         try:
             with httpx.Client(
@@ -77,13 +75,20 @@ class GeminiAIClient:
                     self.last_model = model
                     self.usage["attempts"] += 1
                     model_used = model
+                    call = self.adapter.request(
+                        model=model,
+                        level=cfg.level,
+                        key=TEST_KEY,
+                        system=system + "\n" + task,
+                        text=text,
+                        schema_name=schema.__name__,
+                        schema=wire_schema(schema),
+                    )
                     started = monotonic()
                     status = "transport_error"
                     try:
                         response = client.post(
-                            f"https://gemini-test.invalid/v1beta/models/{model}:generateContent",
-                            headers={"x-goog-api-key": "test-only"},
-                            json=body,
+                            call.url, headers=call.headers, json=call.body
                         )
                         status = response.status_code
                     except httpx.TransportError:
@@ -105,7 +110,7 @@ class GeminiAIClient:
                         if (
                             model != cfg.model
                             or response.status_code
-                            not in (408, 429, 500, 502, 503, 504)
+                            not in (408, 429, 500, 502, 503, 504, 529)
                             or attempt >= cfg.retries
                         ):
                             raise ProviderError(
@@ -115,7 +120,8 @@ class GeminiAIClient:
                             )
                     finally:
                         logger.info(
-                            "gemini purpose=%s model=%s attempt=%d status=%s elapsed_ms=%d",
+                            "ai provider=%s purpose=%s model=%s attempt=%d status=%s elapsed_ms=%d",
+                            self.provider,
                             purpose,
                             model_used,
                             attempt + 1,
@@ -139,20 +145,13 @@ class GeminiAIClient:
             self.usage["elapsed_ms"] += round((monotonic() - start) * 1000)
 
     def parse(self, data, schema):
-        usage = data.get("usageMetadata", {})
-        for metric, field in [
-            ("input_tokens", "promptTokenCount"),
-            ("output_tokens", "candidatesTokenCount"),
-            ("thinking_tokens", "thoughtsTokenCount"),
-        ]:
-            self.usage[metric] += int(usage.get(field, 0))
-        candidate = data["candidates"][0]
-        if candidate.get("finishReason") != "STOP":
+        reply = self.adapter.read(data)
+        self.usage["input_tokens"] += reply.input_tokens
+        self.usage["output_tokens"] += reply.output_tokens
+        self.usage["thinking_tokens"] += reply.thinking_tokens
+        if not reply.complete:
             raise ProviderError("AI 답변이 중단됐습니다. 잠시 후 다시 시도하세요.")
-        raw = "".join(
-            p["text"] for p in candidate["content"]["parts"] if not p.get("thought")
-        )
-        return schema.model_validate_json(raw, strict=True)
+        return read_answer(reply.text, schema)
 
     def split_memo(self, text, *, stage=SELF_STAGE):
         if not text.strip():
