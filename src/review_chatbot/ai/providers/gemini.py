@@ -19,14 +19,19 @@ class GeminiProvider:
         schema: dict[str, object],
     ) -> Call:
         return Call(
-            url=f"https://gemini-test.invalid/v1beta/models/{model}:generateContent",
+            url=(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent"
+            ),
             headers={"x-goog-api-key": key},
             body={
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": text}]}],
+                "store": False,  # 프로젝트 설정과 관계없이 기록을 끕니다.
                 "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "responseJsonSchema": schema,
+                    "responseFormat": {
+                        "text": {"mimeType": "APPLICATION_JSON", "schema": schema}
+                    },
                     "thinkingConfig": {"thinkingLevel": level.upper()},
                 },
             },
