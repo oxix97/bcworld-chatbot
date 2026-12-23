@@ -13,7 +13,7 @@
 | 계층 | 위치 | 비고 |
 |---|---|---|
 | 단위 | `tests/unit/` | 서비스 규칙, 정책, 메모 나누기, 초안 문체, 배포 설정, PR 규칙 |
-| 통합 | `tests/integration/` | API, 핵심 흐름, Gemini 어댑터(`MockTransport`), 경계 정책, 웹 소스 대조 |
+| 통합 | `tests/integration/` | API, 핵심 흐름, AI 연결부(두 제공자 형식, `MockTransport`), 경계 정책, 웹 소스 대조 |
 | 경계·평가 | `tests/test_*.py` | 시연 예시 해시, KPI 검증과 집계, 기능 명세·결함 기록 문서 |
 | 웹 단위 | `web/src/api.test.ts` | 오류 안내, 세션 만료, preview 모드 |
 | E2E | 없음 | 웹 화면 흐름은 수동 확인 |

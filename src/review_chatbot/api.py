@@ -100,6 +100,7 @@ def view(s):
         "role_change_allowed": s.r.role_change_allowed,
         "stage": s.r.user.evaluation_type,
         "provider": getattr(s.ai, "provider", "mock"),
+        "provider_name": getattr(s.ai, "provider_name", "Mock"),
         "model": getattr(s.ai, "last_model", "Mock AI"),
         "level": getattr(getattr(s.ai, "config", None), "level", None),
         "usage": getattr(s.ai, "usage", {}),

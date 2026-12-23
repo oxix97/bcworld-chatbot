@@ -2443,7 +2443,7 @@ function App() {
             {mockBadgeLabel}
           </span>
           <small className="footerMeta">{questionStage} · 작성 역할 {role}</small>
-          {data.provider === "gemini" && (
+          {data.provider !== "mock" && (
             <details>
               <summary>세션 API 사용량</summary>시도 {data.usage.attempts}회 ·
               누적 {data.usage.elapsed_ms}ms
@@ -2539,10 +2539,10 @@ function App() {
             않습니다.
           </div>
         )}
-        {data.provider === "gemini" && (
+        {data.provider !== "mock" && (
           <div className="provider">
-            {data.model} · {data.level} · Gemini로 전송됩니다. 가상 사례만
-            입력하세요.
+            {data.model} · {data.level} · {data.provider_name || data.provider}에
+            전송됩니다. 가상 사례만 입력하세요.
           </div>
         )}
         {busy && (

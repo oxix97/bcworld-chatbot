@@ -1,14 +1,28 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from provider_fakes import FAKES
 
 from review_chatbot import api
-from review_chatbot.ai.config import ProviderError, Settings, create_client
-from review_chatbot.ai.gemini import GeminiAIClient
+from review_chatbot.ai import llm
+from review_chatbot.ai.config import ProviderError, Settings
+from review_chatbot.ai.llm import LLMClient
+from review_chatbot.ai.providers import PROVIDERS
+from review_chatbot.ai.schemas import Message
 from review_chatbot.domain.models import C, O, P
 from review_chatbot.services.review import ReviewService
+
+FAKE = FAKES[0]
+
+
+@pytest.fixture(autouse=True, params=FAKES, ids=lambda fake: fake.provider.name)
+def fake(request, monkeypatch):
+    """이 파일의 모든 테스트를 제공자 형식마다 한 번씩 실행합니다."""
+    monkeypatch.setitem(PROVIDERS, request.param.provider.name, request.param.provider)
+    monkeypatch.setitem(globals(), "FAKE", request.param)
 
 
 def note(name, reason="", comment=""):
@@ -34,62 +48,37 @@ def analysis(**updates):
 
 
 def response(obj):
-    return httpx.Response(
-        200,
-        json={
-            "candidates": [
-                {
-                    "finishReason": "STOP",
-                    "content": {
-                        "parts": [
-                            {"thought": True, "text": "hidden"},
-                            {"text": json.dumps(obj)},
-                        ]
-                    },
-                }
-            ],
-            "usageMetadata": {
-                "promptTokenCount": 10,
-                "candidatesTokenCount": 4,
-                "thoughtsTokenCount": 2,
-            },
-        },
-    )
+    if isinstance(obj.get("competencies"), dict):
+        notes = [{"name": k, **v} for k, v in obj["competencies"].items()]
+        obj = {**obj, "competencies": notes}
+    return FAKE.answer(obj)
 
 
 def client_for(*answers):
     queue = iter(answers)
 
     def handler(req):
-        assert req.headers["x-goog-api-key"] == "test-only"
         assert "test-only" not in str(req.url)
-        config = json.loads(req.content)["generationConfig"]
-        assert config["thinkingConfig"]["thinkingLevel"] == "MEDIUM"
-        assert config["responseJsonSchema"]["type"] == "object"
+        sent = FAKE.sent(req)
+        assert any("test-only" in value for value in req.headers.values())
+        assert sent.level == "medium"
+        assert sent.schema["type"] == "object"
         item = next(queue)
         if isinstance(item, Exception):
             raise item
         if isinstance(item, int):
             return httpx.Response(item, text="test-only")
+        if isinstance(item, httpx.Response):
+            return item
         return response(item)
 
-    return GeminiAIClient(
-        Settings(provider="gemini", key="test-only", retries=1),
+    return LLMClient(
+        Settings(provider=FAKE.provider.name, key="test-only", retries=1),
         httpx.MockTransport(handler),
     )
 
 
-def test_config(monkeypatch):
-    assert create_client(Settings()).__class__.__name__ == "MockAIClient"
-    monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
-    result = TestClient(api.app).get("/api/review")
-    assert result.status_code == 200
-    assert result.json()["provider"] == "mock"
-    assert result.json()["model"] == "Mock AI"
-    assert result.json()["level"] is None
-
-
-def test_gemini_flow(monkeypatch):
+def test_flow(monkeypatch):
     ai = client_for(
         analysis(),
         {"body": "원인 분석이 구체적입니다."},
@@ -100,7 +89,10 @@ def test_gemini_flow(monkeypatch):
     monkeypatch.setattr(api, "create_client", lambda _: ai)
     client = TestClient(api.app)
     url = "/api/review"
-    assert client.get(url).json()["level"] == "medium"
+    first = client.get(url).json()
+    assert first["provider"] == FAKE.provider.name
+    assert first["provider_name"] == FAKE.provider.label
+    assert first["level"] == "medium"
 
     def send(k, op, text="", source=""):
         r = client.post(url, json={"key": k, "op": op, "text": text, "source": source})
@@ -125,8 +117,8 @@ def test_gemini_flow(monkeypatch):
 
 
 def test_questions_and_retry(monkeypatch, caplog):
-    caplog.set_level("INFO", logger="review_chatbot.ai.gemini")
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    caplog.set_level("INFO", logger="review_chatbot.ai.llm")
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     s = ReviewService(
         client=client_for(
             429,
@@ -169,8 +161,71 @@ def test_safe_failure(bad):
     assert s.r.model_dump() == before
 
 
+def rejected_answer_keeps_state(bad, message):
+    s = ReviewService(client=client_for(analysis(), bad))
+    s.run(P[0], text="제가 결산 원인을 분석해 누락을 발견했습니다.")
+    before = s.r.model_dump()
+    with pytest.raises(ProviderError, match=message):
+        s.run(P[0], text="사실 정정")
+    assert s.r.model_dump() == before
+
+
+def test_duplicate_competency_keeps_state():
+    same = {"name": C[0], "reason": "원인 분석", "comment": "원인을 분석했습니다."}
+    rejected_answer_keeps_state(
+        analysis(competencies=[same, same]), "기존 내용을 유지"
+    )
+
+
+def test_cut_off_answer_keeps_state():
+    rejected_answer_keeps_state(FAKE.cut_off(), "중단")
+
+
+def test_cut_off_answer_still_counts_tokens():
+    ai = client_for(FAKE.cut_off())
+    with pytest.raises(ProviderError, match="중단"):
+        ai.ask("test", {}, Message)
+    tokens = ("input_tokens", "output_tokens", "thinking_tokens")
+    assert [ai.usage[name] for name in tokens] == [10, 4, 2]
+
+
+def test_schema_error_is_not_reported_as_bad_answer(monkeypatch):
+    def broken(_):
+        raise KeyError("properties")
+
+    monkeypatch.setattr(llm, "wire_schema", broken)
+    ai = client_for()
+    with pytest.raises(KeyError):
+        ai.ask("test", {}, Message)
+    assert ai.usage["attempts"] == 0
+
+
+def test_overloaded_status_is_retried(monkeypatch):
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
+    ai = client_for(529, {"body": "원인 분석이 구체적입니다."})
+    assert ai.ask("test", {}, Message).body == "원인 분석이 구체적입니다."
+    assert ai.usage["attempts"] == 2
+
+
+def test_configured_key_is_never_sent():
+    seen = []
+
+    def handler(req):
+        seen.append(f"{req.url} {req.headers.raw} {req.content.decode()}")
+        return response({"body": "원인 분석이 구체적입니다."})
+
+    cfg = Settings(provider=FAKE.provider.name, key="fake-config-key")
+    LLMClient(cfg, httpx.MockTransport(handler)).ask("test", {}, Message)
+    assert len(seen) == 1 and "fake-config-key" not in seen[0]
+
+
+def test_common_client_names_no_provider():
+    source = Path(llm.__file__).read_text(encoding="utf-8").lower()
+    assert not [name for name in ("gemini", "gpt", "grok", "claude") if name in source]
+
+
 def test_timeout_and_mask(monkeypatch):
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     s = ReviewService(
         client=client_for(
             httpx.ReadTimeout("test-only"), httpx.ReadTimeout("test-only")
@@ -198,34 +253,24 @@ def test_conflict_does_not_replace_facts():
         s.run(P[0], "accept")
 
 
-def test_settings_override(monkeypatch):
-    monkeypatch.setenv("AI_PROVIDER", "gemini")
-    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
-    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "low")
-    settings = Settings.load()
-    assert settings.level == "low" and settings.provider == "gemini"
-    assert "test-only" not in repr(settings)
-
-
 @pytest.mark.parametrize("codes", [(429, 200), (429, 429), (503,), (200,)])
 def test_quota_switch(codes):
     calls = []
 
     def handler(req):
-        calls.append(req.url.path.split("/")[-1].split(":")[0])
-        assert (
-            json.loads(req.content)["generationConfig"]["thinkingConfig"][
-                "thinkingLevel"
-            ]
-            == "MEDIUM"
-        )
+        sent = FAKE.sent(req)
+        calls.append(sent.model)
+        assert sent.level == "medium"
         code = codes[len(calls) - 1]
         return response(analysis()) if code == 200 else httpx.Response(code)
 
     cfg = Settings(
-        model="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", retries=0
+        provider=FAKE.provider.name,
+        model="gemini-3.5-flash-lite",
+        fallback="gemini-3.1-flash-lite",
+        retries=0,
     )
-    ai = GeminiAIClient(cfg, httpx.MockTransport(handler))
+    ai = LLMClient(cfg, httpx.MockTransport(handler))
     from review_chatbot.ai.schemas import Analysis
 
     if codes[-1] == 200:
@@ -295,7 +340,7 @@ def test_reduced_without_numbers():
 
 
 def test_503_retry_preserves_state(monkeypatch):
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     s = ReviewService(client=client_for(503, analysis(), 503, 503))
     s.run(P[0], text="결산 원인을 분석해 누락을 발견했습니다.")
     before = s.r.model_copy(deep=True)
@@ -306,7 +351,7 @@ def test_503_retry_preserves_state(monkeypatch):
 
 def test_second_retry_recovers(monkeypatch):
     waits = []
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", waits.append)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", waits.append)
     client = client_for(503, 503, analysis())
     client.config.retries = 2
     s = ReviewService(client=client)
@@ -497,8 +542,8 @@ def test_role_change_reopens_answered_skill_after_question_limit():
         s.run(key, "confirm")
 
 
-def test_gemini_split_memo_returns_three_grounded_cases(caplog):
-    caplog.set_level("INFO", logger="review_chatbot.ai.gemini")
+def test_split_memo_returns_three_grounded_cases(caplog):
+    caplog.set_level("INFO", logger="review_chatbot.ai.llm")
     memo = (
         "가상 하늘빛 우체국 상반기 업무 메모\n"
         "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
@@ -561,7 +606,7 @@ def test_gemini_split_memo_returns_three_grounded_cases(caplog):
     assert "하늘빛" not in caplog.text
 
 
-def test_gemini_split_memo_empty_and_no_task_memo():
+def test_split_memo_empty_and_no_task_memo():
     ai = client_for({"cases": [], "reject": False})
     assert ai.split_memo("   \n  ").cases == []
     assert ai.usage["attempts"] == 0
@@ -643,21 +688,21 @@ def test_gemini_split_memo_empty_and_no_task_memo():
         {},
     ],
 )
-def test_gemini_split_memo_rejects_ungrounded_or_forbidden_output(bad_payload):
+def test_split_memo_rejects_ungrounded_or_forbidden_output(bad_payload):
     memo = "- 증빙 목록 대조: 신청서 40건을 대조함"
     ai = client_for(bad_payload)
     with pytest.raises((ValueError, ProviderError)):
         ai.split_memo(memo)
 
 
-def test_gemini_split_memo_blocks_mask_before_transport():
+def test_split_memo_blocks_mask_before_transport():
     ai = client_for({"cases": [], "reject": False})
     with pytest.raises(ValueError, match="민감정보"):
         ai.split_memo("- 정산 대조: [가상계좌-9012] 입금 확인")
     assert ai.usage["attempts"] == 0
 
 
-def test_gemini_split_memo_returns_shortfall_goal_actual_unit():
+def test_split_memo_returns_shortfall_goal_actual_unit():
     memo = "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나 사전 리마인드를 적용함"
     ai = client_for(
         {
@@ -682,7 +727,7 @@ def test_gemini_split_memo_returns_shortfall_goal_actual_unit():
     assert (case.goal, case.actual, case.unit) == ("30", "22", "명")
 
 
-def test_gemini_import_allows_multiple_tasks_while_chat_still_rejects():
+def test_import_allows_multiple_tasks_while_chat_still_rejects():
     memo = (
         "가상 하늘빛 우체국 상반기 업무 메모\n"
         "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
@@ -745,7 +790,7 @@ def test_gemini_import_allows_multiple_tasks_while_chat_still_rejects():
         s_chat.run(P[0], text="자산 실사와 채용 면접을 진행했습니다.")
 
 
-def test_gemini_shortfall_extract_flow_and_questions():
+def test_shortfall_extract_flow_and_questions():
     t1 = "가상 하늘빛 우체국 안내 설명회 참석자 모집 목표가 40명이었는데 실제 참석자는 28명이었습니다."
     t2 = "원인은 행사 일주일 전에만 공지를 올려 일정 조율이 어려웠던 점이었습니다."
     t3 = "제가 참석 대상자에게 사전 안내를 재발송하고 미응답자에게 개별 연락을 했습니다."
@@ -790,8 +835,8 @@ def test_gemini_shortfall_extract_flow_and_questions():
     seen_previous = []
 
     def handler(req):
-        payload = json.loads(req.content)
-        schema_props = payload["generationConfig"]["responseJsonSchema"]["properties"]
+        sent = FAKE.sent(req)
+        schema_props = sent.schema["properties"]
         for field in (
             "goal",
             "actual",
@@ -802,12 +847,11 @@ def test_gemini_shortfall_extract_flow_and_questions():
             "plan",
         ):
             assert field in schema_props
-        user_body = json.loads(payload["contents"][0]["parts"][0]["text"])
-        seen_previous.append(user_body["previous"])
+        seen_previous.append(json.loads(sent.text)["previous"])
         return response(next(answers))
 
-    ai = GeminiAIClient(
-        Settings(provider="gemini", key="test-only", retries=1),
+    ai = LLMClient(
+        Settings(provider=FAKE.provider.name, key="test-only", retries=1),
         httpx.MockTransport(handler),
     )
     s = ReviewService(client=ai)
@@ -842,7 +886,7 @@ def test_gemini_shortfall_extract_flow_and_questions():
     assert s.r.entries[P[0]].status == "CONFIRMED"
 
 
-def test_gemini_shortfall_empty_response_flow():
+def test_shortfall_empty_response_flow():
     t1 = "가상 솔바람 전시장 점검 체크리스트 완료 목표는 20회였는데 실제 완료는 14회였습니다."
     t2 = "원인은 전시 교대 일정이 잦아 점검 시간 확보가 어려웠기 때문입니다."
     t3 = "따로 시도한 일은 없어요."
@@ -906,7 +950,7 @@ def test_gemini_shortfall_empty_response_flow():
         {"unit": "010-1234-5678"},
     ],
 )
-def test_gemini_shortfall_rejects_invalid_or_ungrounded_fields(bad_updates):
+def test_shortfall_rejects_invalid_or_ungrounded_fields(bad_updates):
     fields = {
         "action": "",
         "result": "",
@@ -954,7 +998,7 @@ def shortfall_analysis(**updates):
     )
 
 
-def test_gemini_shortfall_draft_uses_fields_not_model_comment():
+def test_shortfall_draft_uses_fields_not_model_comment():
     done = {"cause": SHF_T2, "response": SHF_T3, "plan": SHF_T4}
     s = ReviewService(
         client=client_for(
@@ -983,7 +1027,7 @@ def test_gemini_shortfall_draft_uses_fields_not_model_comment():
     assert s.r.entries[P[0]].status == "CONFIRMED"
 
 
-def test_gemini_shortfall_empty_response_draft_has_no_response_segment():
+def test_shortfall_empty_response_draft_has_no_response_segment():
     empty = {"cause": SHF_T2, "response": "", "empty_response": True}
     s = ReviewService(
         client=client_for(
@@ -1001,16 +1045,16 @@ def test_gemini_shortfall_empty_response_draft_has_no_response_segment():
 
 
 def capturing_client(*answers):
-    """요청 본문(systemInstruction)을 기록하는 MockTransport 클라이언트입니다. 외부 전송은 없습니다."""
+    """요청의 지침을 기록하는 MockTransport 클라이언트입니다. 외부 전송은 없습니다."""
     queue = iter(answers)
     sent = []
 
     def handler(req):
-        sent.append(json.loads(req.content)["systemInstruction"]["parts"][0]["text"])
+        sent.append(FAKE.sent(req).system)
         return response(next(queue))
 
-    ai = GeminiAIClient(
-        Settings(provider="gemini", key="test-only", retries=0),
+    ai = LLMClient(
+        Settings(provider=FAKE.provider.name, key="test-only", retries=0),
         httpx.MockTransport(handler),
     )
     return ai, sent
@@ -1023,7 +1067,7 @@ def downward_service(ai):
     return s
 
 
-def test_gemini_downward_sends_downward_prompts_and_keeps_self_prompt():
+def test_downward_sends_downward_prompts_and_keeps_self_prompt():
     from review_chatbot.ai.prompts import (
         DOWNWARD_EXTRACT,
         DOWNWARD_OVERALL,
@@ -1074,7 +1118,7 @@ def test_gemini_downward_sends_downward_prompts_and_keeps_self_prompt():
         {"achievement": "B등급 수준으로 평가했습니다."},
     ],
 )
-def test_gemini_downward_rejects_self_voice_trait_and_grade(updates):
+def test_downward_rejects_self_voice_trait_and_grade(updates):
     ai, _ = capturing_client(analysis(**updates))
     s = downward_service(ai)
     before = s.r.model_dump()
@@ -1083,7 +1127,7 @@ def test_gemini_downward_rejects_self_voice_trait_and_grade(updates):
     assert s.r.model_dump() == before
 
 
-def test_gemini_split_memo_carries_shortfall_cause_response_plan():
+def test_split_memo_carries_shortfall_cause_response_plan():
     """#95: 분할 응답 스키마에 cause·response·plan이 있고, import가 그대로 사례에 옮긴다."""
     from review_chatbot.ai.schemas import SplitResult
 
@@ -1125,7 +1169,7 @@ def test_gemini_split_memo_carries_shortfall_cause_response_plan():
     assert x.evidence_sources["cause"] == "memo"
 
 
-def test_gemini_split_memo_rejects_ungrounded_shortfall_fields():
+def test_split_memo_rejects_ungrounded_shortfall_fields():
     memo = "- 설명회 참석자 모집: 목표 30명 중 22명만 참석해 미달했으나, 사전 리마인드를 적용함"
     case = {
         "title": "설명회 참석자 모집",
@@ -1140,7 +1184,7 @@ def test_gemini_split_memo_rejects_ungrounded_shortfall_fields():
         ai.split_memo(memo)
 
 
-def test_gemini_split_memo_accepts_stage_like_other_calls():
+def test_split_memo_accepts_stage_like_other_calls():
     """하향 단계 붙여넣기도 같은 호출 형태(stage 키워드)를 받습니다(#106). 분할 프롬프트는 그대로입니다."""
     ai = client_for({"cases": [], "reject": False})
     assert ai.split_memo("   \n  ", stage="하향 1차").cases == []

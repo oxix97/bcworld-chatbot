@@ -1,21 +1,37 @@
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 from .mock import MockAIClient
+from .providers import PROVIDERS
+
+MODEL_NAME = r"^[A-Za-z0-9._-]*$"
 
 
 class Settings(BaseModel):
-    provider: Literal["mock", "gemini"] = "mock"
+    provider: str = "mock"
     key: SecretStr = SecretStr("")
-    model: str = Field(default="gemini-3.6-flash", pattern=r"^gemini-[a-zA-Z0-9.-]+$")
-    fallback: str = Field(default="", pattern=r"^(gemini-[a-zA-Z0-9.-]+)?$")
+    model: str = Field(default="", pattern=MODEL_NAME)
+    fallback: str = Field(default="", pattern=MODEL_NAME)
     level: Literal["minimal", "low", "medium", "high"] = "medium"
     timeout: float = Field(default=30, gt=0, le=120)
     retries: int = Field(default=2, ge=0, le=3)
+
+    @field_validator("provider")
+    @classmethod
+    def known_provider(cls, value: str) -> str:
+        if value != "mock" and value not in PROVIDERS:
+            raise ValueError("등록되지 않은 AI 제공자입니다.")
+        return value
+
+    @model_validator(mode="after")
+    def fill_default_model(self) -> Self:
+        if not self.model and self.provider in PROVIDERS:
+            self.model = PROVIDERS[self.provider].default_model
+        return self
 
     @classmethod
     def load(cls):
@@ -27,13 +43,15 @@ class Settings(BaseModel):
         }
         names = {
             "provider": "AI_PROVIDER",
-            "key": "GEMINI_API_KEY",
-            "model": "GEMINI_MODEL",
-            "fallback": "GEMINI_FALLBACK_MODEL",
-            "level": "GEMINI_THINKING_LEVEL",
+            "model": "AI_MODEL",
+            "fallback": "AI_FALLBACK_MODEL",
+            "level": "AI_THINKING_LEVEL",
             "timeout": "AI_TIMEOUT_SECONDS",
             "retries": "AI_MAX_RETRIES",
         }
+        selected = PROVIDERS.get((env.get("AI_PROVIDER") or "").strip())
+        if selected:
+            names["key"] = selected.key_env
         return cls.model_validate(
             {field: env[name].strip() for field, name in names.items() if env.get(name)}
         )

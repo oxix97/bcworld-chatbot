@@ -166,6 +166,7 @@
     "reference": ""
   },
   "provider": "mock",
+  "provider_name": "Mock",
   "model": "화면 미리보기",
   "level": null,
   "usage": {},

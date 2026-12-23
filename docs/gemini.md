@@ -5,7 +5,7 @@ FastAPI 웹은 키 없이 로컬 Mock으로 동작합니다. 환경변수, 사�
 ## 차단 경계
 
 - 대화용 클라이언트는 외부 모델을 생성하지 않습니다. 응답의 `provider`는 설정값이 아닌 실제 클라이언트를 나타냅니다.
-- Gemini 어댑터로 실제 HTTP 요청을 보낼 수 없습니다. 초기화와 요청 직전 모두 테스트용 `httpx.MockTransport`만 허용합니다. 테스트는 가짜 호스트·헤더와 가짜 응답만 사용합니다.
+- AI 연결부의 공통 클라이언트(`LLMClient`)로는 어느 제공자를 골라도 실제 HTTP 요청을 보낼 수 없습니다. 초기화와 요청 직전 모두 테스트용 `httpx.MockTransport`만 허용합니다. 테스트는 가짜 호스트·헤더와 가짜 응답만 사용합니다.
 - `evals.runner --live`와 `evals.compare --live`는 설정, 키, 사례 파일을 읽기 전에 종료합니다. 기존 사례·마스킹 자료·자유 입력의 외부 전송은 승인되지 않았습니다.
 - 출처 검증 전 기존 평가 분할은 Mock에서도 실행하지 않습니다. 로컬 평가는 기존 [출처 검증](evaluation.md)을 유지합니다.
 - 소스나 입력, 모델 응답 본문, 키를 운영 로그에 추가하지 않습니다. 외부 전송을 복원하려면 검증된 합성 출처와 별도의 승인·검증이 필요합니다.
@@ -13,12 +13,29 @@ FastAPI 웹은 키 없이 로컬 Mock으로 동작합니다. 환경변수, 사�
 ## 검증
 
 ```bash
-uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/test_gemini.py tests/integration/test_resilience.py
+uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/test_llm.py tests/integration/test_provider_fakes.py tests/integration/test_resilience.py
 ```
 
 검증은 실제 모델에 연결하지 않습니다. 실제 응답 속도나 비용, 품질을 검증하는 과정이 아닙니다.
 
 하향 평가 단계에서는 하향용 시스템 지침과 과제 문구(추출·종합·수정)를 보내며, 응답 문안에 셀프 문체·성격 단정·등급 표현이 있으면 거절합니다. 이 동작도 `httpx.MockTransport` 가짜 응답으로만 확인합니다.
+
+## 제공자 더하기
+
+앱의 규칙(추출·초안·검사)과 전송·재시도·차단은 공통 클라이언트(`ai/llm.py`)가 맡고, 제공자 파일은 요청을 만들고 응답을 읽기만 합니다. 등록된 제공자는 Gemini 하나입니다. 제공자를 더할 때는 다음 순서를 따릅니다.
+
+1. `src/review_chatbot/ai/providers/`에 제공자 파일을 만듭니다. 형식은 `providers/base.py`의 `Provider`를 따릅니다.
+2. `providers/__init__.py`의 `PROVIDERS`에 한 줄을 등록합니다.
+3. `tests/integration/provider_fakes.py`의 `FAKES`에 그 형식의 가짜 응답을 더해 같은 시험을 통과시킵니다.
+
+운영 제공자를 더할 때는 다음을 확인합니다.
+
+- **입력 저장:** Grok 문서에는 입력과 답변을 기본으로 30일 동안 저장한다고 적혀 있고, GPT 문서의 응답 예시에도 `store: true`가 있습니다(2026-12-23 확인). 반드시 `store: false`로 보내고, 그래도 남는 기록이 있는지 약관을 확인합니다.
+- 고른 모델이 네 가지 추론 수준(`minimal`, `low`, `medium`, `high`)을 모두 받는지
+- 출력 토큰에 추론이 들어 있는지(GPT는 들어 있고 Grok은 들어 있지 않음)
+- 다시 시도해야 하는 그 제공자만의 상태 코드가 있는지
+
+제공자 추가와 외부 전송 허용은 각각 별도 승인이 필요합니다. 제공자를 등록해도 전송은 열리지 않습니다.
 
 ## 역할 정정 후 재확인
 

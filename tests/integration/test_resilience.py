@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from review_chatbot import api
 from review_chatbot.ai.config import Settings
-from review_chatbot.ai.gemini import GeminiAIClient
+from review_chatbot.ai.llm import LLMClient
 from review_chatbot.domain.models import P
 from review_chatbot.examples import EXAMPLES
 
@@ -28,11 +28,14 @@ def prepared():
 
 
 def inject(s, handler, monkeypatch):
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     cfg = Settings(
-        model="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", retries=2
+        provider="gemini",
+        model="gemini-3.5-flash-lite",
+        fallback="gemini-3.1-flash-lite",
+        retries=2,
     )
-    s.ai = GeminiAIClient(cfg, httpx.MockTransport(handler))
+    s.ai = LLMClient(cfg, httpx.MockTransport(handler))
 
 
 @pytest.mark.parametrize(
