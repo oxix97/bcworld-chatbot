@@ -1,6 +1,9 @@
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from threading import Lock
 from time import monotonic, sleep
 
 import httpx
@@ -32,6 +35,28 @@ from .splitter import validate_quantity_grounding, validate_split_result
 logger = logging.getLogger(__name__)
 # 전송이 막혀 있으므로 설정의 키를 읽지 않고 언제나 이 값을 보냅니다.
 TEST_KEY = "test-only"
+CONNECTION_FAILED = (
+    "AI 연결 실패 또는 시간 초과로 작성하지 못했습니다. 잠시 후 다시 시도하세요."
+)
+SESSION_LIMIT_REACHED = (
+    "이 리뷰에서 쓸 수 있는 AI 호출을 모두 사용했습니다. "
+    "작성한 내용은 그대로이며 직접 편집할 수 있습니다."
+)
+DAILY_LIMIT_REACHED = (
+    "오늘 쓸 수 있는 AI 호출을 모두 사용했습니다. "
+    "작성한 내용은 그대로입니다. 내일 다시 시도하세요."
+)
+# httpx의 제한 시간은 전체 시간이 아니어서, 별도 스레드에서 보내고 남은 시간만 기다립니다.
+# 웹 서버가 동시에 처리하는 요청 수(40)와 같습니다.
+SENDERS = ThreadPoolExecutor(max_workers=40)
+# shortcut: 프로세스 메모리에 세므로 다시 시작하면 0입니다. 워커를 늘리면 공유 저장소로 옮깁니다.
+daily = {"day": date.min, "sent": 0}
+daily_lock = Lock()
+
+
+def today() -> date:
+    # 서버 이미지에 시간대 자료가 없을 수 있어 한국 시간을 UTC+9로 고정합니다.
+    return datetime.now(timezone(timedelta(hours=9))).date()
 
 
 class LLMClient:
@@ -56,6 +81,19 @@ class LLMClient:
             "thinking_tokens": 0,
         }
 
+    def count_call(self):
+        """두 한도가 모두 남았을 때만 실제로 보낼 요청 하나를 셉니다."""
+        with daily_lock:
+            if self.usage["attempts"] >= self.config.session_limit:
+                raise ProviderError(SESSION_LIMIT_REACHED)
+            day = today()
+            if daily["day"] != day:
+                daily.update(day=day, sent=0)
+            if daily["sent"] >= self.config.daily_limit:
+                raise ProviderError(DAILY_LIMIT_REACHED)
+            daily["sent"] += 1
+            self.usage["attempts"] += 1
+
     def ask(self, task, payload, schema, *, purpose="analysis", stage=SELF_STAGE):
         transport = self.transport
         if type(transport) is not httpx.MockTransport:
@@ -67,14 +105,15 @@ class LLMClient:
             raise ValueError("민감정보를 제거하세요.")
         wire = wire_schema(schema)
         start = monotonic()
+        deadline = start + cfg.timeout
         try:
-            with httpx.Client(
-                transport=transport, timeout=cfg.timeout, trust_env=False
-            ) as client:
+            with httpx.Client(transport=transport, trust_env=False) as client:
                 model = cfg.model
                 for attempt in range(cfg.retries + 1 + int(bool(cfg.fallback))):
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise ProviderError(CONNECTION_FAILED)
                     self.last_model = model
-                    self.usage["attempts"] += 1
                     model_used = model
                     call = self.adapter.request(
                         model=model,
@@ -85,21 +124,34 @@ class LLMClient:
                         schema_name=schema.__name__,
                         schema=wire,
                     )
+                    self.count_call()
+                    wait = 0.5 * 2**attempt
                     started = monotonic()
                     status = "transport_error"
+                    log_level = logging.WARNING
+                    future = SENDERS.submit(
+                        client.post,
+                        call.url,
+                        headers=call.headers,
+                        json=call.body,
+                        timeout=remaining,
+                    )
                     try:
-                        response = client.post(
-                            call.url, headers=call.headers, json=call.body
-                        )
+                        response = future.result(timeout=deadline - monotonic())
                         status = response.status_code
-                    except httpx.TransportError:
-                        if model != cfg.model or attempt >= cfg.retries:
-                            raise ProviderError(
-                                "AI 연결 실패 또는 시간 초과로 작성하지 못했습니다. 잠시 후 다시 시도하세요."
-                            ) from None
+                    except (httpx.TransportError, TimeoutError):
+                        future.cancel()
+                        if (
+                            model != cfg.model
+                            or attempt >= cfg.retries
+                            or deadline - monotonic() < wait
+                        ):
+                            raise ProviderError(CONNECTION_FAILED) from None
                     else:
                         if response.is_success:
-                            return self.parse(response.json(), schema)
+                            answer = self.parse(response.json(), schema)
+                            log_level = logging.INFO
+                            return answer
                         if (
                             response.status_code == 429
                             and cfg.fallback
@@ -113,6 +165,7 @@ class LLMClient:
                             or response.status_code
                             not in (408, 429, 500, 502, 503, 504, 529)
                             or attempt >= cfg.retries
+                            or deadline - monotonic() < wait
                         ):
                             raise ProviderError(
                                 "현재 AI 요청이 많습니다. 잠시 후 다시 시도하세요."
@@ -120,7 +173,8 @@ class LLMClient:
                                 else "AI 서비스에 연결할 수 없습니다. 잠시 후 다시 시도하세요."
                             )
                     finally:
-                        logger.info(
+                        logger.log(
+                            log_level,
                             "ai provider=%s purpose=%s model=%s attempt=%d status=%s elapsed_ms=%d",
                             self.provider,
                             purpose,
@@ -129,7 +183,7 @@ class LLMClient:
                             status,
                             round((monotonic() - started) * 1000),
                         )
-                    sleep(0.5 * 2**attempt)
+                    sleep(wait)
         except (
             KeyError,
             IndexError,
