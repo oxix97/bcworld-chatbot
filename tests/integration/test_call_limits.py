@@ -61,9 +61,7 @@ def refused(ai):
     "handler", [silent, trickle, lambda request: httpx.Response(503)]
 )
 def test_whole_call_ends_within_limit(handler):
-    ai = LLMClient(
-        Settings(provider="gemini", timeout=0.6), httpx.MockTransport(handler)
-    )
+    ai = client_for(handler, timeout=0.6)
     started = time.monotonic()
     with pytest.raises(ProviderError):
         ai.ask("test", {}, Message)

@@ -58,13 +58,18 @@ def chat(client, text=TEXT):
     return client.post(URL, json={"key": P[0], "op": "chat", "text": text})
 
 
+def chat_after_open(client):
+    client.get(URL)
+    return chat(client)
+
+
 @pytest.mark.parametrize("left_out", [None, *LIVE])
 def test_server_start_decides_client(monkeypatch, left_out):
     for name, value in LIVE.items():
         if name != left_out:
             monkeypatch.setenv(name, value)
     with TestClient(api.app) as client:
-        provider = client.get("/api/review").json()["provider"]
+        provider = client.get(URL).json()["provider"]
     assert provider == ("mock" if left_out else "gemini")
 
 
@@ -126,11 +131,6 @@ def test_key_travels_only_in_header(monkeypatch, caplog):
         assert "test-only" not in place
     # 입력과 답변도 로그에 남기지 않습니다.
     assert TEXT not in caplog.text and ANALYSIS["title"] not in caplog.text
-
-
-def chat_after_open(client):
-    client.get(URL)
-    return chat(client)
 
 
 def offline(_):
