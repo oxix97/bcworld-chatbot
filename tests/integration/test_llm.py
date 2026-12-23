@@ -91,6 +91,7 @@ def test_flow(monkeypatch):
     url = "/api/review"
     first = client.get(url).json()
     assert first["provider"] == FAKE.provider.name
+    assert first["provider_name"] == FAKE.provider.label
     assert first["level"] == "medium"
 
     def send(k, op, text="", source=""):
