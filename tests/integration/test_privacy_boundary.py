@@ -4,10 +4,12 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from provider_fakes import FAKES
 
 from review_chatbot import api
 from review_chatbot.ai.config import ProviderError, Settings
 from review_chatbot.ai.llm import LLMClient
+from review_chatbot.ai.providers import PROVIDERS
 from review_chatbot.ai.schemas import Message
 
 EXTERNAL_MODEL_BLOCKED = "합성 출처가 확인되지 않아 외부 모델 전송이 차단되었습니다."
@@ -17,8 +19,15 @@ def forbidden(*args, **kwargs):
     pytest.fail("외부 모델 클라이언트, 설정 또는 입력을 읽으면 안 됩니다.")
 
 
-def test_config_and_free_text_cannot_enable_external_model(monkeypatch):
-    monkeypatch.setattr(api, "settings", Settings(provider="gemini", key="test-only"))
+@pytest.fixture(params=FAKES, ids=lambda fake: fake.provider.name)
+def provider(request, monkeypatch):
+    provider = request.param.provider
+    monkeypatch.setitem(PROVIDERS, provider.name, provider)
+    return provider.name
+
+
+def test_config_and_free_text_cannot_enable_external_model(provider, monkeypatch):
+    monkeypatch.setattr(api, "settings", Settings(provider=provider, key="test-only"))
     monkeypatch.setattr(LLMClient, "__init__", forbidden)
     client = TestClient(api.app)
     path = "/api/review"
@@ -39,9 +48,9 @@ def test_config_and_free_text_cannot_enable_external_model(monkeypatch):
     assert review["entries"]["성과 1"]["grade"] == "A"
 
 
-def test_direct_client_denies_unverified_transport_before_payload(monkeypatch):
+def test_direct_client_denies_unverified_transport_before_payload(provider, monkeypatch):
     monkeypatch.setattr(httpx, "Client", forbidden)
-    cfg = Settings(provider="gemini", key="test-only")
+    cfg = Settings(provider=provider, key="test-only")
     for transport in (None, object()):
         with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
             LLMClient(cfg, transport)
