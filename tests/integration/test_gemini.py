@@ -1,12 +1,15 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from review_chatbot import api
+from review_chatbot.ai import llm
 from review_chatbot.ai.config import ProviderError, Settings, create_client
-from review_chatbot.ai.gemini import GeminiAIClient
+from review_chatbot.ai.llm import LLMClient
+from review_chatbot.ai.schemas import Message
 from review_chatbot.domain.models import C, O, P
 from review_chatbot.services.review import ReviewService
 
@@ -34,6 +37,9 @@ def analysis(**updates):
 
 
 def response(obj):
+    if isinstance(obj.get("competencies"), dict):
+        notes = [{"name": k, **v} for k, v in obj["competencies"].items()]
+        obj = {**obj, "competencies": notes}
     return httpx.Response(
         200,
         json={
@@ -71,9 +77,11 @@ def client_for(*answers):
             raise item
         if isinstance(item, int):
             return httpx.Response(item, text="test-only")
+        if isinstance(item, httpx.Response):
+            return item
         return response(item)
 
-    return GeminiAIClient(
+    return LLMClient(
         Settings(provider="gemini", key="test-only", retries=1),
         httpx.MockTransport(handler),
     )
@@ -125,8 +133,8 @@ def test_gemini_flow(monkeypatch):
 
 
 def test_questions_and_retry(monkeypatch, caplog):
-    caplog.set_level("INFO", logger="review_chatbot.ai.gemini")
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    caplog.set_level("INFO", logger="review_chatbot.ai.llm")
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     s = ReviewService(
         client=client_for(
             429,
@@ -169,8 +177,55 @@ def test_safe_failure(bad):
     assert s.r.model_dump() == before
 
 
+def rejected_answer_keeps_state(bad, message):
+    s = ReviewService(client=client_for(analysis(), bad))
+    s.run(P[0], text="제가 결산 원인을 분석해 누락을 발견했습니다.")
+    before = s.r.model_dump()
+    with pytest.raises(ProviderError, match=message):
+        s.run(P[0], text="사실 정정")
+    assert s.r.model_dump() == before
+
+
+def test_duplicate_competency_keeps_state():
+    same = {"name": C[0], "reason": "원인 분석", "comment": "원인을 분석했습니다."}
+    rejected_answer_keeps_state(
+        analysis(competencies=[same, same]), "기존 내용을 유지"
+    )
+
+
+def test_cut_off_answer_keeps_state():
+    cut_off = httpx.Response(
+        200, json={"candidates": [{"finishReason": "MAX_TOKENS"}]}
+    )
+    rejected_answer_keeps_state(cut_off, "중단")
+
+
+def test_overloaded_status_is_retried(monkeypatch):
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
+    ai = client_for(529, {"body": "원인 분석이 구체적입니다."})
+    assert ai.ask("test", {}, Message).body == "원인 분석이 구체적입니다."
+    assert ai.usage["attempts"] == 2
+
+
+def test_configured_key_is_never_sent():
+    seen = []
+
+    def handler(req):
+        seen.append(f"{req.url} {req.headers.raw} {req.content.decode()}")
+        return response({"body": "원인 분석이 구체적입니다."})
+
+    cfg = Settings(provider="gemini", key="fake-config-key")
+    LLMClient(cfg, httpx.MockTransport(handler)).ask("test", {}, Message)
+    assert len(seen) == 1 and "fake-config-key" not in seen[0]
+
+
+def test_common_client_names_no_provider():
+    source = Path(llm.__file__).read_text(encoding="utf-8").lower()
+    assert not [name for name in ("gemini", "gpt", "grok", "claude") if name in source]
+
+
 def test_timeout_and_mask(monkeypatch):
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     s = ReviewService(
         client=client_for(
             httpx.ReadTimeout("test-only"), httpx.ReadTimeout("test-only")
@@ -201,7 +256,7 @@ def test_conflict_does_not_replace_facts():
 def test_settings_override(monkeypatch):
     monkeypatch.setenv("AI_PROVIDER", "gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "test-only")
-    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "low")
+    monkeypatch.setenv("AI_THINKING_LEVEL", "low")
     settings = Settings.load()
     assert settings.level == "low" and settings.provider == "gemini"
     assert "test-only" not in repr(settings)
@@ -223,9 +278,12 @@ def test_quota_switch(codes):
         return response(analysis()) if code == 200 else httpx.Response(code)
 
     cfg = Settings(
-        model="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", retries=0
+        provider="gemini",
+        model="gemini-3.5-flash-lite",
+        fallback="gemini-3.1-flash-lite",
+        retries=0,
     )
-    ai = GeminiAIClient(cfg, httpx.MockTransport(handler))
+    ai = LLMClient(cfg, httpx.MockTransport(handler))
     from review_chatbot.ai.schemas import Analysis
 
     if codes[-1] == 200:
@@ -295,7 +353,7 @@ def test_reduced_without_numbers():
 
 
 def test_503_retry_preserves_state(monkeypatch):
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     s = ReviewService(client=client_for(503, analysis(), 503, 503))
     s.run(P[0], text="결산 원인을 분석해 누락을 발견했습니다.")
     before = s.r.model_copy(deep=True)
@@ -306,7 +364,7 @@ def test_503_retry_preserves_state(monkeypatch):
 
 def test_second_retry_recovers(monkeypatch):
     waits = []
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", waits.append)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", waits.append)
     client = client_for(503, 503, analysis())
     client.config.retries = 2
     s = ReviewService(client=client)
@@ -498,7 +556,7 @@ def test_role_change_reopens_answered_skill_after_question_limit():
 
 
 def test_gemini_split_memo_returns_three_grounded_cases(caplog):
-    caplog.set_level("INFO", logger="review_chatbot.ai.gemini")
+    caplog.set_level("INFO", logger="review_chatbot.ai.llm")
     memo = (
         "가상 하늘빛 우체국 상반기 업무 메모\n"
         "- 증빙 목록 대조: 신청서와 증빙 40건을 대조해 누락 3건을 사전에 찾음\n"
@@ -806,7 +864,7 @@ def test_gemini_shortfall_extract_flow_and_questions():
         seen_previous.append(user_body["previous"])
         return response(next(answers))
 
-    ai = GeminiAIClient(
+    ai = LLMClient(
         Settings(provider="gemini", key="test-only", retries=1),
         httpx.MockTransport(handler),
     )
@@ -1009,7 +1067,7 @@ def capturing_client(*answers):
         sent.append(json.loads(req.content)["systemInstruction"]["parts"][0]["text"])
         return response(next(queue))
 
-    ai = GeminiAIClient(
+    ai = LLMClient(
         Settings(provider="gemini", key="test-only", retries=0),
         httpx.MockTransport(handler),
     )

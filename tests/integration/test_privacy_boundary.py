@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from review_chatbot import api
 from review_chatbot.ai.config import ProviderError, Settings
-from review_chatbot.ai.gemini import GeminiAIClient
+from review_chatbot.ai.llm import LLMClient
 from review_chatbot.ai.schemas import Message
 
 EXTERNAL_MODEL_BLOCKED = "합성 출처가 확인되지 않아 외부 모델 전송이 차단되었습니다."
@@ -19,7 +19,7 @@ def forbidden(*args, **kwargs):
 
 def test_config_and_free_text_cannot_enable_external_model(monkeypatch):
     monkeypatch.setattr(api, "settings", Settings(provider="gemini", key="test-only"))
-    monkeypatch.setattr(GeminiAIClient, "__init__", forbidden)
+    monkeypatch.setattr(LLMClient, "__init__", forbidden)
     client = TestClient(api.app)
     path = "/api/review"
     initial = client.get(path)
@@ -44,8 +44,8 @@ def test_direct_client_denies_unverified_transport_before_payload(monkeypatch):
     cfg = Settings(provider="gemini", key="test-only")
     for transport in (None, object()):
         with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
-            GeminiAIClient(cfg, transport)
-    client = GeminiAIClient(cfg, httpx.MockTransport(forbidden))
+            LLMClient(cfg, transport)
+    client = LLMClient(cfg, httpx.MockTransport(forbidden))
     client.transport = None
     with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
         client.ask("test", object(), Message)
