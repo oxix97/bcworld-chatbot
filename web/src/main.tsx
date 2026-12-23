@@ -2009,8 +2009,9 @@ function App() {
       if (err instanceof SessionExpired) setExpired(true);
       if (op === "chat") {
         // 기다리는 동안 다른 항목으로 옮겼어도 보낸 항목에서 다시 보낼 수 있게 합니다.
+        // 예시 버튼은 입력창을 거치지 않으므로 보낸 글이 아니라 쓰던 글을 되돌립니다.
         go(k);
-        type(text);
+        type(input);
       }
       msg((err as Error).message);
     } finally {

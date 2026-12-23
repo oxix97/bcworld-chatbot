@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from typing import Literal, Self
 
@@ -38,6 +39,16 @@ class Settings(BaseModel):
     def known_provider(cls, value: str) -> str:
         if value != "mock" and value not in PROVIDERS:
             raise ValueError("등록되지 않은 AI 제공자입니다.")
+        return value
+
+    @field_validator("key")
+    @classmethod
+    def copyable_key(cls, value: SecretStr) -> SecretStr:
+        # 복사하다 섞인 보이지 않는 글자가 있으면 모든 요청이 실패합니다.
+        if not re.fullmatch(r"[!-~]*", value.get_secret_value()):
+            raise ValueError(
+                "API 키에 공백이나 보이지 않는 글자가 섞여 있습니다. 키를 다시 복사해 넣으세요."
+            )
         return value
 
     @model_validator(mode="after")
