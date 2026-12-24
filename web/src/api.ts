@@ -125,10 +125,13 @@ export type Data = {
   remaining_questions: Record<string, number>;
   achievement_rates: Record<string, AchievementRate | null>;
   imports: ImportItem[];
+  // AI 분석이 남은 성과입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  pending_analysis?: string[];
   draft_segments: Record<string, DraftSegment[] | null>;
   overall_scope: OverallScope | null;
 };
 export class SessionExpired extends Error {}
+export class RequestPending extends Error {}
 
 export async function request(method = "GET", body?: object): Promise<Data> {
   if (import.meta.env.MODE === "preview") {
@@ -163,8 +166,11 @@ export async function request(method = "GET", body?: object): Promise<Data> {
     !res.ok &&
     typeof data?.detail === "string" &&
     /[가-힣]/.test(data.detail)
-  )
+  ) {
+    if (method === "GET" && res.status === 409)
+      throw new RequestPending(data.detail);
     throw Error(data.detail);
+  }
   if (res.status === 422) throw Error("입력 형식과 길이를 확인하세요.");
   if (!res.ok || !data?.review?.entries)
     throw Error(
