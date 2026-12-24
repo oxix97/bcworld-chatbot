@@ -1237,7 +1237,7 @@ def test_split_memo_rejects_ungrounded_shortfall_fields():
 
 
 def test_split_memo_accepts_stage_like_other_calls():
-    """하향 단계 붙여넣기도 같은 호출 형태(stage 키워드)를 받습니다(#106). 분할 프롬프트는 그대로입니다."""
+    """하향 단계 붙여넣기도 같은 호출 형태(stage 키워드)를 받습니다(#106)."""
     ai = client_for({"cases": [], "reject": False})
     assert ai.split_memo("   \n  ", stage="하향 1차").cases == []
     assert ai.usage["attempts"] == 0
@@ -1367,3 +1367,27 @@ def test_lead_rule_does_not_fill_an_empty_action():
         s.run(P[0], "role", "직책자")
         assert s.run(P[0], text="제가 업무 순서를 조율했습니다.") == code
         assert next(iter(s.r.experiences.values())).action == ""
+
+
+@pytest.mark.parametrize("stage", ["셀프 평가", "하향 1차"])
+def test_split_sends_the_prompt_of_the_stage(stage):
+    from review_chatbot.ai.prompts import DOWNWARD_SYSTEM, SYSTEM
+
+    ai, sent = capturing_client({"cases": [], "reject": False})
+    ai.split_memo("가상 메모", stage=stage)
+    downward = stage != "셀프 평가"
+    assert sent[0].startswith(DOWNWARD_SYSTEM if downward else SYSTEM)
+    assert ("개인 수행은 action에" in sent[0]) is not downward
+
+
+def test_repeated_records_become_one_case():
+    memo = "- 4월 반납함 점검 12회\n- 5월 20일 팀 회식\n- 5월 반납함 점검 9회"
+    quote = "- 4월 반납함 점검 12회\n- 5월 반납함 점검 9회"
+    case = {
+        "title": "반납함 점검",
+        "situation": "4월부터 5월까지 반납함 점검",
+        "action": "4월 반납함 점검 12회, 5월 반납함 점검 9회",
+        "source_quote": quote,
+    }
+    result = client_for({"cases": [case], "reject": False}).split_memo(memo)
+    assert [c.source_quote for c in result.cases] == [quote]
