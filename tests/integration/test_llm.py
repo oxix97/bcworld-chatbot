@@ -1391,3 +1391,169 @@ def test_repeated_records_become_one_case():
     }
     result = client_for({"cases": [case], "reject": False}).split_memo(memo)
     assert [c.source_quote for c in result.cases] == [quote]
+
+
+MEMO = (
+    "- 신청서 점검: 제가 신청서 40건을 점검해 누락 3건을 찾았습니다.\n"
+    "- 안내문 정비: 인쇄는 팀이 맡았고 제가 안내문 문구를 고쳤습니다.\n"
+    "- 비품 정리: 제가 선반 라벨을 붙였습니다."
+)
+TASKS = {
+    "신청서 점검": "신청서 40건을 점검",
+    "안내문 정비": "안내문 문구를 고침",
+    "비품 정리": "선반 라벨을 붙임",
+}
+
+
+def task_answer(title, action, skill, **updates):
+    return analysis(
+        **{
+            "situation": title,
+            "title": title,
+            "action": action,
+            "result": "",
+            "achievement": "",
+            "comment": action,
+            "competencies": note(skill, title, action),
+            **updates,
+        }
+    )
+
+
+CHECK = task_answer(
+    "신청서 점검",
+    "신청서 40건을 점검했습니다.",
+    C[1],
+    result="누락 3건을 찾았습니다.",
+    achievement="누락 3건을 찾았습니다.",
+)
+# 사용자가 이미 나눈 업무이므로 multiple=True여도 거절하지 않습니다.
+NOTICE = task_answer(
+    "안내문 정비",
+    "안내문 문구를 고쳤습니다.",
+    C[2],
+    team_action=TEAM,
+    achievement=TEAM,
+    multiple=True,
+)
+SHELF = task_answer("비품 정리", "선반 라벨을 붙였습니다.", C[4])
+
+
+def imported(*answers):
+    cases = [
+        {"title": t, "situation": t, "action": a, "source_quote": line}
+        for (t, a), line in zip(TASKS.items(), MEMO.splitlines(), strict=True)
+    ]
+    s = ReviewService(client=client_for({"cases": cases, "reject": False}, *answers))
+    s.run(P[0], "import", MEMO)
+    assert s.pending_analysis() == P
+    return s
+
+
+def task_id(s, title):
+    return next(i["id"] for i in s.imports_view() if i["title"] == title)
+
+
+def test_imported_tasks_are_analyzed_one_by_one():
+    s = imported(CHECK, NOTICE)
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == [P[1]]
+    s.run(P[1], "analyze")
+    assert s.pending_analysis() == []
+    first, second = (s.r.experiences[s.r.entries[p].source] for p in P)
+    assert s.ai.recommend_competencies(first) == [C[1]]
+    assert s.r.entries[P[0]].body == CHECK["comment"]
+    assert s.evidence_sources(P[0]) == {k: "memo" for k in ("situation", "action", "result")}
+    assert (second.team_action, s.r.entries[P[1]].achievement) == (TEAM, TEAM)
+
+
+@pytest.mark.parametrize("bad", [400, {**CHECK, "result": "누락 99건을 찾았습니다."}])
+def test_failed_analysis_keeps_split_and_can_be_retried(bad):
+    s = imported(bad, NOTICE, CHECK)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises((ProviderError, ValueError)):
+        s.run(P[0], "analyze")
+    assert s.r == before
+    s.run(P[1], "analyze")
+    assert s.pending_analysis() == [P[0]]
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == []
+
+
+def test_only_new_tasks_are_analyzed_after_reassigning():
+    s = imported(CHECK, NOTICE, SHELF)
+    for p in P:
+        s.run(p, "analyze")
+    s.run(P[1], "assign", source=task_id(s, "신청서 점검"))
+    assert s.pending_analysis() == []
+    assert s.r.entries[P[1]].body == CHECK["comment"]
+    attempts = s.ai.usage["attempts"]
+    s.run(P[1], "analyze")
+    assert s.ai.usage["attempts"] == attempts
+    s.run(P[0], "assign", source=task_id(s, "비품 정리"))
+    assert s.pending_analysis() == [P[0]]
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == []
+    assert s.ai.usage["attempts"] == attempts + 1
+
+
+def test_merged_conflict_is_explained_and_resolved_by_an_answer():
+    s = imported(CHECK, analysis(conflict=True), CHECK)
+    s.run(P[0], "analyze")
+    s.run(P[0], "merge", task_id(s, "비품 정리"), task_id(s, "신청서 점검"))
+    assert s.pending_analysis() == P
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == P
+    assert "수치가 충돌합니다" in s.r.entries[P[0]].turns[-1].reply
+    with pytest.raises(ValueError):
+        s.run(P[0], "accept")
+    s.run(P[0], text="신청서 40건을 점검했습니다.")
+    assert s.pending_analysis() == [P[1]]
+    assert s.r.entries[P[0]].body == CHECK["comment"]
+
+
+def test_conflict_reopens_and_merge_analyzes_again():
+    s = imported(analysis(conflict=True), CHECK)
+    s.run(P[0], "accept")
+    s.run(P[0], "analyze")
+    assert s.r.entries[P[0]].status == "NEEDS_REVIEW"
+    s.run(P[0], "merge", task_id(s, "비품 정리"), task_id(s, "신청서 점검"))
+    s.run(P[0], "analyze")
+    assert not s.r.experiences[s.r.entries[P[0]].source].conflict
+    assert s.r.entries[P[0]].body == CHECK["comment"]
+
+
+def test_late_analysis_reopens_a_confirmed_performance():
+    s = imported(CHECK)
+    s.run(P[0], "accept")
+    s.run(P[0], "analyze")
+    assert s.r.entries[P[0]].status == "NEEDS_REVIEW"
+
+
+def test_analysis_does_not_copy_the_first_opinion():
+    opinion = "신청서 처리 절차를 새로 정리해 업무 흐름을 바꿨습니다."
+    memo = "- 신청서 점검: 피평가자가 신청서를 점검했습니다."
+    case = {
+        "title": "신청서 점검",
+        "situation": "신청서 점검",
+        "action": "신청서를 점검했습니다.",
+        "source_quote": memo,
+    }
+    ai, _ = capturing_client(
+        {"cases": [case], "reject": False},
+        task_answer(
+            "신청서 점검",
+            "신청서를 점검했습니다.",
+            C[1],
+            situation=opinion,
+            comment="피평가자는 신청서를 점검했습니다.",
+        ),
+    )
+    s = downward_service(ai)
+    s.run(P[0], "stage", "하향 2차")
+    s.run(P[0], "reference", opinion)
+    s.run(P[0], "import", memo)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError, match="1차 의견"):
+        s.run(P[0], "analyze")
+    assert s.r == before
