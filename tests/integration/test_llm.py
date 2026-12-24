@@ -546,6 +546,35 @@ def test_overall_restores_team_evidence_in_formal_style():
     assert body.count(action) == 1
 
 
+@pytest.mark.parametrize(
+    "stage, team",
+    [
+        ("셀프 평가", "동료가 안내문을 인쇄했음."),
+        ("셀프 평가", "동료가 안내문을 인쇄했습니다."),
+        ("하향 1차", "평가자는 대조 기준을 안내했습니다."),
+    ],
+)
+def test_overall_does_not_repeat_team_evidence_in_the_answer(stage, team):
+    downward = stage != "셀프 평가"
+    action = "피평가자는 반려 사유를 분석했습니다." if downward else "반려 사유를 분석했습니다."
+    written = team.replace("했음.", "했습니다.")
+    a = analysis(
+        team_action=team,
+        action="반려 사유를 분석했습니다.",
+        achievement=f"{team} 누락을 발견했습니다.",
+        comment=action,
+        competencies=note(C[0], "원인 분석", action),
+    )
+    ai = client_for(a, {"body": f"{action} {written}"})
+    s = downward_service(ai) if downward else ReviewService(client=ai)
+    s.run(P[0], text=f"{team} {action} {a['result']}")
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    assert s.r.entries[O].body.count(written) == 1
+
+
 def test_mock_overall_does_not_repeat_team_evidence():
     s = ReviewService()
     memo = "- 양식 정비: 팀원들이 확인표를 제작함. 제가 직접 반려 원인을 파악해 양식을 고침."
