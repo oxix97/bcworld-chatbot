@@ -18,6 +18,21 @@ jobs:
     name: Backend Test & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # compose.dev.yaml과 같은 이미지입니다. 실행이 끝나면 사라집니다.
+      rag-db:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: rag
+          POSTGRES_PASSWORD: rag-ci-only
+          POSTGRES_DB: rag
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U rag"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v4
 
@@ -34,6 +49,8 @@ jobs:
 
       - name: Run pytest
         run: uv run pytest -q
+        env:
+          RAG_TEST_DATABASE_URL: postgresql://rag:rag-ci-only@127.0.0.1:5433/rag
 
       - name: Run ruff
         run: uv run ruff check .
