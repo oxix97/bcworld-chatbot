@@ -25,6 +25,9 @@ UNUSED_SLOT = "사용 안 함"
 IMPORT_SLOTS = (*P, UNUSED_SLOT)
 # link_all 요청의 key입니다. 특정 항목이 아니라 활성 역량 전체를 대상으로 합니다(#39).
 ALL_COMPETENCIES = "역량 전체"
+# goal 요청의 source입니다. 연초 목표에 없던 업무라는 표시입니다(#242).
+OFF_GOAL = "목표 외 업무"
+GOAL_NAME_MAX = 100
 
 
 def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:
@@ -60,6 +63,10 @@ class Experience(Model):
     response: str = ""
     empty_response: bool = False
     plan: str = ""
+    # 연결 목표의 이름입니다. 목표 수치는 goal에 둡니다. 이름은 문안의 근거로 쓰지 않습니다(#242).
+    goal_name: str = ""
+    off_goal: bool = False
+    contribution: str = ""
     source_quote: str = ""
     asked: list[str] = Field(default_factory=list, max_length=3)
     revision: int = 0

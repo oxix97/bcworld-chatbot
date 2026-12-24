@@ -13,8 +13,11 @@ EVIDENCE_FIELDS: tuple[str, ...] = (
     "cause",
     "response",
     "plan",
+    "contribution",
 )
 MAX_QUESTIONS = 3
+# 기여는 선택 항목이므로 역량에 쓸 질문 한 번을 남겨 둡니다(#242).
+CONTRIBUTION_LIMIT = MAX_QUESTIONS - 1
 
 
 def field_sources(x: Experience) -> dict[str, EvidenceSource]:
@@ -78,12 +81,23 @@ def remaining_questions(
     recs: list[str],
     *,
     active_ask: bool = False,
+    ask_contribution: bool = False,
 ) -> int:
     if x.conflict:
         return 0
     first = questions.missing(x, skill, recs)
     gaps = missing_gaps(x, skill, recs)
     unasked = [gap for gap in gaps if gap not in x.asked]
+    # 기여는 다른 질문에 답한 뒤에만 묻습니다. 더 물을 것이 없으면 세지 않습니다(#242).
+    if (
+        ask_contribution
+        and not x.contribution
+        and (active_ask or unasked)
+        and ("기여" in x.asked or len(x.asked) + len(unasked) < CONTRIBUTION_LIMIT)
+    ):
+        gaps.append("기여")
+        if "기여" not in x.asked:
+            unasked.append("기여")
     budget = max(0, MAX_QUESTIONS - len(x.asked))
     future = min(len(unasked), budget)
     active = (

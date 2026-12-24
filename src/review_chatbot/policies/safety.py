@@ -36,6 +36,32 @@ _OVERSTATEMENT = re.compile(
 )
 
 
+OFF_GOAL_MESSAGE = (
+    "목표 외 업무에는 목표를 달성했다고 쓸 수 없습니다. 확인한 행동과 결과로 적어 주세요."
+)
+_GOAL_CLAIM = re.compile(
+    r"(?:목표치?(?:[를을는은도]|까지)?\s*(?:(?:모두|전부|다|조기|초과|\d+(?:\.\d+)?\s*%)\s*)*"
+    r"(?:달성|충족|완수|초과|이뤘|이뤄|이루었|이룬|넘었|넘어섰|넘겼)|초과\s*달성)"
+    # 이루지 못했거나 확인·지원 대상으로만 적은 말은 달성 표현이 아닙니다.
+    r"(?!\s*(?:달성|여부|현황|률|율|하지|하려|하기|하는 데|못|을\s*(?:위|지원|돕|확인|점검)))"
+)
+
+
+def goal_claim(text, facts):
+    """근거에 없는 목표 달성 표현이 있는지 봅니다."""
+    return bool(_GOAL_CLAIM.search(text)) and not _GOAL_CLAIM.search(facts)
+
+
+def without_goal_claims(text, facts, fallback):
+    """목표 외 업무의 초안에서 근거 없이 목표를 이뤘다고 쓴 문장을 뺍니다(#242).
+
+    남는 문장이 없으면 fallback을 씁니다."""
+    if not goal_claim(text, facts):
+        return text
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    return " ".join(s for s in sentences if not _GOAL_CLAIM.search(s)) or fallback
+
+
 def _values(text):
     return {
         v.replace(",", "")
@@ -109,6 +135,7 @@ def validate(
     shortfall=None,
     downward=False,
     reference="",
+    off_goal=False,
 ):
     if guard(text):
         raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
@@ -134,5 +161,7 @@ def validate(
             raise ValueError("근거를 먼저 확인하세요.")
     if "팀이 만든" in facts and re.search("확인표를? (만들|제작)", text):
         raise ValueError("제작 주체를 확인하세요.")
+    if off_goal and goal_claim(text, facts):
+        raise ValueError(OFF_GOAL_MESSAGE)
     if shortfall:
         require_shortfall_sentence(text, facts, shortfall)

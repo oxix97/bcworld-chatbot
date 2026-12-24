@@ -801,6 +801,7 @@ def validate_split_result(
             case.response,
             case.plan,
             case.source_quote,
+            case.goal_name,
         )
         for val in fields:
             if val and guard(val):
