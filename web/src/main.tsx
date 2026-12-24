@@ -139,10 +139,14 @@ export type ClassifyHandoffProps = {
   disabled: boolean;
   achievementRates?: Record<string, AchievementRate | null>;
   pendingAnalysis: string[];
+  pendingWorks?: string[];
   conflictIds: string[];
   analyzing: string;
   onAnalyze: (slot: string) => void;
   onAssignImport: (importId: string, slot: ImportSlot) => void;
+  leadIds: string[];
+  canGroup: boolean;
+  onGroupImport: (importId: string, slot: ImportSlot) => void;
   onMergeImports: (keepId: string, absorbId: string) => void;
   onProceedToChat: (targetKey?: string) => void;
   onBackToPaste: () => void;
@@ -626,10 +630,14 @@ function ClassifyHandoff({
   disabled,
   achievementRates,
   pendingAnalysis,
+  pendingWorks,
   conflictIds,
   analyzing,
   onAnalyze,
+  leadIds,
+  canGroup,
   onAssignImport,
+  onGroupImport,
   onMergeImports,
   onProceedToChat,
   onBackToPaste,
@@ -637,9 +645,15 @@ function ClassifyHandoff({
   const [mergeFrom, setMergeFrom] = useState(""),
     [mergeTarget, setMergeTarget] = useState("");
   const locked = busy || disabled;
-  // 성과 1 → 성과 2 순서로 배정된 업무 (서버가 슬롯당 1건만 유지합니다)
+  const worksIn = (slot: ImportSlot) =>
+    imports.filter((item) => item.slot === slot);
+  // 성과 1 → 성과 2 순서로 배정된 업무. 묶은 업무는 대표 업무 뒤에 둡니다.
+  const isLead = (item: ImportItem) => leadIds.includes(item.id);
+  // achievement_rates는 대표 업무의 값이라 묶은 업무에는 쓰지 않습니다.
+  const ratesFor = (item: ImportItem) =>
+    isLead(item) ? achievementRates : undefined;
   const assigned = PERFORMANCE_SLOTS.flatMap((slot) =>
-    imports.filter((item) => item.slot === slot).slice(0, 1),
+    worksIn(slot).sort((a, b) => Number(isLead(b)) - Number(isLead(a))),
   );
   const unusedCount = imports.filter(
     (item) => item.slot === UNUSED_IMPORT_SLOT,
@@ -651,7 +665,7 @@ function ClassifyHandoff({
   const confirmedTotal = assigned.reduce(
     (sum, item) =>
       sum +
-      classifyFacts(item, achievementRates).filter(
+      classifyFacts(item, ratesFor(item)).filter(
         (fact) => fact.status === "확인됨",
       ).length,
     0,
@@ -688,8 +702,17 @@ function ClassifyHandoff({
       <div className="classifyWorkspace">
         <ol className="classifyCards" aria-label="업무별 분류 결과">
           {imports.map((item) => {
-            const facts = classifyFacts(item, achievementRates);
+            const facts = classifyFacts(item, ratesFor(item));
             const inSlot = item.slot !== UNUSED_IMPORT_SLOT;
+            const grouped = inSlot && !isLead(item);
+            const groupSlots = canGroup
+              ? PERFORMANCE_SLOTS.filter(
+                  (slot) =>
+                    slot !== item.slot &&
+                    worksIn(slot).length > 0 &&
+                    worksIn(slot).length < MAX_GROUPED_WORKS,
+                )
+              : [];
             const others = imports.filter((other) => other.id !== item.id);
             const mergeChoice = others.some((o) => o.id === mergeTarget)
               ? mergeTarget
@@ -706,6 +729,9 @@ function ClassifyHandoff({
                   {item.is_shortfall && (
                     <span className="shortfallBadge">목표 미달</span>
                   )}
+                  {grouped && (
+                    <span className="remainingBadge done">함께 묶음</span>
+                  )}
                   {!conflictIds.includes(item.id) && (
                     <span
                       className={
@@ -718,13 +744,19 @@ function ClassifyHandoff({
                     </span>
                   )}
                 </div>
-                {pendingAnalysis.includes(item.slot) && (
+                {(pendingWorks?.includes(item.id) ??
+                  pendingAnalysis.includes(item.slot)) && (
                   <AnalysisStatus
                     conflict={conflictIds.includes(item.id)}
                     running={analyzing === item.slot}
                     disabled={locked}
                     onAnalyze={() => onAnalyze(item.slot)}
                   />
+                )}
+                {grouped && conflictIds.includes(item.id) && (
+                  <p className="groupNote" role="note">
+                    대화는 대표 업무에만 적힙니다. 먼저 대표로 바꿔 주세요.
+                  </p>
                 )}
                 <div
                   className="slotPicker"
@@ -778,9 +810,11 @@ function ClassifyHandoff({
                 <div className="classifyCardActions">
                   <button
                     type="button"
-                    disabled={locked || !inSlot}
+                    disabled={locked || !inSlot || grouped}
                     title={
-                      inSlot
+                      grouped
+                        ? "대화는 대표 업무에만 적힙니다. 대표로 바꾼 뒤 수정하세요."
+                        : inSlot
                         ? "대화 화면에서 사실을 보완하거나 고칩니다."
                         : "성과 슬롯에 배정한 뒤 수정할 수 있습니다."
                     }
@@ -799,12 +833,31 @@ function ClassifyHandoff({
                   >
                     다른 업무와 합치기
                   </button>
+                  {groupSlots.map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onGroupImport(item.id, slot)}
+                    >
+                      {slot}에 함께 묶기
+                    </button>
+                  ))}
+                  {grouped && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onAssignImport(item.id, item.slot)}
+                    >
+                      대표로 바꾸기
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={locked || !inSlot}
                     onClick={() => onAssignImport(item.id, UNUSED_IMPORT_SLOT)}
                   >
-                    사용 안 함
+                    {grouped ? "묶음에서 빼기" : "사용 안 함"}
                   </button>
                 </div>
                 {mergeFrom === item.id && others.length > 0 && (
@@ -840,7 +893,8 @@ function ClassifyHandoff({
                       선택한 업무의 사실과 원문이 이 카드로 합쳐지고, 선택한
                       카드는 목록에서 빠집니다. 이 카드가 사용 안 함이면 합친
                       업무가 선택한 업무의 성과 슬롯을 이어받습니다. 연결 목표가 서로
-                      다르면 비우니 합친 뒤 다시 적어 주세요.
+                      다르면 비우니 합친 뒤 다시 적어 주세요. 다른 업무와 함께
+                      묶은 업무는 목표가 같아야 합칠 수 있습니다.
                     </p>
                   </div>
                 )}
@@ -855,8 +909,10 @@ function ClassifyHandoff({
               <div key={slot}>
                 <dt>{slot}</dt>
                 <dd>
-                  {imports.find((item) => item.slot === slot)?.title ??
-                    "비어 있음"}
+                  {assigned
+                    .filter((item) => item.slot === slot)
+                    .map((item) => item.title)
+                    .join(", ") || "비어 있음"}
                 </dd>
               </div>
             ))}
@@ -868,6 +924,8 @@ function ClassifyHandoff({
           <p className="slotRule">
             성과 슬롯은 최대 2개입니다. 이미 배정된 슬롯을 고르면 기존 업무는
             '사용 안 함'으로 바뀝니다.
+            {canGroup &&
+              ` 목표가 같은 업무는 한 성과에 ${MAX_GROUPED_WORKS}건까지 함께 묶을 수 있고, 질문은 대표 업무에 대해서만 합니다.`}
           </p>
           <dl className="summaryCounts">
             <div>
@@ -901,6 +959,8 @@ function ClassifyHandoff({
 }
 const UNUSED_IMPORT_SLOT: ImportSlot = "사용 안 함";
 const PERFORMANCE_SLOTS: readonly ImportSlot[] = ["성과 1", "성과 2"];
+// 서버 WORKS_MAX와 같은 값입니다(#242).
+const MAX_GROUPED_WORKS = 3;
 const IMPORT_SLOT_OPTIONS: readonly ImportSlot[] = [
   ...PERFORMANCE_SLOTS,
   UNUSED_IMPORT_SLOT,
@@ -1953,7 +2013,11 @@ function App() {
   const progress = reviewProgress(entries);
   const sourceOf = (k: string) =>
     performances.find(
-      (p) => entries[p].source && entries[p].source === entries[k].source,
+      (p) =>
+        entries[k].source &&
+        [entries[p].source, ...(entries[p].extras ?? [])].includes(
+          entries[k].source,
+        ),
     );
   const linked = (k: string) => active.filter((s) => sourceOf(s) === k);
   const complete = keys.every(
@@ -2043,11 +2107,19 @@ function App() {
   function proceedToChat(targetKey = "성과 1") {
     go(targetKey in entries ? targetKey : "성과 1", "chat");
   }
-  async function analyzeTasks(slots: string[]) {
-    if (!slots.length) return;
+  async function analyzeTasks(slots: string[], from: Data | null = data ?? null) {
+    if (!slots.length || !from) return;
     const failures: string[] = [];
+    // 묶은 업무는 하나씩 분석합니다. 운영 API가 아직 pending_works를 주지 않으면 대표 업무만 분석합니다.
+    const tasks = slots.flatMap((slot) => {
+      const { source, extras = [] } = from.review.entries[slot];
+      const ids = [source, ...extras].filter((id) =>
+        from.pending_works?.includes(id),
+      );
+      return (ids.length ? ids : [""]).map((id) => ({ slot, id }));
+    });
     lock(true);
-    for (const slot of slots) {
+    for (const { slot, id } of tasks) {
       setAnalyzing(slot);
       try {
         set(
@@ -2055,7 +2127,7 @@ function App() {
             key: slot,
             op: "analyze",
             text: "",
-            source: "",
+            source: id,
           }),
         );
         finish(false);
@@ -2073,7 +2145,7 @@ function App() {
   }
   async function analyzeChanged(d: Data, id: string) {
     const slot = d.imports.find((item) => item.id === id)?.slot;
-    if (slot && d.pending_analysis?.includes(slot)) await analyzeTasks([slot]);
+    if (slot && d.pending_analysis?.includes(slot)) await analyzeTasks([slot], d);
   }
   function retryAnalysis(slot: string) {
     msg("");
@@ -2081,16 +2153,28 @@ function App() {
   }
   async function assignImport(importId: string, slot: ImportSlot) {
     const item = importItems.find((i) => i.id === importId);
-    if (!item || item.slot === slot) return;
-    const occupant =
+    if (!item) return;
+    if (item.slot === slot) {
+      // 묶은 업무를 같은 성과에 다시 배정하면 대표가 됩니다.
+      if (slot === UNUSED_IMPORT_SLOT || entries[slot].source === importId)
+        return;
+      const d = await act("assign", "", importId, slot);
+      if (d) msg(`'${item.title}' 업무를 ${slot}의 대표로 바꿨습니다.`);
+      return;
+    }
+    const occupantTitles =
       slot === UNUSED_IMPORT_SLOT
-        ? undefined
-        : importItems.find((i) => i.slot === slot && i.id !== importId);
+        ? ""
+        : importItems
+            .filter((i) => i.slot === slot)
+            .map((i) => i.title)
+            .join("', '");
+    const emptied = importItems.filter((i) => i.slot === item.slot).length < 2;
     // 같은 성과 슬롯 중복 경고: 서버는 기존 업무를 '사용 안 함'으로 밀어냅니다.
     if (
-      occupant &&
+      occupantTitles &&
       !confirm(
-        `${slot}에는 이미 '${occupant.title}' 업무가 배정돼 있습니다. 성과 슬롯은 최대 2개라 계속하면 '${occupant.title}' 업무는 '사용 안 함'으로 바뀝니다. 계속할까요?`,
+        `${slot}에는 이미 '${occupantTitles}' 업무가 배정돼 있습니다. 성과 슬롯은 최대 2개라 계속하면 '${occupantTitles}' 업무는 '사용 안 함'으로 바뀝니다. 계속할까요?`,
       )
     )
       return;
@@ -2101,11 +2185,36 @@ function App() {
         slot === UNUSED_IMPORT_SLOT
           ? `'${item.title}' 업무를 사용 안 함으로 바꿨습니다.`
           : `'${item.title}' 업무를 ${slot}에 배정하고 이 업무만 다시 정리했습니다.`,
-        occupant && `'${occupant.title}' 업무는 사용 안 함으로 옮겼습니다.`,
-        item.slot !== UNUSED_IMPORT_SLOT && `${item.slot} 슬롯은 비었습니다.`,
+        occupantTitles && `'${occupantTitles}' 업무는 사용 안 함으로 옮겼습니다.`,
+        item.slot !== UNUSED_IMPORT_SLOT &&
+          emptied &&
+          `${item.slot} 슬롯은 비었습니다.`,
       ]
         .filter(Boolean)
         .join(" "),
+    );
+    await analyzeChanged(d, importId);
+  }
+  async function groupImport(importId: string, slot: ImportSlot) {
+    const item = importItems.find((i) => i.id === importId);
+    if (!item) return;
+    const emptied =
+      item.slot !== UNUSED_IMPORT_SLOT &&
+      importItems.filter((i) => i.slot === item.slot).length < 2;
+    const left = emptied ? entries[item.slot] : undefined;
+    if (
+      left &&
+      (left.edited || left.grade || left.status !== "EDITING") &&
+      !confirm(
+        `'${item.title}' 업무를 옮기면 ${item.slot}의 문안과 등급이 지워집니다. 계속할까요?`,
+      )
+    )
+      return;
+    const d = await act("group", "", importId, slot);
+    if (!d) return;
+    msg(
+      `'${item.title}' 업무를 ${slot}에 함께 묶었습니다.` +
+        (emptied ? ` ${item.slot} 슬롯은 비었습니다.` : ""),
     );
     await analyzeChanged(d, importId);
   }
@@ -2133,6 +2242,7 @@ function App() {
     lock(true);
     msg("");
     let unanalyzed: string[] = [];
+    let imported: Data | null = null;
     try {
       const d = await request("POST", {
         key: "성과 1",
@@ -2148,6 +2258,7 @@ function App() {
         write(d.review.entries["성과 1"].body);
         modeTo("classify");
         unanalyzed = d.pending_analysis ?? [];
+        imported = d;
       } else {
         const reply = d.review.entries["성과 1"].turns.at(-1)?.reply;
         msg(
@@ -2164,7 +2275,7 @@ function App() {
       submittingRef.current = false;
       lock(false);
     }
-    await analyzeTasks(unanalyzed);
+    await analyzeTasks(unanalyzed, imported);
   }
   async function act(
     op: string,
@@ -2857,12 +2968,16 @@ function App() {
             disabled={writingPaused}
             achievementRates={data.achievement_rates}
             pendingAnalysis={pendingAnalysis}
+            pendingWorks={data.pending_works}
             conflictIds={importItems
               .filter((item) => experiences[item.id]?.conflict)
               .map((item) => item.id)}
             analyzing={analyzing}
             onAnalyze={retryAnalysis}
+            leadIds={performances.map((k) => entries[k].source)}
+            canGroup={performances.every((k) => entries[k].extras !== undefined)}
             onAssignImport={assignImport}
+            onGroupImport={groupImport}
             onMergeImports={mergeImports}
             onProceedToChat={proceedToChat}
             onBackToPaste={backToPaste}
@@ -3017,6 +3132,20 @@ function App() {
                 disabled={writingPaused}
                 onSubmit={(text) => void submitReference(text)}
               />
+            )}
+            {Boolean(e.extras?.length) && (
+              <p className="groupNote" role="note">
+                이 성과에 업무 {(e.extras?.length ?? 0) + 1}건을 함께 묶었습니다.
+                질문은 대표 업무에 대해서만 합니다. 연결 목표는 묶은 업무에 모두
+                적용하고, 기여는 대표 업무에 덧붙입니다.{" "}
+                <button
+                  type="button"
+                  disabled={writingPaused}
+                  onClick={() => modeTo("classify")}
+                >
+                  묶은 업무 바꾸기
+                </button>
+              </p>
             )}
             {/* 운영 API가 아직 goal_name을 주지 않으면 보여 주지 않습니다. */}
             {performances.includes(key) && x?.goal_name !== undefined && (

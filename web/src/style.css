@@ -468,6 +468,7 @@ header button {
   gap: 16px;
 }
 .compare article {
+  white-space: pre-line;
   min-height: 158px;
 }
 .suggest {
@@ -1698,6 +1699,11 @@ nav .entry > span {
   margin: 0;
   font-weight: 600;
   text-align: right;
+}
+.groupNote {
+  margin: 0 0 10px;
+  color: #475569;
+  font-size: 12px;
 }
 .slotRule {
   margin: 0;
