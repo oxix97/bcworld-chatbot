@@ -11,7 +11,7 @@ import sys
 sys.modules["psycopg"] = None  # 불러오려 하면 ImportError가 납니다.
 from review_chatbot.ai import config as ai
 from review_chatbot.rag import config as rag, store
-ai.dotenv_values = rag.dotenv_values = lambda *args, **kwargs: {}
+ai.dotenv_values = lambda *args, **kwargs: {}
 from fastapi.testclient import TestClient
 from review_chatbot.api import app
 with TestClient(app) as client:
@@ -21,7 +21,7 @@ with TestClient(app) as client:
     print(client.get("/health").status_code, opened.status_code, sent.status_code)
 print(rag.RagSettings.load().ready)
 """
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("RAG_", "AI_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RAG_", "AI_", "EMBEDDING_"))}
     result = subprocess.run(
         [sys.executable, "-c", code],
         env=env,

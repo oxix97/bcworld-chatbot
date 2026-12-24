@@ -11,7 +11,7 @@ from review_chatbot.ai import llm
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.providers import PROVIDERS
 
-RAG_NAMES = ("RAG_ENABLED", "RAG_DATABASE_URL")
+RAG_NAMES = ("RAG_ENABLED", "RAG_DATABASE_URL", "EMBEDDING_PROVIDER", "EMBEDDING_MODEL")
 
 
 def refuse_request(*args, **kwargs):
@@ -21,7 +21,6 @@ def refuse_request(*args, **kwargs):
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
     monkeypatch.setattr("review_chatbot.ai.config.dotenv_values", lambda *a, **k: {})
-    monkeypatch.setattr("review_chatbot.rag.config.dotenv_values", lambda *a, **k: {})
     keys = {provider.key_env for provider in PROVIDERS.values()}
     for name in list(os.environ):
         if name.startswith("AI_") or name in keys or name in RAG_NAMES:
