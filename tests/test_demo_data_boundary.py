@@ -26,6 +26,11 @@ class DemoDataBoundaryTests(unittest.TestCase):
         self.assertEqual(len(copies), 1)
         self.assertEqual(copies[0][-1], "./data/")
         self.assertEqual({Path(name).name for name in copies[0][:-1]}, DATA_FILES)
+        # 참고 사례(data/rag/)처럼 다른 모양의 예외로 들어오는 것도 막습니다.
+        self.assertEqual(
+            {line for line in dockerignore if line.startswith("!")},
+            {"!pyproject.toml", "!uv.lock", "!src/", "!data/"} | {f"!data/{name}" for name in DATA_FILES},
+        )
 
     def test_pending_splits_cannot_enter_default_eval_runner(self):
         manifest_file = ROOT / "evals/provenance.json"
