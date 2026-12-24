@@ -413,7 +413,9 @@ def test_ai_analyzes_each_work_separately():
 
 
 def test_ai_answer_with_other_works_number_is_rejected():
-    s, _ = imported((GOAL, GOAL, ""), analysis(0, comment="문의 5건을 해결했습니다."))
+    s, _ = imported(
+        (GOAL, GOAL, ""), *[analysis(0, comment="문의 5건을 해결했습니다.")] * 2
+    )
     before = s.r.model_copy(deep=True)
     with pytest.raises(ValueError):
         s.run(P[0], "analyze", source=s.works(P[0])[0].id)
@@ -453,7 +455,7 @@ def test_ai_revision_with_other_works_number_is_rejected():
         analysis(0),
         analysis(1),
         {"body": LINES[0].removeprefix("제가 "), "reason": ""},
-        {"body": "신청서를 대조해 누락 3건을 발견했습니다.", "reason": ""},
+        *[{"body": "신청서를 대조해 누락 3건을 발견했습니다.", "reason": ""}] * 2,
     )
     for x in s.works(P[0]):
         s.run(P[0], "analyze", source=x.id)

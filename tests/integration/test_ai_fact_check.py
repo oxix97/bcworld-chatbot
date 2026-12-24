@@ -1,0 +1,290 @@
+"""AI의 답이 사실 검사에 막혔을 때의 흐름입니다. 외부 요청은 없고 사례는 모두 가상입니다(#231)."""
+
+import json
+
+import httpx
+import pytest
+from provider_fakes import OpenAIFake
+
+from review_chatbot.ai import llm
+from review_chatbot.ai.config import Settings
+from review_chatbot.ai.llm import LLMClient
+from review_chatbot.domain.models import SECOND_STAGE, C, O, P
+from review_chatbot.services.review import ReviewService
+
+FAKE = OpenAIFake()
+SAID = "제가 가상 신청서 40건을 점검해 누락 3건을 발견했습니다."
+
+
+def answer(comment="총 40건의 신청서를 점검했습니다.", **updates):
+    return {
+        "situation": "", "task": "", "team_action": "",
+        "action": "신청서 40건을 점검했습니다.",
+        "result": "누락 3건을 발견했습니다.",
+        "conflict": False, "multiple": False, "reject": False,
+        "competencies": [{"name": C[1], "reason": "점검", "comment": comment}],
+        "title": "신청서 점검",
+        "achievement": "누락 3건을 발견했습니다.",
+        "comment": comment,
+        "feedback": "점검한 양을 밝혔습니다.",
+        **updates,
+    }
+
+
+BAD = answer("신청서 45건을 점검했습니다.")
+
+
+def live(*answers, **settings):
+    sent, queue = [], iter(answers)
+
+    def handler(request):
+        got = FAKE.sent(request)
+        sent.append((json.loads(got.text), got.system))
+        item = next(queue)
+        return httpx.Response(item) if isinstance(item, int) else FAKE.answer(item)
+
+    config = Settings(**{"provider": "openai", "key": "test-only", "retries": 0, **settings})
+    return ReviewService(client=LLMClient(config, httpx.MockTransport(handler))), sent
+
+
+def test_reworded_draft_is_accepted_at_once():
+    s, sent = live(answer())
+    s.run(P[0], text=SAID)
+    assert "총 40건의 신청서" in s.r.entries[P[0]].body
+    assert len(sent) == 1
+    s.run(P[0], "confirm")
+
+
+def test_blocked_answer_is_rewritten_once_with_the_reason():
+    s, sent = live(BAD, answer())
+    s.run(P[0], text=SAID)
+    assert "총 40건" in s.r.entries[P[0]].body
+    first, second = sent
+    assert "rejected" not in first[0]
+    assert "45건" in second[0]["rejected"]["reason"]
+    assert "45건" in second[0]["rejected"]["text"]
+    assert second[0]["input"] == first[0]["input"]
+    assert "rejected" in second[1] and "rejected" not in first[1]
+    assert s.ai.usage["attempts"] == 2
+
+
+def test_twice_blocked_chat_keeps_the_answer_and_draft():
+    both = "신청서 40건을 점검하고 명단 6부를 정리했습니다."
+    s, sent = live(answer(), BAD, BAD, answer(both, action=both))
+    s.run(P[0], text=SAID)
+    s.run(P[0], "confirm")
+    before = s.r.model_copy(deep=True)
+    more = "제가 가상 명단 6부도 정리했습니다."
+    assert s.run(P[0], text=more) == "PARTIAL"
+    entry = s.r.entries[P[0]]
+    assert (entry.body, entry.status) == (
+        before.entries[P[0]].body,
+        before.entries[P[0]].status,
+    )
+    turn = entry.turns[-1]
+    assert turn.message == more
+    assert "초안에 반영하지 못했습니다" in turn.reply and "45건" in turn.reply
+    # 같은 답을 다시 보내도 AI에 다시 묻고, 저장한 답을 두 번 보내지 않습니다.
+    s.run(P[0], text=more)
+    assert sent[-1][0]["input"] == more
+    assert "명단 6부" in s.r.entries[P[0]].body
+
+
+def test_saved_answer_is_sent_with_the_next_one():
+    s, sent = live(BAD, BAD, answer())
+    s.run(P[0], text=SAID)
+    assert s.r.entries[P[0]].body == ""
+    s.run(P[0], text="점검은 직접 했습니다.")
+    assert sent[-1][0]["input"] == f"{SAID}\n점검은 직접 했습니다."
+    assert "40건" in s.r.entries[P[0]].body
+
+
+def test_no_rewrite_without_time(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(llm, "monotonic", lambda: now[0])
+    s, sent = live(BAD, answer())
+    ask = s.ai.ask
+
+    def slow(*args, **kw):
+        result = ask(*args, **kw)
+        now[0] += s.ai.config.timeout
+        return result
+
+    monkeypatch.setattr(s.ai, "ask", slow)
+    assert s.run(P[0], text=SAID) == "PARTIAL"
+    assert len(sent) == 1
+
+
+def test_no_rewrite_over_the_call_limit():
+    s, sent = live(BAD, answer(), session_limit=1)
+    assert s.run(P[0], text=SAID) == "PARTIAL"
+    assert len(sent) == 1
+    assert s.r.entries[P[0]].turns[-1].message == SAID
+
+
+@pytest.mark.parametrize("second", [400, 503])
+def test_failed_rewrite_still_keeps_the_answer(second):
+    s, _ = live(BAD, second)
+    assert s.run(P[0], text=SAID) == "PARTIAL"
+    assert "45건" in s.r.entries[P[0]].turns[-1].reply
+
+
+def test_correction_of_a_saved_answer_drops_its_old_number():
+    fixed = answer(result="누락 4건을 발견했습니다.", achievement="누락 4건을 발견했습니다.")
+    s, sent = live(BAD, BAD, answer(), fixed)
+    s.run(P[0], text=SAID)
+    s.run(P[0], text="누락은 3건이 아니라 4건입니다.")
+    assert len(sent) == 4
+    assert "4건" in s.r.entries[P[0]].achievement
+
+
+def test_input_refused_on_rewrite_is_not_saved():
+    s, _ = live(BAD, answer(reject=True))
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError):
+        s.run(P[0], text=SAID)
+    assert s.r == before
+
+
+@pytest.mark.parametrize("updates", [{"reject": True}, {"multiple": True}])
+def test_refused_input_is_not_retried_or_saved(updates):
+    s, sent = live(answer(**updates))
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError):
+        s.run(P[0], text=SAID)
+    assert len(sent) == 1 and s.r == before
+
+
+def test_correction_drops_the_old_number():
+    fixed = answer(result="누락 4건을 발견했습니다.", achievement="누락 4건을 발견했습니다.")
+    stale = answer(result="누락 4건을 발견했습니다.")
+    s, sent = live(answer(), stale, fixed)
+    s.run(P[0], text=SAID)
+    s.run(P[0], text="누락은 3건이 아니라 4건입니다.")
+    assert len(sent) == 3
+    entry = s.r.entries[P[0]]
+    assert "4건" in entry.achievement and "3건" not in entry.achievement
+    with pytest.raises(ValueError):
+        s.run(P[0], "edit", "신청서 40건을 점검해 누락 3건을 발견했습니다.")
+    s.run(P[0], "edit", "신청서를 모두 40건 점검했고 누락 4건을 찾았습니다.")
+
+
+def test_revision_is_rewritten_once_then_refused():
+    bad = {"body": "신청서 45건을 점검했습니다.", "reason": ""}
+    good = {"body": "40건의 신청서를 점검했습니다.", "reason": ""}
+    s, sent = live(answer(), bad, good, bad, bad)
+    s.run(P[0], text=SAID)
+    s.run(P[0], "revise", "간결하게")
+    assert s.r.entries[P[0]].proposal == good["body"]
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError, match="45건"):
+        s.run(P[0], text="간결하게 다듬어 주세요")
+    assert s.r == before and len(sent) == 5
+
+
+def test_feedback_and_overall_are_rewritten_once():
+    s, sent = live(
+        answer(),
+        {"body": "5월 기록을 보완하세요."}, {"body": "점검 방법을 보완하세요."},
+        {"body": "신청서 45건을 점검했습니다."}, {"body": "신청서 40건을 점검했습니다."},
+    )
+    s.run(P[0], text=SAID)
+    s.run(P[0], "feedback")
+    assert s.r.entries[P[0]].feedback.suggestion == "점검 방법을 보완하세요."
+    s.run(P[0], "confirm")
+    s.run(C[1], "link", source=P[0])
+    s.run(C[1], "confirm")
+    s.run(O, "overall")
+    assert "40건" in s.r.entries[O].body and "45건" not in s.r.entries[O].body
+    assert len(sent) == 5
+
+
+def imported(*answers):
+    quote = "신청서 점검: 제가 가상 신청서 40건을 점검해 누락 3건을 발견함"
+    case = {
+        "title": "신청서 점검", "action": "신청서 40건을 점검",
+        "result": "누락 3건을 발견함", "source_quote": quote,
+    }
+    s, sent = live({"cases": [case], "reject": False}, *answers)
+    s.run(P[0], "import", "- " + quote)
+    return s, sent
+
+
+def test_imported_work_is_checked_against_the_memo():
+    s, sent = imported(BAD, answer())
+    s.run(P[0], "analyze")
+    assert "총 40건" in s.r.entries[P[0]].body and len(sent) == 3
+
+
+def test_saved_answer_survives_the_analysis():
+    more = "제가 가상 명단 6부도 정리했습니다."
+    s, sent = imported(BAD, BAD, answer(), answer())
+    assert s.run(P[0], text=more) == "PARTIAL"
+    s.run(P[0], "analyze")
+    s.run(P[0], text="점검은 직접 했습니다.")
+    assert more in sent[-1][0]["input"]
+
+
+def test_twice_blocked_import_analysis_changes_nothing():
+    s, _ = imported(BAD, BAD)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError, match="45건"):
+        s.run(P[0], "analyze")
+    assert s.r == before
+
+
+def test_number_only_result_fields_pass():
+    s, _ = live(
+        answer(
+            action="모집 안내를 보냈습니다.", result="설명회 실적은 28명입니다.",
+            goal="40", actual="28", unit="명",
+            comment="모집 안내를 보냈습니다.", achievement="설명회 실적은 28명입니다.",
+            competencies=[], title="설명회 모집",
+        )
+    )
+    s.run(P[0], text="가상 설명회 모집 목표 40, 실적 28명입니다. 제가 모집 안내를 보냈습니다.")
+    x = s.r.experiences[s.r.entries[P[0]].source]
+    assert (x.goal, x.actual, x.unit) == ("40", "28", "명")
+
+
+def test_downward_copy_of_first_opinion_is_rewritten():
+    copied = "피평가자는 신청서 40건을 점검하며 절차를 빠짐없이 확인했습니다."
+    own = "피평가자는 총 40건의 신청서를 점검했습니다."
+    s, sent = live(answer(copied, competencies=[]), answer(own, competencies=[]))
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", SECOND_STAGE)
+    s.run(P[0], "reference", copied)
+    s.run(P[0], text=SAID.replace("제가", "피평가자가"))
+    assert own in s.r.entries[P[0]].body and len(sent) == 2
+
+
+def test_saved_answer_survives_a_conflict():
+    more = "제가 가상 명단 6부도 정리했습니다."
+    s, sent = live(answer(), BAD, BAD, answer(conflict=True), answer())
+    s.run(P[0], text=SAID)
+    s.run(P[0], text=more)
+    s.run(P[0], text="누락은 3건인지 4건인지 모르겠습니다.")
+    s.run(P[0], text="누락 3건이 맞습니다.")
+    assert more in sent[-1][0]["input"]
+
+
+def test_blocked_first_answer_can_be_written_by_hand():
+    s, _ = live(BAD, BAD)
+    s.run(P[0], text=SAID)
+    s.run(P[0], "contribution", "가상 접수 업무에 도움이 됐습니다.")
+    s.run(P[0], "edit", "신청서 40건을 점검했습니다.")
+    assert s.r.entries[P[0]].body == "신청서 40건을 점검했습니다."
+
+
+def test_long_wrong_number_is_not_sent_back_as_personal_data():
+    s, sent = live(answer("신청서 1,234,567,890원을 점검했습니다."), answer())
+    s.run(P[0], text=SAID)
+    assert len(sent) == 2 and "40건" in s.r.entries[P[0]].body
+
+
+def test_numbers_in_an_activity_list_count_as_what_the_user_wrote():
+    s, sent = live(answer())
+    assert s.run(P[0], text="- 가상 신청서 40건 점검\n- 누락 3건 확인") == "ASK"
+    assert not sent
+    s.run(P[0], text="제가 신청서를 점검해 누락을 발견했습니다.")
+    assert "40건" in s.r.entries[P[0]].body

@@ -148,7 +148,6 @@ def test_questions_and_retry(monkeypatch, caplog):
     [
         {},
         400,
-        analysis(comment="비용 99원"),
         analysis(multiple=True),
         analysis(reject=True),
     ],
@@ -162,6 +161,22 @@ def test_safe_failure(bad):
         s.run(P[0], text="사실 정정")
     assert "test-only" not in str(err.value)
     assert s.r.model_dump() == before
+
+
+def blocked_twice(bad):
+    """사실 검사에 두 번 막히는 가짜 AI입니다."""
+    return client_for(bad, bad)
+
+
+def assert_only_answer_kept(s, text):
+    """막힌 답은 초안과 사실 칸에 들어가지 않고 사용자의 답만 남습니다(#231)."""
+    assert s.run(P[0], text=text) == "PARTIAL"
+    entry = s.r.entries[P[0]]
+    assert (entry.body, entry.proposal, entry.achievement) == ("", "", "")
+    assert entry.turns[-1].message == text
+    x = s.r.experiences[entry.source]
+    assert not (x.facts or x.goal or x.actual or x.unit or x.analysis)
+    assert x.unread == [text]
 
 
 def rejected_answer_keeps_state(bad, message):
@@ -1064,8 +1079,7 @@ def test_shortfall_empty_response_flow():
     [
         {"goal": "99"},
         {"unit": "건"},
-        {"cause": "달성률 70%로 미달했습니다."},
-        {"empty_response": True, "response": "개별 연락했습니다."},
+        {"cause": "달성률 75%로 미달했습니다."},
         {"goal": "S등급"},
         {"unit": "010-1234-5678"},
     ],
@@ -1082,9 +1096,15 @@ def test_shortfall_rejects_invalid_or_ungrounded_fields(bad_updates):
         "unit": "명",
         **bad_updates,
     }
-    s = ReviewService(client=client_for(analysis(**fields)))
+    s = ReviewService(client=blocked_twice(analysis(**fields)))
+    assert_only_answer_kept(s, "목표 40명 → 실제 28명")
+
+
+def test_shortfall_rejects_response_marked_as_empty():
+    bad = analysis(empty_response=True, response="개별 연락했습니다.")
+    s = ReviewService(client=client_for(bad))
     before = s.r.model_dump()
-    with pytest.raises((ValueError, ProviderError)):
+    with pytest.raises(ValueError):
         s.run(P[0], text="목표 40명 → 실제 28명")
     assert s.r.model_dump() == before
 
@@ -1239,12 +1259,8 @@ def test_downward_sends_downward_prompts_and_keeps_self_prompt():
     ],
 )
 def test_downward_rejects_self_voice_trait_and_grade(updates):
-    ai, _ = capturing_client(analysis(**updates))
-    s = downward_service(ai)
-    before = s.r.model_dump()
-    with pytest.raises(ValueError):
-        s.run(P[0], text="피평가자가 결산 원인을 분석해 누락을 발견했습니다.")
-    assert s.r.model_dump() == before
+    s = downward_service(blocked_twice(analysis(**updates)))
+    assert_only_answer_kept(s, "피평가자가 결산 원인을 분석해 누락을 발견했습니다.")
 
 
 def test_split_memo_carries_shortfall_cause_response_plan():
@@ -1330,11 +1346,8 @@ def test_every_competency_is_recommended_and_drafted(key):
 
 def test_ungrounded_number_in_any_competency_is_rejected():
     a = analysis(competencies=note(C[2], "공유", "99건을 팀에 공유했습니다."))
-    s = ReviewService(client=client_for(a))
-    before = s.r.model_dump()
-    with pytest.raises(ValueError):
-        s.run(P[0], text=a["action"] + a["result"])
-    assert s.r.model_dump() == before
+    s = ReviewService(client=blocked_twice(a))
+    assert_only_answer_kept(s, a["action"] + a["result"])
 
 
 def test_count_correction_updates_every_competency():
@@ -1537,7 +1550,8 @@ def test_imported_tasks_are_analyzed_one_by_one():
 
 @pytest.mark.parametrize("bad", [400, {**CHECK, "result": "누락 99건을 찾았습니다."}])
 def test_failed_analysis_keeps_split_and_can_be_retried(bad):
-    s = imported(bad, NOTICE, CHECK)
+    # 사실 검사에 막힌 답은 한 번 다시 묻습니다.
+    s = imported(*([bad] if bad == 400 else [bad, bad]), NOTICE, CHECK)
     before = s.r.model_copy(deep=True)
     with pytest.raises((ProviderError, ValueError)):
         s.run(P[0], "analyze")
@@ -1607,16 +1621,14 @@ def test_analysis_does_not_copy_the_first_opinion():
         "action": "신청서를 점검했습니다.",
         "source_quote": memo,
     }
-    ai, _ = capturing_client(
-        {"cases": [case], "reject": False},
-        task_answer(
-            "신청서 점검",
-            "신청서를 점검했습니다.",
-            C[1],
-            situation=opinion,
-            comment="피평가자는 신청서를 점검했습니다.",
-        ),
+    copied = task_answer(
+        "신청서 점검",
+        "신청서를 점검했습니다.",
+        C[1],
+        situation=opinion,
+        comment="피평가자는 신청서를 점검했습니다.",
     )
+    ai, _ = capturing_client({"cases": [case], "reject": False}, copied, copied)
     s = downward_service(ai)
     s.run(P[0], "stage", "하향 2차")
     s.run(P[0], "reference", opinion)
