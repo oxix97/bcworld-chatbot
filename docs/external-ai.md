@@ -21,7 +21,7 @@ OpenAI API 결제에 연결된 키를 만들어(ChatGPT 구독과는 다릅니�
 
 - 메모 나누기, 붙여넣은 업무의 업무별 분석, 답변의 근거 추출, 피드백, 표현 수정, 종합평가에서 입력과 문안이 전송될 수 있습니다. 응답의 `provider`는 설정값이 아닌 실제 클라이언트를 나타냅니다.
 - 붙여넣기 한 번에 최대 3회 보냅니다. 메모 나누기 1회와 성과에 배정한 업무마다 분석 1회(최대 2회)입니다. 다시 시도와 대체 모델 요청은 따로 셉니다.
-- 실제 전송기는 `ai/llm.py`의 `create_client` 한 곳에서만 만듭니다. 공통 클라이언트(`LLMClient`)는 초기화와 요청 직전에 전송 조건을 다시 확인하며, 조건이 맞지 않으면 테스트용 `httpx.MockTransport`만 허용합니다.
+- 실제 전송기는 `ai/llm.py`의 `real_transport` 한 곳에서만 만듭니다. 글 작성(`LLMClient`)과 임베딩(`Embedder`) 클라이언트는 초기화와 요청 직전에 전송 조건을 다시 확인하며, 조건이 맞지 않으면 테스트용 `httpx.MockTransport`만 허용합니다.
 - 키는 요청 헤더에만 넣습니다. 주소, 본문, 로그, 오류, API 응답에는 넣지 않습니다.
 - 민감정보 검사에 걸린 입력은 보내지 않습니다. 검사는 제한적인 패턴 검사라 모든 개인정보를 찾아내지 못합니다.
 - `evals.runner --live`와 `evals.compare --live`는 설정, 키, 사례 파일을 읽기 전에 종료합니다. 기존 사례와 마스킹 자료의 외부 전송은 승인되지 않았습니다.
@@ -103,6 +103,21 @@ OpenAI의 `429`는 요청이 잠깐 몰린 경우와 잔액이 없거나 지출 
 - 프롬프트 캐시는 기본으로 켜져 있습니다. 입력이 1,024토큰 이상이면 사용자가 쓴 내용까지 암호화된 캐시로 OpenAI 서버에 잠시 저장될 수 있고, 문서에는 24시간이 지나면 남지 않는다고 적혀 있습니다. 앱은 캐시를 끄는 설정을 따로 보내지 않습니다. 앱의 요청에 실제로 캐시가 생기는지는 확인하지 않았습니다.
 - API 입력은 기본으로 학습에 쓰지 않습니다.
 
+## 임베딩
+
+비슷한 사례를 찾으려고 문장을 벡터(숫자 목록)로 바꾸는 연결부입니다. 아직 작성 기능에 연결되지 않아 사용자의 글은 임베딩으로 보내지 않습니다(#227).
+
+- `AI_LIVE=true`, `EMBEDDING_PROVIDER=openai`, `OPENAI_API_KEY`가 모두 있을 때만 보냅니다. `AI_PROVIDER`와 따로 고르며, `AI_LIVE`를 끄면 글 작성과 함께 멈춥니다.
+- `https://api.openai.com/v1/embeddings`로 `model`, `input`, `encoding_format`을 보냅니다. 기본 모델은 `text-embedding-3-large`(3,072차원)이고 `EMBEDDING_MODEL`로 바꿉니다(2026-12-24 확인). 모델을 바꾸면 벡터를 비교할 수 없으므로 모두 다시 색인해야 합니다.
+- 민감정보 검사에 걸린 글이 하나라도 있으면 아무것도 보내지 않습니다.
+- 개수나 순서가 맞지 않거나, 차원이 서로 다르거나, 거리를 계산할 수 없는 벡터(NaN, 무한대, 영벡터, 지나치게 작거나 큰 값)가 있으면 전체를 거절합니다.
+- 실패해도 다시 보내지 않습니다. 하루 한도에는 글 작성과 함께 세고, 세션 한도에는 세지 않습니다.
+- 이 요청에는 `store` 항목이 없습니다. 악용 감시용 기록은 글 작성과 같이 최대 30일 남을 수 있습니다.
+- 로그에는 제공자, 모델, 글의 개수, 상태, 걸린 시간만 남깁니다.
+- 임베딩 제공자는 `rag/embedding_providers.py`의 `EMBEDDING_PROVIDERS`에 등록합니다. 검색어와 사례에 다른 앞말이 필요하면 그 파일에서만 붙입니다. 제공자를 더하거나 운영에서 켜는 것은 글 작성과 마찬가지로 별도 승인이 필요합니다.
+
+가짜 응답으로만 확인했습니다. 실제 응답 모양, 걸리는 시간, 한국어 검색 품질은 아직 확인하지 않았습니다.
+
 ## 참고 사례
 
 `data/rag/cases.jsonl`에 AI가 표현을 참고할 가상 사례 70개가 있습니다. 모두 새로 지어낸 글이며 실제 평가 자료를 옮기거나 바꿔 쓰지 않았습니다. 아직 작성 기능에 연결되지 않아 AI로 보내지 않습니다(#227).
@@ -116,7 +131,7 @@ OpenAI의 `429`는 요청이 잠깐 몰린 경우와 잔액이 없거나 지출 
 ## 검증
 
 ```bash
-uv run pytest -q tests/unit/test_ai_grounding.py tests/integration/test_ai_fact_check.py tests/integration/test_privacy_boundary.py tests/integration/test_live_boundary.py tests/integration/test_call_limits.py tests/integration/test_llm.py tests/unit/test_openai_provider.py tests/integration/test_resilience.py
+uv run pytest -q tests/unit/test_ai_grounding.py tests/integration/test_ai_fact_check.py tests/integration/test_privacy_boundary.py tests/integration/test_live_boundary.py tests/integration/test_call_limits.py tests/integration/test_llm.py tests/unit/test_openai_provider.py tests/integration/test_resilience.py tests/integration/test_embedder.py tests/unit/test_embedding_settings.py
 ```
 
 이 테스트는 실제 모델에 연결하지 않습니다. 실제 응답 속도나 비용, 품질을 검증하는 과정이 아닙니다.
