@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from provider_fakes import GeminiFake, OpenAIFake
+from provider_fakes import OpenAIFake
 from pydantic import ValidationError
 
 from review_chatbot import api
@@ -22,7 +22,7 @@ from review_chatbot.domain.models import P
 
 SRC = Path(api.__file__).resolve().parent
 URL = "/api/review"
-LIVE = {"AI_LIVE": "true", "AI_PROVIDER": "gemini", "GEMINI_API_KEY": "test-only"}
+LIVE = {"AI_LIVE": "true", "AI_PROVIDER": "openai", "OPENAI_API_KEY": "test-only"}
 TEXT = "결산 때 제가 원인을 분석해서 누락을 발견했습니다."
 ANALYSIS = {
     "situation": "결산",
@@ -73,7 +73,7 @@ def test_server_start_decides_client(monkeypatch, left_out):
             monkeypatch.setenv(name, value)
     with TestClient(api.app) as client:
         provider = client.get(URL).json()["provider"]
-    assert provider == ("mock" if left_out else "gemini")
+    assert provider == ("mock" if left_out else "openai")
 
 
 def test_import_alone_stays_mock():
@@ -108,14 +108,14 @@ def test_start_log_names_missing_setting_only(monkeypatch, caplog):
     assert level == "INFO" and "Mock" in message
 
     monkeypatch.setenv("AI_LIVE", "true")
-    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("AI_PROVIDER", "openai")
     level, message = start_log()
-    assert level == "WARNING" and "GEMINI_API_KEY" in message and "Mock" in message
+    assert level == "WARNING" and "OPENAI_API_KEY" in message and "Mock" in message
 
-    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
     level, message = start_log()
     assert level == "INFO"
-    assert all(word in message for word in ("Gemini", "gemini-3.6-flash", "medium"))
+    assert all(word in message for word in ("OpenAI", "gpt-6.1-terra", "medium"))
     assert "test-only" not in message
 
 
@@ -129,14 +129,14 @@ def test_misplaced_key_stops_server_without_showing_it(monkeypatch):
 def test_key_travels_only_in_header(monkeypatch, caplog):
     caplog.set_level("DEBUG")
     turn_on(monkeypatch)
-    sent = answer_with(monkeypatch, lambda _: GeminiFake().answer(ANALYSIS))
+    sent = answer_with(monkeypatch, lambda _: OpenAIFake().answer(ANALYSIS))
     with TestClient(api.app) as client:
         response = chat_after_open(client)
     assert response.status_code == 200
     (request,) = sent
     headers = dict(request.headers)
-    assert headers.pop("x-goog-api-key") == "test-only"
-    assert request.url.host == "generativelanguage.googleapis.com"
+    assert headers.pop("authorization") == "Bearer test-only"
+    assert request.url.host == "api.openai.com"
     for place in (
         str(headers),
         str(request.url),
@@ -156,11 +156,11 @@ def offline(_):
 FAILURES = {
     "깨진 JSON": (lambda _: httpx.Response(200, content=b"{"), {}, "기존 내용을 유지"),
     "글 없는 답변": (
-        lambda _: httpx.Response(200, json={"candidates": [{"finishReason": "STOP"}]}),
+        lambda _: httpx.Response(200, json={"status": "completed", "output": []}),
         {},
         "기존 내용을 유지",
     ),
-    "잘린 답변": (lambda _: GeminiFake().cut_off(), {}, "중단됐습니다"),
+    "잘린 답변": (lambda _: OpenAIFake().cut_off(), {}, "중단됐습니다"),
     "401": (lambda _: httpx.Response(401), {}, "연결할 수 없습니다"),
     "연결 실패": (offline, {}, "시간 초과"),
     "세션 한도": (None, {"AI_SESSION_LIMIT": "1"}, "이 리뷰에서 쓸 수 있는"),
@@ -178,7 +178,7 @@ def test_failure_keeps_review_and_never_uses_mock(monkeypatch, failure):
         "extract_evidence",
         lambda *a, **k: pytest.fail("Mock 결과로 바꾸면 안 됩니다."),
     )
-    answer_with(monkeypatch, lambda _: GeminiFake().answer(ANALYSIS))
+    answer_with(monkeypatch, lambda _: OpenAIFake().answer(ANALYSIS))
     with TestClient(api.app) as client:
         assert chat_after_open(client).status_code == 200
         before = client.get(URL).json()["review"]
@@ -197,7 +197,7 @@ def test_redirect_is_not_followed(monkeypatch):
     """따라가면 다른 주소로 키가 전달됩니다."""
     location = {"Location": "https://other.invalid/"}
     sent = answer_with(monkeypatch, lambda _: httpx.Response(307, headers=location))
-    client = llm.create_client(Settings(live=True, provider="gemini", key="test-only"))
+    client = llm.create_client(Settings(live=True, provider="openai", key="test-only"))
     with pytest.raises(ProviderError):
         client.ask("test", {}, Message)
     assert len(sent) == 1
@@ -219,54 +219,33 @@ def test_one_place_creates_real_transport():
 
 
 def test_live_client_requires_transport():
-    ready = Settings(live=True, provider="gemini", key="test-only")
+    ready = Settings(live=True, provider="openai", key="test-only")
     with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
         llm.LLMClient(ready, None)
 
 
 def test_conditions_are_checked_again_before_sending():
-    ready = Settings(live=True, provider="gemini", key="test-only")
+    ready = Settings(live=True, provider="openai", key="test-only")
     client = llm.create_client(ready)
-    client.config = Settings(provider="gemini", key="test-only")
+    client.config = Settings(provider="openai", key="test-only")
     with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
         client.ask("test", {}, Message)
     assert client.usage["attempts"] == 0
 
 
-@pytest.mark.parametrize(
-    "fake,header,url",
-    [
-        (
-            GeminiFake(),
-            ("x-goog-api-key", "test-gemini"),
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
-        ),
-        (
-            OpenAIFake(),
-            ("authorization", "Bearer test-openai"),
-            "https://api.openai.com/v1/responses",
-        ),
-    ],
-    ids=["gemini", "openai"],
-)
-def test_only_selected_provider_gets_its_key(monkeypatch, caplog, fake, header, url):
-    """두 키가 함께 있어도 고른 제공자의 주소와 키만 씁니다(#246)."""
+def test_only_selected_provider_gets_its_key(monkeypatch, caplog):
+    """쓰지 않는 GEMINI_API_KEY가 남아 있어도 어디에도 나오지 않습니다(#249)."""
     caplog.set_level("DEBUG")
-    turn_on(
-        monkeypatch,
-        AI_PROVIDER=fake.provider.name,
-        GEMINI_API_KEY="test-gemini",
-        OPENAI_API_KEY="test-openai",
-    )
-    sent = answer_with(monkeypatch, lambda _: fake.answer(ANALYSIS))
+    turn_on(monkeypatch, GEMINI_API_KEY="test-gemini", OPENAI_API_KEY="test-openai")
+    sent = answer_with(monkeypatch, lambda _: OpenAIFake().answer(ANALYSIS))
     with TestClient(api.app) as client:
         response = chat_after_open(client)
     assert response.status_code == 200
-    assert response.json()["provider_name"] == fake.provider.label
+    assert response.json()["provider_name"] == "OpenAI"
     (request,) = sent
     headers = dict(request.headers)
-    name, value = header
-    assert (str(request.url), headers.pop(name)) == (url, value)
+    assert str(request.url) == "https://api.openai.com/v1/responses"
+    assert headers.pop("authorization") == "Bearer test-openai"
     seen = " ".join(
         (str(headers), request.content.decode(), caplog.text, response.text)
     )
@@ -274,15 +253,29 @@ def test_only_selected_provider_gets_its_key(monkeypatch, caplog, fake, header, 
     assert TEXT not in caplog.text and ANALYSIS["title"] not in caplog.text
 
 
+def test_removed_provider_stops_server_without_showing_key(monkeypatch):
+    """Mock으로 몰래 바꾸지 않습니다(#249)."""
+    turn_on(monkeypatch, AI_PROVIDER="gemini", GEMINI_API_KEY="test-gemini")
+    with (
+        pytest.raises(ValidationError, match="등록되지 않은") as error,
+        TestClient(api.app),
+    ):
+        pass
+    assert "test-gemini" not in str(error.value)
+    assert "test-only" not in str(error.value)
+
+
 def test_key_of_other_provider_does_not_turn_on(monkeypatch):
-    turn_on(monkeypatch, AI_PROVIDER="openai")
+    monkeypatch.setenv("AI_LIVE", "true")
+    monkeypatch.setenv("AI_PROVIDER", "openai")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-only")
     with TestClient(api.app) as client:
         assert client.get(URL).json()["provider"] == "mock"
 
 
 def test_config(monkeypatch):
     assert llm.create_client(Settings()).__class__.__name__ == "MockAIClient"
-    monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
+    monkeypatch.setattr(api, "settings", Settings(provider="openai"))
     result = TestClient(api.app).get("/api/review")
     assert result.status_code == 200
     assert result.json()["provider"] == "mock"

@@ -142,6 +142,8 @@ def test_every_level_has_an_openai_value(level, effort):
 
 
 def test_registered_values():
+    assert list(PROVIDERS) == ["openai"]
+    assert all(name == provider.name for name, provider in PROVIDERS.items())
     assert (OPENAI.label, OPENAI.key_env) == ("OpenAI", "OPENAI_API_KEY")
     assert OPENAI.default_model == "gpt-6.1-terra"
 
@@ -175,6 +177,17 @@ def test_null_output_tokens_count_as_zero():
     }
     reply = OPENAI.read({"status": "completed", "output": [ANSWER], "usage": usage})
     assert reply == Reply("답변", True, 81, 0, 0)
+
+
+@pytest.mark.parametrize("output", [[], [{"type": "message", "content": []}]])
+def test_finished_answer_without_text_still_counts_tokens(output):
+    usage = {
+        "input_tokens": 10,
+        "output_tokens": 6,
+        "output_tokens_details": {"reasoning_tokens": 2},
+    }
+    data = {"status": "completed", "output": output, "usage": usage}
+    assert OPENAI.read(data) == Reply("", True, 10, 4, 2)
 
 
 def test_failed_answer_without_output_still_counts_tokens():

@@ -92,7 +92,7 @@
 | `review` | 항목별 문안, 상태, 등급, 대화와 업무 사례 |
 | `role_change_allowed` | 역할과 평가 단계를 바꿀 수 있는지 |
 | `stage` | 현재 평가 단계. `review.user.evaluation_type`과 같은 값입니다. |
-| `provider`, `provider_name`, `model`, `level`, `usage` | 모델 표시 정보. `provider_name`은 화면에 보여 줄 제공자 이름입니다. 기본 설정은 Mock이며 이때 `provider_name`은 `Mock`입니다. [전송 조건](gemini.md)을 모두 설정하면 그 제공자의 값이 됩니다. |
+| `provider`, `provider_name`, `model`, `level`, `usage` | 모델 표시 정보. `provider_name`은 화면에 보여 줄 제공자 이름입니다. 기본 설정은 Mock이며 이때 `provider_name`은 `Mock`입니다. [전송 조건](external-ai.md)을 모두 설정하면 그 제공자의 값이 됩니다. |
 | `count` | 확정한 역량 수 |
 | `criteria` | 역량별 가상 행동 기준 |
 | `examples` | 현재 평가 단계에 맞는 가상 예시 |

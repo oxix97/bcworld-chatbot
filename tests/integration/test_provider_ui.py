@@ -18,7 +18,8 @@ def test_api_returns_mock_name():
 
 
 def test_web_does_not_fix_provider_name():
-    assert "gemini" not in (MAIN + API).lower()
+    source = (MAIN + API).lower()
+    assert "gemini" not in source and "openai" not in source
 
 
 def test_web_shows_name_from_server():
