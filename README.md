@@ -143,6 +143,20 @@ npm --prefix web run dev
 
 OpenAI에서 여섯 가지 작업의 답변을 모두 받았지만 일부는 앱의 검사가 거절했습니다(2026-12-24, 검사를 바꾼 #231 이전 결과). 확인한 결과와 켜는 방법, OpenAI에 남는 기록, 한도의 범위는 [외부 AI 연결과 검증](docs/external-ai.md)을 먼저 읽으세요.
 
+### 검색용 DB (개발)
+
+비슷한 가상 사례를 찾는 데 쓸 PostgreSQL(pgvector)입니다. 아직 작성 기능에 연결되지 않아 앱을 실행하는 데는 필요 없습니다.
+
+```bash
+docker compose -f compose.dev.yaml up -d --wait
+export RAG_TEST_DATABASE_URL=postgresql://rag:rag-dev-only@127.0.0.1:5433/rag
+uv run pytest -q tests/integration/test_rag_store.py
+```
+
+- `docker compose -f compose.dev.yaml down`으로 끕니다. 뒤에 `-v`를 붙이면 저장한 색인도 지웁니다.
+- 앱의 설정은 `RAG_ENABLED`(기본 `false`)와 `RAG_DATABASE_URL`입니다. 둘 다 있을 때만 연결하며, 주소에는 비밀번호가 들어 있으므로 `.env`에만 넣습니다.
+- 표에는 검수한 가상 사례만 넣고 사용자가 쓴 글은 넣지 않습니다.
+
 ### Docker
 
 ```bash

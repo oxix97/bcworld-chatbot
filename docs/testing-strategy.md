@@ -27,6 +27,8 @@ uv run --with coverage coverage run --branch --source=src/review_chatbot,evals -
 uv run --with coverage coverage report
 ```
 
+검색용 DB의 시험(`tests/integration/test_rag_store.py`)은 실제 PostgreSQL이 필요합니다. `RAG_TEST_DATABASE_URL`이 없으면 건너뛰고, CI에서는 임시 DB로 항상 돌립니다. 시험은 임시 스키마 안에서만 표를 만들고 지우며, `vector` 확장은 없을 때만 설치해 남겨 둡니다. 로컬에서 켜는 방법은 [README](../README.md#검색용-db-개발)에 있습니다.
+
 ## 원칙
 
 - **경계 정책이 먼저입니다.** 외부 전송 조건(기본 Mock, 자동 테스트는 외부 요청 없음), 등급 판정 금지, 민감정보 `MASK`, 근거 없는 수치 거절은 사례 표로 허용·차단을 모두 고정합니다. `tests/conftest.py`가 모든 테스트에서 `.env`와 AI 환경변수를 비우고, 실제 전송기가 요청을 보내려 하면 그 테스트를 실패시킵니다.
