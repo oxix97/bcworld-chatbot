@@ -90,6 +90,7 @@ class Command(BaseModel):
         "assign",
         "merge",
         "analyze",
+        "group",
         "goal",
         "contribution",
     ]
@@ -152,6 +153,7 @@ def view(s):
         "competency_recommendations": s.competency_recommendations(),
         "imports": s.imports_view(),
         "pending_analysis": s.pending_analysis(),
+        "pending_works": s.pending_works(),
     }
 
 
@@ -203,12 +205,15 @@ async def update(c: Command, req: Request, res: Response):
                 "contribution",
             )
         )
-        or (c.source and op not in ("link", "assign", "merge", "goal"))
+        or (c.source and op not in ("link", "assign", "merge", "goal", "group", "analyze"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)
-        or (op in ("import", "merge", "analyze", "goal", "contribution") and k not in P)
+        or (
+            op in ("import", "merge", "analyze", "group", "goal", "contribution")
+            and k not in P
+        )
         or (op == "link" and c.source not in P)
-        or (op == "assign" and not c.source)
+        or (op in ("assign", "group") and not c.source)
         or (op == "merge" and (not c.source or not c.text.strip()))
         or (op == "grade" and c.text not in ["", *"SABCD"])
     ):

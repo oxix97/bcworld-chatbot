@@ -17,6 +17,7 @@ from ..domain.models import (
     SELF_STAGE,
     STAGES,
     UNUSED_SLOT,
+    WORKS_MAX,
     WRITING_ROLES,
     C,
     Experience,
@@ -43,6 +44,10 @@ from ..policies.writing import (
 # 일괄 추천 상태(#39). 순서가 화면 정렬 순서입니다(바로 가능 → 질문 필요 → 근거 없음).
 RECOMMENDATION_STATUS = {"ready": "바로 가능", "ask": "질문 필요", "none": "근거 없음"}
 
+SECTION_MESSAGE = (
+    "묶은 업무의 제목 줄은 순서대로 그대로 두고, 제목 아래에 그 업무의 내용만 적어 주세요."
+    " 업무를 빼려면 업무별 분류 화면에서 ‘묶음에서 빼기’를 누르세요."
+)
 CONFLICT_REPLY = "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
@@ -84,6 +89,30 @@ def experience_facts(x):
                 shortfall_policy.goal_actual_sentence(x),
             ),
         )
+    )
+
+
+def confirm_facts(x):
+    """확정하거나 고친 문안과 대조할 업무 하나의 근거입니다."""
+    return "\n".join(
+        filter(
+            None,
+            (x.facts, x.contribution, shortfall_policy.goal_actual_sentence(x)),
+        )
+    )
+
+
+def has_performance_evidence(x) -> bool:
+    # 붙여넣기 메모의 목표 미달 줄은 목표·실적 절을 본인 행동에 넣지 않으므로(#152) 메모 원문에서
+    # 확인한 목표·실적만으로도 성과 초안을 만듭니다. 대화 경로(원문 없음)는 지금처럼 원인·대응·계획을 기다립니다.
+    # 결과만 적은 붙여넣기 줄은 결과 문장 초안을 보여 주고 본인 행동은 계속 묻습니다(#156).
+    return bool(
+        x.action
+        or (
+            questions.is_shortfall(x)
+            and (x.cause or x.response or x.plan or x.source_quote)
+        )
+        or (x.source_quote and x.result)
     )
 
 
@@ -149,6 +178,18 @@ class ReviewService:
     def confirmed(self, keys):
         return [k for k in keys if self.r.entries[k].status == "CONFIRMED"]
 
+    def works(self, k: str) -> list[Experience]:
+        """항목이 쓰는 업무입니다. 성과는 대표 업무가 먼저이고 함께 묶은 업무가 뒤에 옵니다."""
+        e = self.r.entries[k]
+        ids = [e.source, *(e.extras if isinstance(e, Performance) else [])]
+        return [self.r.experiences[i] for i in ids if i in self.r.experiences]
+
+    def _slot_of(self, exp_id: str) -> str | None:
+        return next((p for p in P if exp_id in [x.id for x in self.works(p)]), None)
+
+    def _used_by(self, x: Experience) -> list[str]:
+        return [k for k in self.r.entries if x.id in [w.id for w in self.works(k)]]
+
     def evidence_sources(self, k: str):
         x = self.r.experiences.get(self.r.entries[k].source)
         return evidence_policy.field_sources(x) if x else {}
@@ -182,6 +223,8 @@ class ReviewService:
             return None
         e = self.r.entries[k]
         x = self.r.experiences.get(e.source)
+        if len(self.works(k)) > 1:
+            return None
         return shortfall_policy.segments(e.body, x, downward=self.downward) if x else None
 
     def overall_scope(self) -> dict | None:
@@ -254,7 +297,11 @@ class ReviewService:
                     "label": RECOMMENDATION_STATUS[status],
                     "source": p,
                     "experience_id": x.id,
-                    "title": cast(Performance, self.r.entries[p]).title or x.title,
+                    "title": (
+                        x.title
+                        if len(self.works(p)) > 1 and x.title
+                        else cast(Performance, self.r.entries[p]).title or x.title
+                    ),
                     "evidence": x.action,
                     "evidence_count": len(evidence_policy.field_sources(x)),
                     "gap": gap,
@@ -335,11 +382,7 @@ class ReviewService:
         return result
 
     def imports_view(self) -> list[dict]:
-        slot_by_id = {
-            self.r.entries[p].source: p
-            for p in P
-            if self.r.entries[p].source
-        }
+        slot_by_id = {x.id: p for p in P for x in self.works(p)}
         items: list[dict] = []
         for exp_id in self.r.import_ids:
             x = self.r.experiences.get(exp_id)
@@ -352,6 +395,19 @@ class ReviewService:
                 if slot in P
                 else ""
             )
+            if slot not in P:
+                expected_questions = evidence_policy.remaining_questions(
+                    x,
+                    None,
+                    recs,
+                    active_ask=False,
+                    ask_contribution=self.asks_contribution,
+                )
+            elif self.r.entries[slot].source == x.id:
+                expected_questions = self.remaining_questions(slot)
+            else:
+                # 함께 묶은 업무는 대표로 바꿔야 질문합니다.
+                expected_questions = 0
             items.append(
                 {
                     "id": x.id,
@@ -364,17 +420,7 @@ class ReviewService:
                     },
                     "missing_fields": evidence_policy.missing_gaps(x, None, recs),
                     "source_quote": x.source_quote,
-                    "expected_questions": (
-                        self.remaining_questions(slot)
-                        if slot in P
-                        else evidence_policy.remaining_questions(
-                            x,
-                            None,
-                            recs,
-                            active_ask=False,
-                            ask_contribution=self.asks_contribution,
-                        )
-                    ),
+                    "expected_questions": expected_questions,
                     "is_shortfall": questions.is_shortfall(x),
                 }
             )
@@ -384,6 +430,7 @@ class ReviewService:
         self.invalidate(slot)
         e = cast(Performance, self.r.entries[slot])
         e.source = ""
+        e.extras = []
         e.title = ""
         e.achievement = ""
         e.body = ""
@@ -395,10 +442,33 @@ class ReviewService:
         e.turns = []
         e.feedback = Feedback()
 
-    def _bind_performance(self, slot: str, x: Experience) -> None:
+    def _bind_performance(
+        self, slot: str, x: Experience, extras: list[str] | None = None
+    ) -> None:
         self._clear_performance(slot)
-        self.r.entries[slot].source = x.id
+        e = cast(Performance, self.r.entries[slot])
+        e.source, e.extras = x.id, extras or []
         self.render(slot, x)
+
+    def _regroup(self, slot: str, ids: list[str]) -> None:
+        """묶은 업무를 ids 순서로 바꿉니다. 직접 고친 문안과 등급은 남깁니다."""
+        e = cast(Performance, self.r.entries[slot])
+        if e.source != ids[0]:
+            e.turns = []
+        e.source, e.extras = ids[0], ids[1:]
+        self.invalidate(slot)
+        self.render(slot, self.r.experiences[ids[0]])
+
+    def _detach(self, exp_id: str) -> None:
+        """업무를 성과에서 뺍니다. 대표를 빼면 다음 업무가 대표가 됩니다."""
+        slot = self._slot_of(exp_id)
+        if slot is None:
+            return
+        rest = [x.id for x in self.works(slot) if x.id != exp_id]
+        if rest:
+            self._regroup(slot, rest)
+        else:
+            self._clear_performance(slot)
 
     def _rank_import(self, x: Experience) -> tuple[int, int, int]:
         return (
@@ -454,22 +524,43 @@ class ReviewService:
             range(len(created)),
             key=lambda i: tuple(-v for v in self._rank_import(created[i])),
         )
-        chosen = sorted(ranked[: len(P)])
-        assigned = {P[idx]: created[case_idx] for idx, case_idx in enumerate(chosen)}
-        for slot in P:
-            if slot in assigned:
-                self._bind_performance(slot, assigned[slot])
-            elif self.r.entries[slot].source in previous_imports:
+        # 메모에 적힌 목표가 같은 업무만 묶습니다. 목표가 없으면 업무마다 따로 배정합니다(#242).
+        groups: dict[str, list[int]] = {}
+        for i in ranked:
+            groups.setdefault(created[i].goal_name or created[i].id, []).append(i)
+        units: list[list[int]] = []
+        overflow: list[list[int]] = []
+        for lead, *others in groups.values():
+            extras = [i for i in others if has_performance_evidence(created[i])]
+            units.append([lead, *extras[: WORKS_MAX - 1]])
+            if rest := extras[WORKS_MAX - 1 :]:
+                overflow.append(rest[:WORKS_MAX])
+        # 한 성과에 다 묶지 못한 업무는 빈 성과가 있을 때만 이어서 배정합니다.
+        chosen = sorted([*units, *overflow][: len(P)], key=lambda unit: unit[0])
+        for slot, (lead, *extras) in zip(P, chosen, strict=False):
+            self._bind_performance(
+                slot, created[lead], [created[i].id for i in extras]
+            )
+        for slot in P[len(chosen) :]:
+            e = cast(Performance, self.r.entries[slot])
+            if e.source in previous_imports:
                 self._clear_performance(slot)
+            elif e.extras:
+                self._regroup(slot, [e.source])
         return "IMPORT"
 
     def pending_analysis(self) -> list[str]:
         """붙여넣은 업무 가운데 AI 분석이 남은 성과입니다. Mock은 항상 비어 있습니다."""
+        waiting = set(self.pending_works())
+        return [p for p in P if any(x.id in waiting for x in self.works(p))]
+
+    def pending_works(self) -> list[str]:
+        """AI 분석이 남은 업무 ID입니다. 묶은 업무도 하나씩 따로 분석합니다(#242)."""
         return [
-            p
+            x.id
             for p in P
-            if self.r.entries[p].source in self.r.import_ids
-            and self.ai.needs_analysis(self.r.experiences[self.r.entries[p].source])
+            for x in self.works(p)
+            if x.id in self.r.import_ids and self.ai.needs_analysis(x)
         ]
 
     def _check_facts(self, x: Experience, facts: str, **correction: str) -> None:
@@ -489,19 +580,29 @@ class ReviewService:
             if "총괄" in meta or safety.guard(meta):
                 raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
 
-    def _analyze_import(self, k: str) -> None:
-        if k not in self.pending_analysis():
+    def _analyze_import(self, k: str, exp_id: str = "") -> None:
+        waiting = [x.id for x in self.works(k) if x.id in self.pending_works()]
+        if exp_id and exp_id not in self.r.import_ids:
+            raise ValueError("분류된 업무를 찾을 수 없습니다.")
+        if not waiting or (exp_id and exp_id not in waiting):
             return
-        x = self.r.experiences[self.r.entries[k].source]
+        x = self.r.experiences[exp_id or waiting[0]]
         facts = "\n".join(filter(None, (experience_facts(x), x.source_quote)))
         x = Experience.model_validate(self.ai.analyze_case(x, **self.stage_kw()))
         self.r.experiences[x.id] = x
-        used = [key for key, e in self.r.entries.items() if e.source == x.id]
+        used = self._used_by(x)
         for key in used:
             self.invalidate(key)
         if x.conflict:
+            reply = CONFLICT_REPLY
+            if x.id != self.r.entries[k].source:
+                self.render(k, x)
+                reply = (
+                    f"함께 묶은 ‘{x.title or '업무 수행 내역'}’ 업무의 수치가 충돌합니다."
+                    " 업무별 분류 화면에서 이 업무를 대표로 바꾼 뒤 맞는 값을 알려 주세요."
+                )
             self.r.entries[k].turns.append(
-                Turn(message="업무 분석", action="PARTIAL", reply=CONFLICT_REPLY)
+                Turn(message="업무 분석", action="PARTIAL", reply=reply)
             )
             return
         self._check_facts(x, facts)
@@ -518,15 +619,45 @@ class ReviewService:
             or exp_id not in self.r.experiences
         ):
             raise ValueError("분류된 업무를 찾을 수 없습니다.")
-        current_slot = next(
-            (p for p in P if self.r.entries[p].source == exp_id), None
-        )
-        if target_slot == current_slot:
+        if target_slot != UNUSED_SLOT and target_slot == self._slot_of(exp_id):
+            # 묶은 업무를 같은 성과에 다시 배정하면 대표가 됩니다.
+            lead = self.r.entries[target_slot].source
+            if lead == exp_id:
+                return
+            if lead not in self.r.import_ids:
+                raise ValueError("대화로 적은 업무가 대표인 성과에서는 대표를 바꿀 수 없습니다.")
+            others = [x.id for x in self.works(target_slot) if x.id != exp_id]
+            self._regroup(target_slot, [exp_id, *others])
             return
-        if current_slot is not None:
-            self._clear_performance(current_slot)
+        self._detach(exp_id)
         if target_slot != UNUSED_SLOT:
             self._bind_performance(target_slot, self.r.experiences[exp_id])
+
+    def _group_import(self, slot: str, exp_id: str) -> None:
+        """업무를 성과의 대표 업무와 같은 목표로 묶습니다(#242)."""
+        if exp_id not in self.r.import_ids or exp_id not in self.r.experiences:
+            raise ValueError("분류된 업무를 찾을 수 없습니다.")
+        works = self.works(slot)
+        if not works:
+            return self._assign_import(slot, exp_id)
+        if exp_id in [x.id for x in works]:
+            return
+        x = self.r.experiences[exp_id]
+        if len(works) >= WORKS_MAX:
+            raise ValueError(f"한 성과에는 업무를 {WORKS_MAX}건까지 묶을 수 있습니다.")
+        if x.conflict or not has_performance_evidence(x):
+            raise ValueError(
+                "내용이 부족하거나 수치가 맞지 않는 업무는 묶을 수 없습니다. 성과에 따로 배정해 먼저 채워 주세요."
+            )
+        goals = {(w.goal_name, w.off_goal) for w in (*works, x)} - {("", False)}
+        if len(goals) > 1:
+            raise ValueError(
+                "연결 목표가 다른 업무는 한 성과에 묶을 수 없습니다. 목표를 먼저 맞춰 주세요."
+            )
+        self._detach(exp_id)
+        self._regroup(slot, [*(w.id for w in works), exp_id])
+        if goals:
+            self._share_goal(slot, *goals.pop())
 
     def _merge_imports(self, k: str, keep_id: str, absorb_id: str) -> None:
         if k not in P:
@@ -542,6 +673,13 @@ class ReviewService:
             raise ValueError("분류된 업무를 찾을 수 없습니다.")
         target = self.r.experiences[keep_id]
         other = self.r.experiences[absorb_id]
+        joined = self._slot_of(keep_id) or self._slot_of(absorb_id)
+        in_group = joined is not None and len(self.works(joined)) > 1
+        goals = {(x.goal_name, x.off_goal) for x in (target, other)} - {("", False)}
+        if in_group and len(goals) > 1:
+            raise ValueError(
+                "묶은 업무와 연결 목표가 다른 업무는 합칠 수 없습니다. 목표를 먼저 맞춰 주세요."
+            )
         target_sources = evidence_policy.field_sources(target)
         other_sources = evidence_policy.field_sources(other)
 
@@ -589,14 +727,14 @@ class ReviewService:
         target.analysis = None
         target.revision += 1
 
-        keep_slot = next(
-            (p for p in P if self.r.entries[p].source == keep_id), None
-        )
-        absorb_slot = next(
-            (p for p in P if self.r.entries[p].source == absorb_id), None
-        )
-        if absorb_slot is not None:
-            self._clear_performance(absorb_slot)
+        keep_slot, absorb_slot = self._slot_of(keep_id), self._slot_of(absorb_id)
+        # 이 카드가 어느 성과에도 없으면 합쳐지는 업무의 자리를 이어받습니다.
+        inherited = [
+            keep_id if x.id == absorb_id else x.id
+            for x in (self.works(absorb_slot) if absorb_slot and not keep_slot else [])
+        ]
+        if len(inherited) < 2:
+            self._detach(absorb_id)
         for key in C:
             if self.r.entries[key].source in (keep_id, absorb_id):
                 self.r.entries[key].source = keep_id
@@ -606,11 +744,15 @@ class ReviewService:
         self.r.experiences.pop(absorb_id, None)
         target_slot = keep_slot or absorb_slot
         if target_slot is not None:
-            if keep_slot is None:
+            if len(inherited) > 1:
+                self._regroup(target_slot, inherited)
+            elif keep_slot is None:
                 self._bind_performance(target_slot, target)
             else:
                 self.invalidate(target_slot)
                 self.render(target_slot, target)
+            if len(self.works(target_slot)) > 1:
+                self._share_goal(target_slot, *(goals.pop() if goals else ("", False)))
 
     def _select_stage(self, stage: str) -> None:
         user = self.r.user
@@ -645,18 +787,32 @@ class ReviewService:
         if len(name) > GOAL_NAME_MAX:
             raise ValueError(f"연결 목표의 이름은 {GOAL_NAME_MAX}자까지 적을 수 있습니다.")
         off_goal = bool(source)
-        if (x.goal_name, x.off_goal) == (name, off_goal):
-            return
-        x.goal_name, x.off_goal = name, off_goal
-        self._recheck(x)
-        if off_goal:
-            self._drop_goal_claims(x)
+        if (x.goal_name, x.off_goal) != (name, off_goal):
+            self._share_goal(k, name, off_goal)
+
+    def _share_goal(self, slot: str, name: str, off_goal: bool) -> None:
+        """한 성과에 묶은 업무는 연결 목표가 같습니다."""
+        for x in self.works(slot):
+            if (x.goal_name, x.off_goal) == (name, off_goal):
+                continue
+            x.goal_name, x.off_goal = name, off_goal
+            self._recheck(x)
+            if off_goal:
+                self._drop_goal_claims(x)
 
     def _drop_goal_claims(self, x: Experience) -> None:
         """이미 만든 초안에서 목표 달성 표현을 뺍니다. 직접 고친 문안은 두고 확정할 때 알립니다."""
         added = f" {formal(polite_sentence(x.contribution))}" if x.contribution else ""
-        for e in self.r.entries.values():
-            if e.source != x.id or not e.body:
+        for key in self._used_by(x):
+            e = self.r.entries[key]
+            if not e.body:
+                continue
+            if key in P and len(self.works(key)) > 1:
+                # 묶은 초안은 업무별로 다시 만듭니다. 직접 고친 문안은 그대로 둡니다.
+                proposal = e.proposal
+                self.render(key, x)
+                if e.edited:
+                    e.proposal = proposal
                 continue
             tail = added if e.body.endswith(added) else ""
             draft = self._without_goal_claims(
@@ -704,9 +860,96 @@ class ReviewService:
     def _recheck(self, x: Experience) -> None:
         """업무 정보가 바뀌면 그 업무를 쓰는 초안을 모두 다시 확인하게 합니다."""
         x.revision += 1
-        for key, e in self.r.entries.items():
-            if e.source == x.id:
-                self.invalidate(key)
+        for key in self._used_by(x):
+            self.invalidate(key)
+
+    def _work_drafts(self, k: str) -> list[tuple[str, Experience, Draft]]:
+        """묶은 업무를 (제목, 업무, 초안)으로 돌려줍니다. 근거가 없거나 수치가 어긋난 업무는 뺍니다."""
+        drafts: list[tuple[str, Experience, Draft]] = []
+        lead = self.r.entries[k].source
+        for x in self.works(k):
+            if not has_performance_evidence(x) or (x.conflict and x.id != lead):
+                continue
+            d = self._performance_draft(x)
+            used = {heading for heading, _, _ in drafts}
+            heading, count = d.title, 1
+            while heading in used:
+                count += 1
+                heading = f"{d.title} ({count})"
+            drafts.append((heading, x, d))
+        return drafts
+
+    def _sections(self, k: str, text: str) -> list[tuple[str, Experience, str]] | None:
+        """묶은 초안을 업무별로 나눕니다. 묶지 않았거나 제목 줄이 다르면 None입니다."""
+        if len(self.works(k)) < 2:
+            return None
+        works = [(heading, x) for heading, x, _ in self._work_drafts(k)]
+        # 본문에도 빈 줄이 있을 수 있어 제목 줄을 차례로 찾아 나눕니다.
+        bodies: list[list[str]] = []
+        for line in text.strip().splitlines():
+            if len(bodies) < len(works) and line.strip() == works[len(bodies)][0]:
+                bodies.append([])
+            elif bodies:
+                bodies[-1].append(line)
+            else:
+                return None
+        parts = ["\n".join(lines).strip() for lines in bodies]
+        if len(parts) < len(works) or not all(parts):
+            return None
+        return [(*work, part) for work, part in zip(works, parts, strict=True)]
+
+    def _check_performance(self, k: str, text: str) -> None:
+        """성과 문안을 근거와 대조합니다. 묶은 초안은 업무마다 그 업무의 근거만 씁니다."""
+        works = self.works(k)
+        if len(works) == 1:
+            return self._check_work(works[0], text)
+        sections = self._sections(k, text)
+        if sections is None:
+            raise ValueError(SECTION_MESSAGE)
+        for _, x, body in sections:
+            self._check_work(x, body)
+
+    def _check_work(self, x: Experience, text: str) -> None:
+        safety.validate(
+            text,
+            confirm_facts(x),
+            shortfall=shortfall_policy.required_values(x),
+            off_goal=x.off_goal,
+            **self.checks(),
+        )
+
+    def _revise_group(self, k: str, body: str, request: str) -> tuple[str, str]:
+        """묶은 초안은 업무마다 따로 AI에 보내 서로의 내용이 섞이지 않게 합니다."""
+        sections = self._sections(k, body)
+        if sections is None:
+            raise ValueError(SECTION_MESSAGE)
+        parts, reasons = [], []
+        for heading, x, text in sections:
+            facts = confirm_facts(x)
+            revision = Draft.model_validate(
+                self.ai.revise_draft(text, facts, request, **self.stage_kw())
+            )
+            self._check_work(x, formal(revision.body))
+            if revision.reason:
+                safety.validate(revision.reason, facts, **self.checks())
+                reasons.append(revision.reason)
+            revised = " ".join(formal(revision.body).split())
+            parts.append(f"{heading}\n{revised}")
+        return "\n\n".join(parts), " ".join(dict.fromkeys(reasons))
+
+    def _overall_items(self, k: str) -> dict[str, str]:
+        """종합평가에 넘길 근거를 업무별로 나눕니다."""
+        entry = self.r.entries[k]
+        sections = self._sections(k, entry.body)
+        if not sections:
+            return {entry.source: evidence(entry)}
+        drafts = {x.id: d for _, x, d in self._work_drafts(k)}
+        return {
+            # 제목을 문장으로 끊어야 수치 대조가 제목을 항목 이름으로 읽지 않습니다.
+            x.id: f"{heading} 업무입니다. "
+            + evidence(Performance(achievement=drafts[x.id].achievement, body=body))
+            for heading, x, body in sections
+        }
 
     def invalidate(self, k):
         e = self.r.entries[k]
@@ -724,7 +967,9 @@ class ReviewService:
         if op == "merge":
             return self._merge_imports(k, source, t)
         if op == "analyze":
-            return self._analyze_import(k)
+            return self._analyze_import(k, source)
+        if op == "group":
+            return self._group_import(k, source)
         if op == "stage":
             return self._select_stage(t)
         if op == "reference":
@@ -759,28 +1004,34 @@ class ReviewService:
                     else:
                         items[entry.source] = f"{key} 사례 · " + items[entry.source]
                 else:
-                    items[entry.source] = evidence(entry)
+                    items |= self._overall_items(key)
             d = Draft.model_validate(
                 self.ai.generate_overall(list(items.values()), **self.stage_kw())
             )
             d.body = unique_sentences(d.body)
             for key in self.confirmed(P):
                 entry = r.entries[key]
-                x = r.experiences[entry.source]
-                # 실적은 정중체로 바꿔 두므로 팀 문장도 같은 문체로 비교합니다.
-                team = formal(x.team_action)
-                if (
-                    team
-                    and team in entry.achievement
-                    and not contains_result(d.body, team)
-                    and not any(
-                        actor in d.body for actor in ("팀이", "팀에서", "팀은", "팀의")
-                    )
-                ):
-                    missing = team
-                    if x.result and not contains_result(d.body, x.result):
-                        missing = entry.achievement
-                    d.body = missing + " " + d.body
+                works = (
+                    [(x, w.achievement) for _, x, w in self._work_drafts(key)]
+                    if len(self.works(key)) > 1
+                    else [(r.experiences[entry.source], entry.achievement)]
+                )
+                for x, achievement in works:
+                    # 실적은 정중체로 바꿔 두므로 팀 문장도 같은 문체로 비교합니다.
+                    team = formal(x.team_action)
+                    if (
+                        team
+                        and team in achievement
+                        and not contains_result(d.body, team)
+                        and not any(
+                            actor in d.body
+                            for actor in ("팀이", "팀에서", "팀은", "팀의")
+                        )
+                    ):
+                        missing = team
+                        if x.result and not contains_result(d.body, x.result):
+                            missing = achievement
+                        d.body = missing + " " + d.body
             safety.validate(
                 d.body,
                 "\n".join(items.values()),
@@ -799,36 +1050,44 @@ class ReviewService:
             if k != O and x is None:
                 raise ValueError("근거를 먼저 추가하세요.")
             facts = (
-                "\n".join(
-                    filter(
-                        None,
-                        (
-                            x.facts,
-                            x.contribution,
-                            shortfall_policy.goal_actual_sentence(x),
-                        ),
-                    )
-                )
+                confirm_facts(x)
                 if x
                 else " ".join(evidence(r.entries[i]) for i in e.sources)
             )
-            required = shortfall_policy.required_values(x) if k in P and x else None
             checks = {**self.checks(), "off_goal": bool(x and x.off_goal)}
+
+            def check(text):
+                if k in P:
+                    self._check_performance(k, text)
+                else:
+                    safety.validate(text, facts, **checks)
+
             if op in ("confirm", "accept"):
                 if e.quality == "EMPTY":
                     raise ValueError("근거를 먼저 추가하세요.")
+                if any(w.conflict for w in self.works(k)[1:]):
+                    raise ValueError(
+                        "함께 묶은 업무에 서로 맞지 않는 수치가 있습니다. 그 업무를 대표로 바꿔 맞는 값을 알려 주세요."
+                    )
                 completion.check(e, x, op == "accept")
-                safety.validate(e.body, facts, shortfall=required, **checks)
+                check(e.body)
                 if e.status != "CONFIRMED":
                     self.invalidate(k)
                 e.status = "CONFIRMED"
                 return
             if op == "revise":
+                if len(self.works(k)) > 1:
+                    t, reason = self._revise_group(k, e.body, t)
+                    if reason:
+                        e.feedback.suggestion = reason
+                    if t != e.body:
+                        e.proposal = t
+                    return "REVISE"
                 revision = Draft.model_validate(
                     self.ai.revise_draft(e.body, facts, t, **self.stage_kw())
                 )
                 t = formal(revision.body)
-                safety.validate(t, facts, shortfall=required, **checks)
+                check(t)
                 if revision.reason:
                     safety.validate(revision.reason, facts, **self.checks())
                     e.feedback.suggestion = revision.reason
@@ -839,7 +1098,7 @@ class ReviewService:
                 t = e.proposal
             if not t or not facts:
                 raise ValueError("먼저 근거를 작성하세요.")
-            safety.validate(t, facts, shortfall=required, **checks)
+            check(t)
             self.invalidate(k)
             e.body = t
             e.edited = op == "edit"
@@ -934,7 +1193,7 @@ class ReviewService:
                 x.evidence_sources = evidence_policy.sync_sources(before, x, "answer")
             x.revision += 1
             for key, item in r.entries.items():
-                if item.source == x.id:
+                if key in self._used_by(x):
                     self.invalidate(key)
                     # A prior answer no longer covers a skill whose evidence was withdrawn.
                     if (
@@ -981,8 +1240,11 @@ class ReviewService:
         if x.conflict:
             action, reply = "PARTIAL", CONFLICT_REPLY
         elif op == "feedback":
+            # 묶은 초안은 대표 업무의 문안만 봅니다.
+            sections = self._sections(k, e.body)
+            body = sections[0][2] if sections else e.body
             e.feedback = checked_feedback(
-                self.ai.review_feedback(x, e.body, k, **self.stage_kw()),
+                self.ai.review_feedback(x, body, k, **self.stage_kw()),
                 experience_facts(x),
                 **self.checks(),
             )
@@ -1085,6 +1347,9 @@ class ReviewService:
 
     def render(self, k, x):
         e = self.r.entries[k]
+        if k in P:
+            # 묶은 업무가 바뀌어도 질문과 피드백은 대표 업무를 기준으로 합니다.
+            x = self.r.experiences[e.source]
         rec = self.ai.recommend_competencies(x)
         gap = questions.missing(x, k if k in C else None, rec)
         e.feedback = checked_feedback(
@@ -1093,19 +1358,7 @@ class ReviewService:
             **self.checks(),
         )
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
-        # 붙여넣기 메모의 목표 미달 줄은 목표·실적 절을 본인 행동에 넣지 않으므로(#152) 메모 원문에서
-        # 확인한 목표·실적만으로도 성과 초안을 만듭니다. 대화 경로(원문 없음)는 지금처럼 원인·대응·계획을 기다립니다.
-        # 결과만 적은 붙여넣기 줄은 결과 문장 초안을 보여 주고 본인 행동은 계속 묻습니다(#156).
-        has_evidence = bool(x.action) or (
-            k in P
-            and (
-                (
-                    questions.is_shortfall(x)
-                    and bool(x.cause or x.response or x.plan or x.source_quote)
-                )
-                or bool(x.source_quote and x.result)
-            )
-        )
+        has_evidence = has_performance_evidence(x) if k in P else bool(x.action)
         if not has_evidence or (k in C and k not in rec) or self.needs_question(k, x):
             if e.edited:
                 e.quality = "EMPTY"
@@ -1114,16 +1367,36 @@ class ReviewService:
             e.quality = "EMPTY"
             e.body = e.proposal = ""
             return
-        d = Draft.model_validate(
-            self.ai.generate_performance(x, **self.stage_kw())
-            if k in P
-            else self.ai.generate_competency(x, k, **self.stage_kw())
-        )
-        if k in P:
-            d.title = x.title or d.title
+        if k in C:
+            d = Draft.model_validate(
+                self.ai.generate_competency(x, k, **self.stage_kw())
+            )
+            return self.offer(e, self._checked_draft(x, d).body)
+        works = self.works(k)
+        if len(works) == 1:
+            d = self._performance_draft(x)
+            e.title, e.achievement = d.title, d.achievement
+            return self.offer(e, d.body)
+        drafts = self._work_drafts(k)
+        if len(drafts) < len(works) or any(
+            questions.missing(w, None, self.ai.recommend_competencies(w))
+            for w in works
+        ):
+            e.quality = "PARTIAL"
+        e.title = f"{drafts[0][2].title} 외 {len(works) - 1}건"
+        e.achievement = "\n".join(f"{h}: {d.achievement}" for h, _, d in drafts)
+        self.offer(e, "\n\n".join(f"{h}\n{d.body}" for h, _, d in drafts))
+
+    def _performance_draft(self, x: Experience) -> Draft:
+        """업무 하나로 만든 성과 초안입니다."""
+        d = Draft.model_validate(self.ai.generate_performance(x, **self.stage_kw()))
+        d.title = x.title or d.title
+        return self._checked_draft(x, d, performance=True)
+
+    def _checked_draft(self, x: Experience, d: Draft, *, performance=False) -> Draft:
         if x.off_goal:
             d = self._without_goal_claims(x, d)
-        if k in P and x.contribution:
+        if performance and x.contribution:
             added = unique_sentences(polite_sentence(x.contribution), exclude=d.body)
             d.body = f"{d.body} {added}".strip()
         facts = experience_facts(x)
@@ -1132,13 +1405,13 @@ class ReviewService:
         safety.validate(
             d.body,
             facts,
-            shortfall=shortfall_policy.required_values(x) if k in P else None,
+            shortfall=shortfall_policy.required_values(x) if performance else None,
             **checks,
         )
         safety.validate(d.achievement, facts, **checks)
-        if k in P:
-            e.title, e.achievement = d.title, formal(d.achievement)
-        self.offer(e, formal(d.body))
+        return Draft(
+            title=d.title, achievement=formal(d.achievement), body=formal(d.body)
+        )
 
     def offer(self, e, body):
         if e.edited and e.body != body:

@@ -28,6 +28,8 @@ ALL_COMPETENCIES = "역량 전체"
 # goal 요청의 source입니다. 연초 목표에 없던 업무라는 표시입니다(#242).
 OFF_GOAL = "목표 외 업무"
 GOAL_NAME_MAX = 100
+# 한 성과에 묶을 수 있는 업무 수입니다(대표 업무 포함, #242).
+WORKS_MAX = 3
 
 
 def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:
@@ -117,6 +119,8 @@ class Entry(Model):
 
 
 class Performance(Entry):
+    # 같은 목표로 함께 묶은 업무 ID입니다. 대표 업무는 source에 둡니다(#242).
+    extras: list[str] = []
     title: str = ""
     achievement: str = ""
 

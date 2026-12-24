@@ -54,6 +54,8 @@ export type Entry = {
   turns: { message: string; reply: string; action: string }[];
   title?: string;
   achievement?: string;
+  // 성과에 함께 묶은 업무 ID입니다. 대표 업무는 source에 있습니다.
+  extras?: string[];
 };
 export type DraftSegmentLabel = "목표·실적" | "원인" | "대응" | "계획";
 export type DraftSegment = {
@@ -130,6 +132,8 @@ export type Data = {
   imports: ImportItem[];
   // AI 분석이 남은 성과입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
   pending_analysis?: string[];
+  // 분석이 남은 업무 ID입니다. 묶은 업무는 하나씩 분석합니다.
+  pending_works?: string[];
   draft_segments: Record<string, DraftSegment[] | null>;
   overall_scope: OverallScope | null;
 };
