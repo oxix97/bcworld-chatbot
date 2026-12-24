@@ -6,7 +6,7 @@ from datetime import date, datetime
 
 import httpx
 import pytest
-from provider_fakes import GeminiFake
+from provider_fakes import OpenAIFake
 
 from review_chatbot.ai import llm
 from review_chatbot.ai.config import ProviderError, Settings
@@ -33,7 +33,7 @@ def trickle(request):
 
 def client_for(handler, **settings):
     return LLMClient(
-        Settings(provider="gemini", **settings), httpx.MockTransport(handler)
+        Settings(provider="openai", **settings), httpx.MockTransport(handler)
     )
 
 
@@ -46,7 +46,7 @@ def recorder(*statuses):
         sent.append(request)
         if queue:
             return httpx.Response(queue.pop(0))
-        return GeminiFake().answer({"body": "확인했습니다."})
+        return OpenAIFake().answer({"body": "확인했습니다."})
 
     return sent, handler
 

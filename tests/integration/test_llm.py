@@ -271,8 +271,8 @@ def test_quota_switch(codes):
 
     cfg = Settings(
         provider=FAKE.provider.name,
-        model="gemini-3.5-flash-lite",
-        fallback="gemini-3.1-flash-lite",
+        model="gpt-6.1-terra",
+        fallback="gpt-6-luna",
         retries=0,
     )
     ai = LLMClient(cfg, httpx.MockTransport(handler))

@@ -19,36 +19,36 @@ def load(monkeypatch, **env):
 def test_new_names_are_loaded(monkeypatch):
     settings = load(
         monkeypatch,
-        AI_PROVIDER="gemini",
-        GEMINI_API_KEY="test-only",
-        AI_MODEL="gemini-a",
-        AI_FALLBACK_MODEL="gemini-b",
+        AI_PROVIDER="openai",
+        OPENAI_API_KEY="test-only",
+        AI_MODEL="model-a",
+        AI_FALLBACK_MODEL="model-b",
         AI_THINKING_LEVEL="low",
     )
-    assert settings.provider == "gemini"
+    assert settings.provider == "openai"
     assert settings.key.get_secret_value() == "test-only"
-    assert (settings.model, settings.fallback) == ("gemini-a", "gemini-b")
+    assert (settings.model, settings.fallback) == ("model-a", "model-b")
     assert settings.level == "low"
     assert "test-only" not in repr(settings)
 
 
 def test_blank_model_uses_provider_default():
-    assert Settings(provider="gemini").model == "gemini-3.6-flash"
+    assert Settings(provider="openai").model == "gpt-6.1-terra"
     assert Settings().model == ""
 
 
 def test_old_names_are_ignored(monkeypatch):
     settings = load(
         monkeypatch,
-        AI_PROVIDER="gemini",
-        GEMINI_MODEL="gemini-old",
+        AI_PROVIDER="openai",
+        GEMINI_MODEL="old-model",
         GEMINI_THINKING_LEVEL="low",
     )
-    assert (settings.model, settings.level) == ("gemini-3.6-flash", "medium")
+    assert (settings.model, settings.level) == ("gpt-6.1-terra", "medium")
 
 
 def test_key_of_unselected_provider_is_not_read(monkeypatch):
-    settings = load(monkeypatch, GEMINI_API_KEY="test-only")
+    settings = load(monkeypatch, OPENAI_API_KEY="test-only")
     assert settings.provider == "mock"
     assert not settings.key.get_secret_value()
 
@@ -56,7 +56,6 @@ def test_key_of_unselected_provider_is_not_read(monkeypatch):
 @pytest.mark.parametrize(
     "name,key,model",
     [
-        ("gemini", "fake-gemini-key", "gemini-3.6-flash"),
         ("openai", "fake-openai-key", "gpt-6.1-terra"),
         ("other", "fake-other-key", "other-model"),
     ],
@@ -69,7 +68,6 @@ def test_selected_provider_decides_key_and_model(monkeypatch, name, key, model):
     settings = load(
         monkeypatch,
         AI_PROVIDER=name,
-        GEMINI_API_KEY="fake-gemini-key",
         OPENAI_API_KEY="fake-openai-key",
         OTHER_API_KEY="fake-other-key",
     )
@@ -81,7 +79,8 @@ def test_selected_provider_decides_key_and_model(monkeypatch, name, key, model):
     "kwargs",
     [
         {"provider": "unknown"},
-        {"provider": "Gemini"},
+        {"provider": "gemini"},
+        {"provider": "OpenAI"},
         {"model": "a/b"},
         {"fallback": "a b"},
     ],
@@ -92,20 +91,19 @@ def test_invalid_values_are_rejected(kwargs):
 
 
 @pytest.mark.parametrize("live", ["true", ""])
-@pytest.mark.parametrize("provider", ["gemini", ""])
+@pytest.mark.parametrize("provider", ["openai", ""])
 @pytest.mark.parametrize("key", ["test-only", ""])
 def test_live_needs_all_three(monkeypatch, live, provider, key):
     settings = load(
-        monkeypatch, AI_LIVE=live, AI_PROVIDER=provider, GEMINI_API_KEY=key
+        monkeypatch, AI_LIVE=live, AI_PROVIDER=provider, OPENAI_API_KEY=key
     )
     assert settings.live_ready is bool(live and provider and key)
 
 
 def test_missing_names_only(monkeypatch):
     assert load(monkeypatch, AI_LIVE="true").missing == ["AI_PROVIDER"]
-    assert load(monkeypatch, AI_PROVIDER="gemini").missing == ["GEMINI_API_KEY"]
-    assert load(monkeypatch, GEMINI_API_KEY="test-only").missing == []
     assert load(monkeypatch, AI_PROVIDER="openai").missing == ["OPENAI_API_KEY"]
+    assert load(monkeypatch, OPENAI_API_KEY="test-only").missing == []
 
 
 def test_limits_and_total_time_defaults(monkeypatch):
@@ -134,9 +132,9 @@ def test_blank_values_use_defaults(monkeypatch):
     settings = load(
         monkeypatch,
         AI_LIVE="   ",
-        AI_PROVIDER="gemini",
+        AI_PROVIDER="openai",
         AI_TIMEOUT_SECONDS="   ",
-        GEMINI_API_KEY="   ",
+        OPENAI_API_KEY="   ",
     )
     assert settings.timeout == 20
     assert not settings.key.get_secret_value()
@@ -165,8 +163,8 @@ def test_key_with_uncopyable_character_is_rejected(monkeypatch, extra):
     with pytest.raises(ValidationError, match="API 키") as error:
         load(
             monkeypatch,
-            AI_PROVIDER="gemini",
-            GEMINI_API_KEY=f"AIzaFake{extra}Key0123",
+            AI_PROVIDER="openai",
+            OPENAI_API_KEY=f"AIzaFake{extra}Key0123",
         )
     assert "AIzaFake" not in str(error.value) and "Key0123" not in str(error.value)
 

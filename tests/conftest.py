@@ -1,4 +1,4 @@
-"""Keep regression runs offline even when the developer has enabled Gemini."""
+"""Keep regression runs offline even when the developer has enabled external AI."""
 
 import os
 from datetime import date
