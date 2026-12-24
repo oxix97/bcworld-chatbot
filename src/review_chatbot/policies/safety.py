@@ -36,6 +36,10 @@ _OVERSTATEMENT = re.compile(
 )
 
 
+UNGROUNDED_MESSAGE = "근거를 먼저 확인하세요."
+OBSERVED_REDUCTION = re.compile(
+    r"줄었|줄어들었|줄어든|줄였|감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
+)
 OFF_GOAL_MESSAGE = (
     "목표 외 업무에는 목표를 달성했다고 쓸 수 없습니다. 확인한 행동과 결과로 적어 주세요."
 )
@@ -137,6 +141,19 @@ def validate(
     reference="",
     off_goal=False,
 ):
+    check_voice(text, downward, reference)
+    # 하향 평가는 원문의 평가자 1인칭을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
+    grounds = f"{facts}\n{evaluator_voice(facts)}" if downward and facts else facts
+    require_grounded_numbers(text, grounds, previous=previous, correction=correction)
+    if re.search(r"감소|줄었|줄어들|줄어든|줄였", text) and not OBSERVED_REDUCTION.search(facts):
+        raise ValueError(UNGROUNDED_MESSAGE)
+    check_claims(
+        text, facts, ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
+    )
+    check_goal(text, facts, off_goal, shortfall)
+
+
+def check_voice(text, downward, reference):
     if guard(text):
         raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
     if downward:
@@ -146,21 +163,17 @@ def validate(
             raise ValueError(TRAIT_MESSAGE)
         if reference and copies_reference(text, reference):
             raise ValueError(REFERENCE_MESSAGE)
-    # 하향 평가는 원문의 평가자 1인칭을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
-    grounds = f"{facts}\n{evaluator_voice(facts)}" if downward and facts else facts
-    require_grounded_numbers(text, grounds, previous=previous, correction=correction)
-    if re.search(r"감소|줄었|줄어들|줄어든|줄였", text):
-        observed = re.search(
-            r"줄었|줄어들었|줄어든|줄였|감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))",
-            facts,
-        )
-        if not observed:
-            raise ValueError("근거를 먼저 확인하세요.")
-    for claim in ["정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료"]:
+
+
+def check_claims(text, facts, claims):
+    for claim in claims:
         if claim in text and claim not in facts:
-            raise ValueError("근거를 먼저 확인하세요.")
+            raise ValueError(UNGROUNDED_MESSAGE)
     if "팀이 만든" in facts and re.search("확인표를? (만들|제작)", text):
         raise ValueError("제작 주체를 확인하세요.")
+
+
+def check_goal(text, facts, off_goal, shortfall):
     if off_goal and goal_claim(text, facts):
         raise ValueError(OFF_GOAL_MESSAGE)
     if shortfall:

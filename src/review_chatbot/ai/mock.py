@@ -648,6 +648,12 @@ def _downward_facts(x) -> str:
 
 
 class MockAIClient:
+    uses_user_text = False
+    validate = staticmethod(safety.validate)
+
+    def retry(self, error: ValueError) -> bool:
+        return False
+
     def split_memo(self, text: str, *, stage=SELF_STAGE) -> SplitResult:
         return split_memo_text(text, downward=stage in DOWNWARD_STAGES)
 

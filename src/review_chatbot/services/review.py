@@ -1,7 +1,10 @@
 import re
-from typing import cast
+from collections.abc import Callable
+from functools import partial
+from typing import TypeVar, cast
 
 from ..ai.client import AIClient
+from ..ai.config import ProviderError
 from ..ai.mock import MockAIClient
 from ..ai.prompts import DOWNWARD_FOLLOWUPS, DOWNWARD_QUESTIONS, QUESTIONS
 from ..ai.schemas import Draft, SplitResult
@@ -20,6 +23,7 @@ from ..domain.models import (
     WORKS_MAX,
     WRITING_ROLES,
     C,
+    Entry,
     Experience,
     Feedback,
     O,
@@ -32,6 +36,7 @@ from ..domain.models import (
 from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies import shortfall as shortfall_policy
+from ..policies.ai_grounding import FactError, said_after, user_text
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import (
     contains_result,
@@ -41,6 +46,8 @@ from ..policies.writing import (
     unique_sentences,
 )
 
+T = TypeVar("T")
+
 # 일괄 추천 상태(#39). 순서가 화면 정렬 순서입니다(바로 가능 → 질문 필요 → 근거 없음).
 RECOMMENDATION_STATUS = {"ready": "바로 가능", "ask": "질문 필요", "none": "근거 없음"}
 
@@ -48,6 +55,7 @@ SECTION_MESSAGE = (
     "묶은 업무의 제목 줄은 순서대로 그대로 두고, 제목 아래에 그 업무의 내용만 적어 주세요."
     " 업무를 빼려면 업무별 분류 화면에서 ‘묶음에서 빼기’를 누르세요."
 )
+KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
 CONFLICT_REPLY = "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
@@ -57,6 +65,17 @@ _ACTIVITY_SHORT = re.compile(
 )
 
 
+def chat_intent(e: Entry, text: str) -> str:
+    """대화로 적은 글이 피드백이나 수정 요청인지 봅니다."""
+    if any(word in text for word in ("피드백해", "피드백 해", "피드백 요청")):
+        return "feedback"
+    if e.body and any(
+        word in text for word in ("표현 수정", "다듬", "다시 써", "간결하게")
+    ):
+        return "revise"
+    return "chat"
+
+
 def activity_only(text):
     if _ACTIVITY_SHORT.fullmatch(text.strip()):
         return True
@@ -64,12 +83,6 @@ def activity_only(text):
     return len(rows) >= 2 and all(_ACTIVITY_LIST.match(row) for row in rows) and not re.search(
         r"제가|저는|직접|했|하였|했습니다|됐|되었습니다|달성|증가|감소|발견", text
     )
-
-
-def checked_feedback(feedback, facts, **checks):
-    safety.validate(feedback.evidence, facts, **checks)
-    safety.validate(feedback.suggestion, facts, **checks)
-    return feedback
 
 
 def experience_facts(x):
@@ -377,9 +390,27 @@ class ReviewService:
         ):
             raise ValueError(safety.TRAIT_MESSAGE)
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
-        result = work.change(k, op, text.strip(), source)
+        try:
+            result = work.change(k, op, text.strip(), source)
+        except FactError as error:
+            if op != "chat" or chat_intent(self.r.entries[k], text) != "chat":
+                raise
+            # 사용자의 답은 버리지 않고 초안만 그대로 둡니다(#231).
+            work = ReviewService(self.r.model_copy(deep=True), self.ai)
+            result = work._keep_answer(k, text.strip(), str(error))
         self.r = work.r
         return result
+
+    def _keep_answer(self, k: str, text: str, reason: str) -> str:
+        e = self.r.entries[k]
+        if e.source not in self.r.experiences:
+            x = Experience()
+            self.r.experiences[x.id] = x
+            e.source = x.id
+        x = self.r.experiences[e.source]
+        x.unread = list(dict.fromkeys([*x.unread, text]))
+        e.turns.append(Turn(message=text, action="PARTIAL", reply=KEPT_REPLY + reason))
+        return "PARTIAL"
 
     def imports_view(self) -> list[dict]:
         slot_by_id = {x.id: p for p in P for x in self.works(p)}
@@ -515,6 +546,7 @@ class ReviewService:
                 plan=case.plan,
                 source_quote=case.source_quote,
                 goal_name=case.goal_name,
+                said=[case.source_quote],
             )
             evidence_policy.mark_memo(x)
             self.r.experiences[x.id] = x
@@ -563,6 +595,49 @@ class ReviewService:
             if x.id in self.r.import_ids and self.ai.needs_analysis(x)
         ]
 
+    def _basis(self, x: Experience, facts: str) -> str:
+        """초안과 대조할 근거입니다. AI가 쓴 글은 사용자가 적은 글과 대조합니다(#231)."""
+        return (user_text(x) if self.ai.uses_user_text else "") or facts
+
+    def _ask(self, call: Callable[[], T], check: Callable[[T], object]) -> T:
+        """AI의 답을 검사하고, 막히면 이유를 붙여 한 번만 다시 쓰게 합니다(#231)."""
+        try:
+            answer = call()
+            check(answer)
+            return answer
+        except FactError as error:
+            if not self.ai.retry(error):
+                raise
+            try:
+                answer = call()
+            except ProviderError:
+                raise error from None
+            check(answer)
+            return answer
+
+    def _check_feedback(self, feedback: Feedback, x: Experience) -> None:
+        facts = self._basis(x, experience_facts(x))
+        self.ai.validate(feedback.evidence, facts, **self.checks())
+        self.ai.validate(feedback.suggestion, facts, **self.checks())
+
+    def _check_analysis(
+        self, before: Experience, x: Experience, said: list[str], unread: list[str]
+    ) -> None:
+        """AI가 정리한 업무를 사용자가 적은 글과 대조합니다. 새로 적은 기여는 근거로 쓰지 않습니다."""
+        x.said, x.unread = said, unread
+        if x.conflict:
+            return
+        facts = user_text(x.model_copy(update={"contribution": before.contribution}))
+        self._check_facts(x, facts)
+        a = x.analysis
+        if a is None:
+            return
+        for text in (a.title, a.achievement, a.comment, a.feedback):
+            self.ai.validate(text, facts, **self.checks())
+        for note in a.competencies.values():
+            self.ai.validate(note.reason, facts, **self.checks())
+            self.ai.validate(note.comment, facts, **self.checks())
+
     def _check_facts(self, x: Experience, facts: str, **correction: str) -> None:
         for fact in (
             x.situation,
@@ -575,7 +650,7 @@ class ReviewService:
             x.plan,
             x.contribution,
         ):
-            safety.validate(fact, facts, **correction, **self.checks())
+            self.ai.validate(fact, facts, **correction, **self.checks())
         for meta in (x.goal, x.actual, x.unit):
             if "총괄" in meta or safety.guard(meta):
                 raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
@@ -586,9 +661,15 @@ class ReviewService:
             raise ValueError("분류된 업무를 찾을 수 없습니다.")
         if not waiting or (exp_id and exp_id not in waiting):
             return
-        x = self.r.experiences[exp_id or waiting[0]]
-        facts = "\n".join(filter(None, (experience_facts(x), x.source_quote)))
-        x = Experience.model_validate(self.ai.analyze_case(x, **self.stage_kw()))
+        before = self.r.experiences[exp_id or waiting[0]]
+        x = self._ask(
+            lambda: self.ai.analyze_case(
+                before.model_copy(deep=True), **self.stage_kw()
+            ),
+            lambda answer: self._check_analysis(
+                before, answer, before.said, before.unread
+            ),
+        )
         self.r.experiences[x.id] = x
         used = self._used_by(x)
         for key in used:
@@ -605,7 +686,6 @@ class ReviewService:
                 Turn(message="업무 분석", action="PARTIAL", reply=reply)
             )
             return
-        self._check_facts(x, facts)
         x.revision += 1
         for key in used:
             self.render(key, x)
@@ -712,6 +792,8 @@ class ReviewService:
         target.empty_response = (
             target.empty_response or other.empty_response
         ) and not bool(target.response)
+        target.said = [*target.said, *other.said]
+        target.unread = [*target.unread, *other.unread]
         target.asked = list(dict.fromkeys([*target.asked, *other.asked]))[:3]
         merged_sources: dict[str, EvidenceSource] = {}
         for field in evidence_policy.EVIDENCE_FIELDS:
@@ -846,7 +928,7 @@ class ReviewService:
         if text == x.contribution:
             return
         if text:
-            safety.validate(text, text, **self.checks())
+            self.ai.validate(text, text, **self.checks())
         before = x.model_copy(deep=True)
         x.contribution = text
         x.evidence_sources = evidence_policy.sync_sources(before, x, "answer")
@@ -910,12 +992,32 @@ class ReviewService:
             self._check_work(x, body)
 
     def _check_work(self, x: Experience, text: str) -> None:
-        safety.validate(
+        self.ai.validate(
             text,
-            confirm_facts(x),
+            self._basis(x, confirm_facts(x)),
             shortfall=shortfall_policy.required_values(x),
             off_goal=x.off_goal,
             **self.checks(),
+        )
+
+    def _revised(
+        self,
+        body: str,
+        facts: str,
+        request: str,
+        basis: str,
+        check: Callable[[str], None],
+    ) -> Draft:
+        def checked(revision: Draft) -> None:
+            check(formal(revision.body))
+            if revision.reason:
+                self.ai.validate(revision.reason, basis, **self.checks())
+
+        return self._ask(
+            lambda: Draft.model_validate(
+                self.ai.revise_draft(body, facts, request, **self.stage_kw())
+            ),
+            checked,
         )
 
     def _revise_group(self, k: str, body: str, request: str) -> tuple[str, str]:
@@ -926,12 +1028,14 @@ class ReviewService:
         parts, reasons = [], []
         for heading, x, text in sections:
             facts = confirm_facts(x)
-            revision = Draft.model_validate(
-                self.ai.revise_draft(text, facts, request, **self.stage_kw())
+            revision = self._revised(
+                text,
+                facts,
+                request,
+                self._basis(x, facts),
+                partial(self._check_work, x),
             )
-            self._check_work(x, formal(revision.body))
             if revision.reason:
-                safety.validate(revision.reason, facts, **self.checks())
                 reasons.append(revision.reason)
             revised = " ".join(formal(revision.body).split())
             parts.append(f"{heading}\n{revised}")
@@ -1005,8 +1109,20 @@ class ReviewService:
                         items[entry.source] = f"{key} 사례 · " + items[entry.source]
                 else:
                     items |= self._overall_items(key)
-            d = Draft.model_validate(
-                self.ai.generate_overall(list(items.values()), **self.stage_kw())
+            facts = "\n".join(items.values())
+            overall_checks = {
+                **self.checks(),
+                "off_goal": any(
+                    r.experiences[r.entries[key].source].off_goal for key in keys
+                ),
+            }
+            d = self._ask(
+                lambda: Draft.model_validate(
+                    self.ai.generate_overall(list(items.values()), **self.stage_kw())
+                ),
+                # Mock은 지금처럼 팀 문장까지 더한 뒤 한 번만 봅니다.
+                lambda answer: self.ai.uses_user_text
+                and self.ai.validate(answer.body, facts, **overall_checks),
             )
             d.body = unique_sentences(d.body)
             for key in self.confirmed(P):
@@ -1032,14 +1148,7 @@ class ReviewService:
                         if x.result and not contains_result(d.body, x.result):
                             missing = achievement
                         d.body = missing + " " + d.body
-            safety.validate(
-                d.body,
-                "\n".join(items.values()),
-                off_goal=any(
-                    r.experiences[r.entries[key].source].off_goal for key in keys
-                ),
-                **self.checks(),
-            )
+            self.ai.validate(d.body, facts, **overall_checks)
             e.sources = keys
             e.status = "EDITING"
             e.quality = "PARTIAL" if self.overall_scope()["partial"] else "SUFFICIENT"
@@ -1054,13 +1163,14 @@ class ReviewService:
                 if x
                 else " ".join(evidence(r.entries[i]) for i in e.sources)
             )
+            basis = self._basis(x, facts) if x else facts
             checks = {**self.checks(), "off_goal": bool(x and x.off_goal)}
 
             def check(text):
                 if k in P:
                     self._check_performance(k, text)
                 else:
-                    safety.validate(text, facts, **checks)
+                    self.ai.validate(text, basis, **checks)
 
             if op in ("confirm", "accept"):
                 if e.quality == "EMPTY":
@@ -1083,13 +1193,9 @@ class ReviewService:
                     if t != e.body:
                         e.proposal = t
                     return "REVISE"
-                revision = Draft.model_validate(
-                    self.ai.revise_draft(e.body, facts, t, **self.stage_kw())
-                )
+                revision = self._revised(e.body, facts, t, basis, check)
                 t = formal(revision.body)
-                check(t)
                 if revision.reason:
-                    safety.validate(revision.reason, facts, **self.checks())
                     e.feedback.suggestion = revision.reason
                 if t != e.body:
                     e.proposal = t
@@ -1140,6 +1246,8 @@ class ReviewService:
             and len(x.asked) < 3
         ):
             x.asked = [*x.asked, "행동"]
+            if self.ai.uses_user_text:
+                x.said = [*x.said, t]
             e.turns.append(
                 Turn(
                     message=t,
@@ -1154,18 +1262,38 @@ class ReviewService:
             return "ASK"
         before = x.model_copy(deep=True)
         if op == "chat":
-            if any(word in t for word in ("피드백해", "피드백 해", "피드백 요청")):
-                op = "feedback"
-            elif e.body and any(
-                word in t for word in ["표현 수정", "다듬", "다시 써", "간결하게"]
-            ):
+            op = chat_intent(e, t)
+            if op == "revise":
                 return self.change(k, "revise", t, "")
         if op == "chat":
-            if e.turns and e.turns[-1].message == t:
+            if e.turns and e.turns[-1].message == t and not x.unread:
                 return e.turns[-1].action
-            x = Experience.model_validate(
-                self.ai.extract_evidence(x, t, **self.stage_kw())
-            )
+            if self.ai.uses_user_text:
+                # 앞서 반영하지 못한 답도 함께 보냅니다.
+                heard = "\n".join(dict.fromkeys([*x.unread, t]))
+                known = x.model_copy(
+                    update={"said": [*x.said, *x.unread], "unread": []}
+                )
+
+                def check_answer(answer: Experience) -> None:
+                    if answer.conflict:
+                        # 어느 수치가 맞는지 모르는 답은 근거에 더하지 않습니다.
+                        said, unread = before.said, before.unread
+                    else:
+                        said = said_after(known, answer, t, downward=self.downward)
+                        unread = []
+                    self._check_analysis(before, answer, said, unread)
+
+                x = self._ask(
+                    lambda: self.ai.extract_evidence(
+                        known.model_copy(deep=True), heard, **self.stage_kw()
+                    ),
+                    check_answer,
+                )
+            else:
+                x = Experience.model_validate(
+                    self.ai.extract_evidence(x, t, **self.stage_kw())
+                )
             if (
                 isinstance(self.ai, MockAIClient)
                 and r.user.role == "직책자"
@@ -1173,9 +1301,10 @@ class ReviewService:
                 and not x.action
             ):
                 x.action = explicit_lead_action(t)
-            previous = experience_facts(before)
-            evidence_input = "\n".join(filter(None, (previous, t)))
-            self._check_facts(x, evidence_input, previous=previous, correction=t)
+            if not self.ai.uses_user_text:
+                previous = experience_facts(before)
+                evidence_input = "\n".join(filter(None, (previous, t)))
+                self._check_facts(x, evidence_input, previous=previous, correction=t)
             if (
                 before.analysis
                 and x.model_dump(exclude={"analysis"})
@@ -1187,7 +1316,9 @@ class ReviewService:
             if x.id != before.id:
                 raise ValueError("사례 오류")
             r.experiences[x.id] = x
-        changed = x != before
+        changed = x != before.model_copy(
+            update={"said": x.said, "unread": x.unread}
+        )
         if changed:
             if op == "chat":
                 x.evidence_sources = evidence_policy.sync_sources(before, x, "answer")
@@ -1243,10 +1374,9 @@ class ReviewService:
             # 묶은 초안은 대표 업무의 문안만 봅니다.
             sections = self._sections(k, e.body)
             body = sections[0][2] if sections else e.body
-            e.feedback = checked_feedback(
-                self.ai.review_feedback(x, body, k, **self.stage_kw()),
-                experience_facts(x),
-                **self.checks(),
+            e.feedback = self._ask(
+                lambda: self.ai.review_feedback(x, body, k, **self.stage_kw()),
+                lambda feedback: self._check_feedback(feedback, x),
             )
             action, reply = "FEEDBACK", e.feedback.suggestion
         elif (
@@ -1306,7 +1436,9 @@ class ReviewService:
             )
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
-        safety.validate(reply, experience_facts(x), **self.checks())
+        self.ai.validate(
+            reply, self._basis(x, experience_facts(x)), **self.checks()
+        )
         e.turns.append(
             Turn(
                 message=t
@@ -1352,11 +1484,8 @@ class ReviewService:
             x = self.r.experiences[e.source]
         rec = self.ai.recommend_competencies(x)
         gap = questions.missing(x, k if k in C else None, rec)
-        e.feedback = checked_feedback(
-            self.ai.generate_feedback(x, gap, **self.stage_kw()),
-            experience_facts(x),
-            **self.checks(),
-        )
+        e.feedback = self.ai.generate_feedback(x, gap, **self.stage_kw())
+        self._check_feedback(e.feedback, x)
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
         has_evidence = has_performance_evidence(x) if k in P else bool(x.action)
         if not has_evidence or (k in C and k not in rec) or self.needs_question(k, x):
@@ -1399,16 +1528,16 @@ class ReviewService:
         if performance and x.contribution:
             added = unique_sentences(polite_sentence(x.contribution), exclude=d.body)
             d.body = f"{d.body} {added}".strip()
-        facts = experience_facts(x)
+        facts = self._basis(x, experience_facts(x))
         checks = {**self.checks(), "off_goal": x.off_goal}
-        safety.validate(d.title, facts, **checks)
-        safety.validate(
+        self.ai.validate(d.title, facts, **checks)
+        self.ai.validate(
             d.body,
             facts,
             shortfall=shortfall_policy.required_values(x) if performance else None,
             **checks,
         )
-        safety.validate(d.achievement, facts, **checks)
+        self.ai.validate(d.achievement, facts, **checks)
         return Draft(
             title=d.title, achievement=formal(d.achievement), body=formal(d.body)
         )

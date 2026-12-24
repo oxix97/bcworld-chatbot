@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 from time import monotonic, sleep
+from typing import Any
 
 import httpx
 from pydantic import ValidationError
@@ -15,9 +16,10 @@ from ..domain.models import (
     C,
     Feedback,
 )
+from ..policies import ai_grounding
 from ..policies import shortfall as shortfall_policy
 from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
-from ..policies.safety import guard, validate
+from ..policies.safety import guard
 from ..policies.writing import observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
 from .mock import MockAIClient
@@ -30,6 +32,7 @@ from .prompts import (
     EXTRACT,
     EXTRACT_IMPORTED,
     OVERALL,
+    RETRY,
     REVISE,
     SELF_SPLIT,
     SPLIT,
@@ -38,7 +41,7 @@ from .prompts import (
 from .providers import PROVIDERS
 from .response_format import read_answer, wire_schema
 from .schemas import Analysis, Draft, Message, Revision, SplitResult
-from .splitter import validate_quantity_grounding, validate_split_result
+from .splitter import validate_split_result
 
 logger = logging.getLogger(__name__)
 CONNECTION_FAILED = (
@@ -56,7 +59,7 @@ DAILY_LIMIT_REACHED = (
 # 웹 서버가 동시에 처리하는 요청 수(40)와 같습니다.
 SENDERS = ThreadPoolExecutor(max_workers=40)
 # shortcut: 프로세스 메모리에 세므로 다시 시작하면 0입니다. 워커를 늘리면 공유 저장소로 옮깁니다.
-daily = {"day": date.min, "sent": 0}
+daily: dict[str, Any] = {"day": date.min, "sent": 0}
 daily_lock = Lock()
 
 
@@ -76,6 +79,9 @@ def check_transport(config: Settings, transport: httpx.BaseTransport | None) -> 
 class LLMClient:
     """앱의 규칙, 제한 시간, 한도, 재시도를 맡는 공통 클라이언트입니다."""
 
+    uses_user_text = True
+    validate = staticmethod(ai_grounding.validate)
+
     def __init__(self, config: Settings, transport: httpx.BaseTransport):
         check_transport(config, transport)
         self.adapter = PROVIDERS[config.provider]
@@ -84,6 +90,8 @@ class LLMClient:
         self.config = config
         self.transport = transport
         self.last_model = config.model
+        self.deadline = 0.0
+        self.rejected: dict[str, str] | None = None
         self.usage = {
             "attempts": 0,
             "elapsed_ms": 0,
@@ -91,6 +99,24 @@ class LLMClient:
             "output_tokens": 0,
             "thinking_tokens": 0,
         }
+
+    def retry(self, error: ai_grounding.FactError) -> bool:
+        """사실 검사에 막힌 요청을 이유와 함께 다시 보낼 수 있으면 준비합니다(#231).
+
+        남은 시간과 호출 한도 안에서만 다시 보냅니다."""
+        with daily_lock:
+            sent = daily["sent"] if daily["day"] == today() else 0
+        if (
+            monotonic() >= self.deadline
+            or self.usage["attempts"] >= self.config.session_limit
+            or sent >= self.config.daily_limit
+        ):
+            return False
+        # 민감정보로 읽히는 글은 보내지 않습니다.
+        reason = "입력하지 않은 내용입니다." if guard(str(error)) == "MASK" else str(error)
+        text = "" if guard(error.text) == "MASK" else error.text
+        self.rejected = {"reason": reason, "text": text}
+        return True
 
     def count_call(self):
         """두 한도가 모두 남았을 때만 실제로 보낼 요청 하나를 셉니다."""
@@ -109,13 +135,21 @@ class LLMClient:
         transport = self.transport
         cfg = self.config
         check_transport(cfg, transport)
+        rejected, self.rejected = self.rejected, None
+        if rejected:
+            # 종합평가는 목록을 보냅니다.
+            payload = payload if isinstance(payload, dict) else {"items": payload}
+            payload = {**payload, "rejected": rejected}
+            task += "\n" + RETRY
         text = json.dumps(payload, ensure_ascii=False)
         system = DOWNWARD_SYSTEM if stage in DOWNWARD_STAGES else SYSTEM
         if guard(text) == "MASK":
             raise ValueError("민감정보를 제거하세요.")
         wire = wire_schema(schema)
         start = monotonic()
-        deadline = start + cfg.timeout
+        # 다시 쓰는 요청은 처음 요청의 남은 시간을 이어 씁니다.
+        deadline = self.deadline if rejected else start + cfg.timeout
+        self.deadline = deadline
         try:
             with httpx.Client(transport=transport, trust_env=False) as client:
                 model = cfg.model
@@ -282,49 +316,12 @@ class LLMClient:
             return x
         if a.empty_response and a.response.strip():
             raise ValueError("별도 대응이 없는 경우 대응 내용을 비워 주세요.")
-        previous_facts = "\n".join(
-            filter(
-                None,
-                (
-                    x.situation,
-                    x.task,
-                    x.team_action,
-                    x.action,
-                    x.result,
-                    x.cause,
-                    x.response,
-                    x.plan,
-                    x.contribution,
-                ),
-            )
+        ai_grounding.check_goal_fields(
+            a.goal,
+            a.actual,
+            a.unit,
+            f"{ai_grounding.user_text(x) or x.facts}\n{x.goal}{x.unit}\n{x.actual}{x.unit}\n{text}",
         )
-        facts = "\n".join(filter(None, (previous_facts, text)))
-        quantity_source = "\n".join(
-            filter(
-                None,
-                (
-                    facts,
-                    f"{x.goal}{x.unit}" if x.goal else "",
-                    f"{x.actual}{x.unit}" if x.actual else "",
-                ),
-            )
-        )
-        validate_quantity_grounding(a.goal, a.actual, a.unit, quantity_source)
-        generated = [
-            value
-            for field, value in a.model_dump().items()
-            if field not in ("goal", "actual", "unit") and isinstance(value, str)
-        ]
-        for note in a.competencies.values():
-            generated += [note.reason, note.comment]
-        for value in generated:
-            validate(
-                value,
-                facts,
-                previous=previous_facts,
-                correction=text,
-                downward=downward,
-            )
         if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
             a.title = a.title.strip() or "업무 수행 내역"
             a.achievement = a.achievement.strip() or a.result
@@ -415,9 +412,6 @@ class LLMClient:
             purpose="feedback",
             stage=stage,
         )
-        validate(
-            answer.body, x.facts + " " + body, downward=stage in DOWNWARD_STAGES
-        )
         return Feedback(evidence=x.action, suggestion=answer.body)
 
     def generate_overall(self, items, *, stage=SELF_STAGE):
@@ -435,7 +429,6 @@ class LLMClient:
             purpose="revision",
             stage=stage,
         )
-        validate(a.reason, facts + " " + body, downward=downward)
         return Draft(body=a.body, reason=a.reason)
 
 
