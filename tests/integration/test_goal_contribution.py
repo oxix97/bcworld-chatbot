@@ -240,13 +240,13 @@ def test_ai_gets_goal_only_when_filled():
 
 
 def test_goal_name_is_not_evidence_for_numbers():
-    s, _ = live(analysis(), analysis(comment="처리 시간을 30% 단축했습니다."))
+    bad = analysis(comment="처리 시간을 30% 단축했습니다.")
+    s, _ = live(analysis(), bad, bad)
     s.run(P[0], text=TEXT)
     s.run(P[0], "goal", GOAL)
-    before = s.r.model_copy(deep=True)
-    with pytest.raises(ValueError):
-        s.run(P[0], text="신청서 대조 기준도 확인했습니다.")
-    assert s.r == before
+    body = s.r.entries[P[0]].body
+    assert s.run(P[0], text="신청서 대조 기준도 확인했습니다.") == "PARTIAL"
+    assert s.r.entries[P[0]].body == body
 
 
 def test_off_goal_draft_cannot_claim_goal():
@@ -271,7 +271,7 @@ def test_overall_cannot_claim_goal_for_off_goal_work():
     }
     s, _ = live(
         analysis(competencies=[note]),
-        {"body": "신청서를 대조해 목표를 달성했습니다."},
+        *[{"body": "신청서를 대조해 목표를 달성했습니다."}] * 2,
     )
     s.run(P[0], text=TEXT)
     s.run(P[0], "goal", "", OFF_GOAL)

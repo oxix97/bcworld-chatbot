@@ -731,28 +731,6 @@ def _check_quantity_grounding(
                 raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
-def validate_quantity_grounding(
-    goal: str,
-    actual: str,
-    unit_val: str,
-    source_text: str,
-) -> None:
-    """분리된 목표·실적·단위가 원문 수치 근거와 안전 정책을 지키는지 검증합니다."""
-    for val in (goal, actual, unit_val):
-        if val and guard(val):
-            raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
-    allowed_bindings, allowed_periods = bindings(source_text)
-    allowed_numbers = {num for num, _, _ in allowed_bindings}
-    _check_quantity_grounding(
-        goal,
-        actual,
-        unit_val,
-        source_text,
-        allowed_numbers,
-        allowed_periods,
-    )
-
-
 def _check_field_grounding(
     value: str,
     allowed_bindings: set[tuple[str, str, frozenset[str]]],

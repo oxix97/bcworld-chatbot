@@ -75,6 +75,10 @@ class Experience(Model):
     conflict: bool = False
     evidence_sources: dict[str, EvidenceSource] = Field(default_factory=dict)
     analysis: Analysis | None = Field(default=None, exclude=True)
+    # AI가 쓴 글과 대조할 사용자의 글입니다. unread는 받았지만 초안에 반영하지 못한 답입니다.
+    # 응답과 로그에 넣지 않습니다(#231).
+    said: list[str] = Field(default_factory=list, exclude=True)
+    unread: list[str] = Field(default_factory=list, exclude=True)
 
     @property
     def facts(self):
