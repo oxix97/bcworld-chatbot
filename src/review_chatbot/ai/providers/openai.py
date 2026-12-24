@@ -44,7 +44,8 @@ class OpenAIProvider:
         content = [
             part
             for item in data.get("output") or []
-            if item["type"] == "message"
+            # 중간 메모(commentary)가 섞이면 최종 답의 JSON을 읽지 못합니다.
+            if item["type"] == "message" and item.get("phase") != "commentary"
             for part in item["content"]
         ]
         complete = data["status"] == "completed" and not any(
