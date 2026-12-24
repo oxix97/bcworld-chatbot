@@ -797,29 +797,6 @@ def test_split_memo_empty_and_no_task_memo():
             ],
             "reject": False,
         },
-        {
-            "cases": [
-                {
-                    "title": "증빙 목록 대조",
-                    "goal": "40",
-                    "actual": "20",
-                    "unit": "건",
-                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
-                }
-            ],
-            "reject": False,
-        },
-        {
-            "cases": [
-                {
-                    "title": "증빙 목록 대조",
-                    "goal": "40",
-                    "unit": "명",
-                    "source_quote": "- 증빙 목록 대조: 신청서 40건을 대조함",
-                }
-            ],
-            "reject": False,
-        },
         {},
     ],
 )
@@ -828,6 +805,16 @@ def test_split_memo_rejects_ungrounded_or_forbidden_output(bad_payload):
     ai = client_for(bad_payload)
     with pytest.raises((ValueError, ProviderError)):
         ai.split_memo(memo)
+
+
+@pytest.mark.parametrize(
+    "cells", [{"goal": "40", "actual": "20", "unit": "건"}, {"goal": "40", "unit": "명"}]
+)
+def test_split_memo_empties_goal_cells_not_in_the_memo(cells):
+    memo = "- 증빙 목록 대조: 신청서 40건을 대조함"
+    case = {"title": "증빙 목록 대조", "source_quote": memo, **cells}
+    got = client_for({"cases": [case], "reject": False}).split_memo(memo).cases[0]
+    assert (got.goal, got.actual, got.unit) == ("", "", "")
 
 
 def test_split_memo_blocks_mask_before_transport():

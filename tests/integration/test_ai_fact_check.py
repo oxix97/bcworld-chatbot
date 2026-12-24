@@ -9,7 +9,7 @@ from provider_fakes import OpenAIFake
 from review_chatbot.ai import llm
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.llm import LLMClient
-from review_chatbot.domain.models import SECOND_STAGE, C, O, P
+from review_chatbot.domain.models import SECOND_STAGE, STAGES, C, O, P
 from review_chatbot.services.review import ReviewService
 
 FAKE = OpenAIFake()
@@ -288,3 +288,66 @@ def test_numbers_in_an_activity_list_count_as_what_the_user_wrote():
     assert not sent
     s.run(P[0], text="제가 신청서를 점검해 누락을 발견했습니다.")
     assert "40건" in s.r.entries[P[0]].body
+
+
+# 실제 AI가 가상 메모를 맞게 나눈 답인데 예전 검사가 거절한 모양입니다(#230).
+@pytest.mark.parametrize(
+    ("stage", "quote", "fields"),
+    [
+        (
+            STAGES[0],
+            "신입 사원 대상 응대 교육 자료 1부를 만들어 3회 진행했고 18명이 참석했습니다.",
+            {"action": "응대 교육 자료 1부를 만들어 3회 진행했습니다.", "result": "18명이 참석했습니다."},
+        ),
+        (
+            STAGES[1],
+            "피평가자가 가상 협력사 점검 목표 20곳 중 16곳을 점검했습니다. 저는 기준 2개를 정해 주었습니다.",
+            {
+                "action": "피평가자는 가상 협력사 16곳을 점검했습니다.",
+                "team_action": "평가자는 기준 2개를 정해 주었습니다.",
+                "goal": "20", "actual": "16", "unit": "곳",
+            },
+        ),
+    ],
+)
+def test_reworded_split_is_accepted(stage, quote, fields):
+    case = {"title": "가상 업무", "source_quote": quote, **fields}
+    s, _ = live({"cases": [case], "reject": False})
+    if stage != STAGES[0]:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    s.run(P[0], "import", "- " + quote)
+    x = s.r.experiences[s.r.import_ids[0]]
+    assert x.action == fields["action"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"action": "신청서 45건을 점검했습니다."},
+        {"action": "신청서 점검을 주도했습니다."},
+        {"action": "5월에 신청서 40건을 점검했습니다."},
+        {"action": "신청서 40건을 점검했습니다.", "result": "오류가 줄었습니다."},
+    ],
+)
+def test_split_with_invented_fact_is_refused(fields):
+    quote = "제가 가상 신청서 40건을 점검했습니다."
+    s, sent = live({"cases": [{"title": "신청서 점검", "source_quote": quote, **fields}], "reject": False})
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError):
+        s.run(P[0], "import", "- " + quote)
+    assert s.r == before and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"actual": "2, 3, 2", "unit": "회"}, {"goal": "50", "actual": "7", "unit": "회"}],
+)
+def test_wrong_goal_cells_are_emptied_without_losing_the_memo(fields):
+    quote = "4월 가상 재고 실사 2회, 5월 재고 실사 3회, 6월 재고 실사 2회를 직접 했습니다."
+    case = {"title": "재고 실사", "action": quote, "source_quote": quote, **fields}
+    s, _ = live({"cases": [case], "reject": False})
+    s.run(P[0], "import", "- " + quote)
+    x = s.r.experiences[s.r.import_ids[0]]
+    assert (x.goal, x.actual, x.unit) == ("", "", "")
+    assert x.action == quote
