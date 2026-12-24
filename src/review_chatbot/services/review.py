@@ -9,8 +9,10 @@ from ..ai.splitter import validate_split_result
 from ..domain.enums import EvidenceSource
 from ..domain.models import (
     DOWNWARD_STAGES,
+    GOAL_NAME_MAX,
     IMPORT_SLOTS,
     LEAD_ROLE,
+    OFF_GOAL,
     SECOND_STAGE,
     SELF_STAGE,
     STAGES,
@@ -33,6 +35,7 @@ from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import (
     contains_result,
     formal,
+    observed,
     polite_sentence,
     unique_sentences,
 )
@@ -77,6 +80,7 @@ def experience_facts(x):
                 x.cause,
                 x.response,
                 x.plan,
+                x.contribution,
                 shortfall_policy.goal_actual_sentence(x),
             ),
         )
@@ -149,6 +153,11 @@ class ReviewService:
         x = self.r.experiences.get(self.r.entries[k].source)
         return evidence_policy.field_sources(x) if x else {}
 
+    @property
+    def asks_contribution(self) -> bool:
+        """기여는 선택 항목이라 AI를 켰을 때만 묻습니다. Mock의 질문 흐름은 그대로입니다(#242)."""
+        return not isinstance(self.ai, MockAIClient)
+
     def remaining_questions(self, k: str) -> int:
         e = self.r.entries[k]
         x = self.r.experiences.get(e.source)
@@ -159,6 +168,7 @@ class ReviewService:
             k if k in C else None,
             self.ai.recommend_competencies(x),
             active_ask=bool(e.turns and e.turns[-1].action == "ASK"),
+            ask_contribution=self.asks_contribution and k in P,
         )
 
     def achievement_rate(self, k: str) -> questions.AchievementRate | None:
@@ -296,7 +306,12 @@ class ReviewService:
                 raise RoleChangeLocked("작성 내용이 있어 역할을 바꿀 수 없습니다. 기존 사례를 유지합니다.")
             self.r.user.role = text
             return
-        if op == "reference" and (code := safety.guard(text)):
+        if op in ("goal", "contribution"):
+            # 줄바꿈이나 공백으로 나눈 번호도 걸러지도록 정리한 뒤 검사합니다.
+            text = " ".join(text.split())
+        if op in ("reference", "goal", "contribution") and (
+            code := safety.guard(text)
+        ):
             return code
         if op == "import":
             if not text.strip():
@@ -308,7 +323,11 @@ class ReviewService:
                 return
             if code := safety.guard(text):
                 return code
-        if op in ("chat", "edit", "import") and self.downward and safety.trait_claim(text):
+        if (
+            op in ("chat", "edit", "import", "contribution")
+            and self.downward
+            and safety.trait_claim(text)
+        ):
             raise ValueError(safety.TRAIT_MESSAGE)
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         result = work.change(k, op, text.strip(), source)
@@ -349,7 +368,11 @@ class ReviewService:
                         self.remaining_questions(slot)
                         if slot in P
                         else evidence_policy.remaining_questions(
-                            x, None, recs, active_ask=False
+                            x,
+                            None,
+                            recs,
+                            active_ask=False,
+                            ask_contribution=self.asks_contribution,
                         )
                     ),
                     "is_shortfall": questions.is_shortfall(x),
@@ -421,6 +444,7 @@ class ReviewService:
                 response=case.response,
                 plan=case.plan,
                 source_quote=case.source_quote,
+                goal_name=case.goal_name,
             )
             evidence_policy.mark_memo(x)
             self.r.experiences[x.id] = x
@@ -458,6 +482,7 @@ class ReviewService:
             x.cause,
             x.response,
             x.plan,
+            x.contribution,
         ):
             safety.validate(fact, facts, **correction, **self.checks())
         for meta in (x.goal, x.actual, x.unit):
@@ -533,6 +558,7 @@ class ReviewService:
             "cause",
             "response",
             "plan",
+            "contribution",
         ):
             merged = _merge_text(getattr(target, field), getattr(other, field))
             setattr(target, field, merged)
@@ -540,6 +566,11 @@ class ReviewService:
             target.goal = other.goal
             target.actual = other.actual
             target.unit = other.unit
+        # 목표가 서로 다르면 한쪽 목표의 성과로 번지지 않게 비우고 다시 고르게 합니다(#242).
+        names = {target.goal_name, other.goal_name} - {""}
+        any_off_goal = target.off_goal or other.off_goal
+        target.off_goal = target.off_goal and other.off_goal
+        target.goal_name = names.pop() if len(names) == 1 and not any_off_goal else ""
         target.empty_response = (
             target.empty_response or other.empty_response
         ) and not bool(target.response)
@@ -601,6 +632,82 @@ class ReviewService:
             raise ValueError("1차 의견은 하향 2차 평가에서만 참고 자료로 넣을 수 있습니다.")
         self.r.reference = text
 
+    def _performance_case(self, k: str) -> Experience:
+        x = self.r.experiences.get(self.r.entries[k].source) if k in P else None
+        if x is None:
+            raise ValueError("성과에 업무를 먼저 적어 주세요.")
+        return x
+
+    def _set_goal(self, k: str, name: str, source: str) -> None:
+        x = self._performance_case(k)
+        if source not in ("", OFF_GOAL) or (source and name):
+            raise ValueError("연결 목표의 이름과 목표 외 업무 가운데 하나만 고르세요.")
+        if len(name) > GOAL_NAME_MAX:
+            raise ValueError(f"연결 목표의 이름은 {GOAL_NAME_MAX}자까지 적을 수 있습니다.")
+        off_goal = bool(source)
+        if (x.goal_name, x.off_goal) == (name, off_goal):
+            return
+        x.goal_name, x.off_goal = name, off_goal
+        self._recheck(x)
+        if off_goal:
+            self._drop_goal_claims(x)
+
+    def _drop_goal_claims(self, x: Experience) -> None:
+        """이미 만든 초안에서 목표 달성 표현을 뺍니다. 직접 고친 문안은 두고 확정할 때 알립니다."""
+        added = f" {formal(polite_sentence(x.contribution))}" if x.contribution else ""
+        for e in self.r.entries.values():
+            if e.source != x.id or not e.body:
+                continue
+            tail = added if e.body.endswith(added) else ""
+            draft = self._without_goal_claims(
+                x,
+                Draft(
+                    title=e.title if isinstance(e, Performance) else "",
+                    achievement=e.achievement if isinstance(e, Performance) else "",
+                    body=e.body.removesuffix(tail),
+                ),
+            )
+            if isinstance(e, Performance):
+                e.title, e.achievement = draft.title, draft.achievement
+            if not e.edited:
+                e.body = draft.body + tail
+
+    def _without_goal_claims(self, x: Experience, d: Draft) -> Draft:
+        """달성 표현을 빼고 남는 문장이 없으면 사용자가 적은 행동과 결과를 대신 씁니다."""
+        facts = experience_facts(x)
+        action = observed(x.action) if self.downward and x.action else x.action
+        own = polite_sentence(action or x.result or x.facts)
+        return Draft(
+            title=safety.without_goal_claims(d.title, facts, "업무 수행 내역"),
+            achievement=safety.without_goal_claims(
+                d.achievement, facts, polite_sentence(x.result)
+            ),
+            body=safety.without_goal_claims(d.body, facts, own),
+        )
+
+    def _set_contribution(self, k: str, text: str) -> None:
+        x = self._performance_case(k)
+        if text == x.contribution:
+            return
+        if text:
+            safety.validate(text, text, **self.checks())
+        before = x.model_copy(deep=True)
+        x.contribution = text
+        x.evidence_sources = evidence_policy.sync_sources(before, x, "answer")
+        self._recheck(x)
+        if not x.conflict or x.analysis:
+            self.render(k, x)
+        turns = self.r.entries[k].turns
+        if text and turns and turns[-1].action == "ASK" and x.asked[-1:] == ["기여"]:
+            turns[-1].action = "DRAFT"
+
+    def _recheck(self, x: Experience) -> None:
+        """업무 정보가 바뀌면 그 업무를 쓰는 초안을 모두 다시 확인하게 합니다."""
+        x.revision += 1
+        for key, e in self.r.entries.items():
+            if e.source == x.id:
+                self.invalidate(key)
+
     def invalidate(self, k):
         e = self.r.entries[k]
         if e.status == "CONFIRMED":
@@ -622,6 +729,10 @@ class ReviewService:
             return self._select_stage(t)
         if op == "reference":
             return self._set_reference(t)
+        if op == "goal":
+            return self._set_goal(k, t, source)
+        if op == "contribution":
+            return self._set_contribution(k, t)
         if op == "link_all":
             return self._link_all(t)
         r = self.r
@@ -670,7 +781,14 @@ class ReviewService:
                     if x.result and not contains_result(d.body, x.result):
                         missing = entry.achievement
                     d.body = missing + " " + d.body
-            safety.validate(d.body, "\n".join(items.values()), **self.checks())
+            safety.validate(
+                d.body,
+                "\n".join(items.values()),
+                off_goal=any(
+                    r.experiences[r.entries[key].source].off_goal for key in keys
+                ),
+                **self.checks(),
+            )
             e.sources = keys
             e.status = "EDITING"
             e.quality = "PARTIAL" if self.overall_scope()["partial"] else "SUFFICIENT"
@@ -682,17 +800,25 @@ class ReviewService:
                 raise ValueError("근거를 먼저 추가하세요.")
             facts = (
                 "\n".join(
-                    filter(None, (x.facts, shortfall_policy.goal_actual_sentence(x)))
+                    filter(
+                        None,
+                        (
+                            x.facts,
+                            x.contribution,
+                            shortfall_policy.goal_actual_sentence(x),
+                        ),
+                    )
                 )
                 if x
                 else " ".join(evidence(r.entries[i]) for i in e.sources)
             )
             required = shortfall_policy.required_values(x) if k in P and x else None
+            checks = {**self.checks(), "off_goal": bool(x and x.off_goal)}
             if op in ("confirm", "accept"):
                 if e.quality == "EMPTY":
                     raise ValueError("근거를 먼저 추가하세요.")
                 completion.check(e, x, op == "accept")
-                safety.validate(e.body, facts, shortfall=required, **self.checks())
+                safety.validate(e.body, facts, shortfall=required, **checks)
                 if e.status != "CONFIRMED":
                     self.invalidate(k)
                 e.status = "CONFIRMED"
@@ -702,7 +828,7 @@ class ReviewService:
                     self.ai.revise_draft(e.body, facts, t, **self.stage_kw())
                 )
                 t = formal(revision.body)
-                safety.validate(t, facts, shortfall=required, **self.checks())
+                safety.validate(t, facts, shortfall=required, **checks)
                 if revision.reason:
                     safety.validate(revision.reason, facts, **self.checks())
                     e.feedback.suggestion = revision.reason
@@ -713,7 +839,7 @@ class ReviewService:
                 t = e.proposal
             if not t or not facts:
                 raise ValueError("먼저 근거를 작성하세요.")
-            safety.validate(t, facts, shortfall=required, **self.checks())
+            safety.validate(t, facts, shortfall=required, **checks)
             self.invalidate(k)
             e.body = t
             e.edited = op == "edit"
@@ -902,6 +1028,20 @@ class ReviewService:
                 reply = role_question(
                     r.user.role, gap, t, e.turns, stage=r.user.evaluation_type
                 )
+        elif (
+            not gap
+            and op == "chat"
+            and k in P
+            and self.asks_contribution
+            and not x.contribution
+            and "기여" not in x.asked
+            and len(x.asked) < evidence_policy.CONTRIBUTION_LIMIT
+        ):
+            x.asked = [*x.asked, "기여"]
+            action = "ASK"
+            reply = role_question(
+                r.user.role, "기여", t, e.turns, stage=r.user.evaluation_type
+            )
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
         safety.validate(reply, experience_facts(x), **self.checks())
@@ -979,18 +1119,25 @@ class ReviewService:
             if k in P
             else self.ai.generate_competency(x, k, **self.stage_kw())
         )
-        title = (x.title or d.title) if k in P else d.title
+        if k in P:
+            d.title = x.title or d.title
+        if x.off_goal:
+            d = self._without_goal_claims(x, d)
+        if k in P and x.contribution:
+            added = unique_sentences(polite_sentence(x.contribution), exclude=d.body)
+            d.body = f"{d.body} {added}".strip()
         facts = experience_facts(x)
-        safety.validate(title, facts, **self.checks())
+        checks = {**self.checks(), "off_goal": x.off_goal}
+        safety.validate(d.title, facts, **checks)
         safety.validate(
             d.body,
             facts,
             shortfall=shortfall_policy.required_values(x) if k in P else None,
-            **self.checks(),
+            **checks,
         )
-        safety.validate(d.achievement, facts, **self.checks())
+        safety.validate(d.achievement, facts, **checks)
         if k in P:
-            e.title, e.achievement = title, formal(d.achievement)
+            e.title, e.achievement = d.title, formal(d.achievement)
         self.offer(e, formal(d.body))
 
     def offer(self, e, body):

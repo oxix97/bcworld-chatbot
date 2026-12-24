@@ -34,6 +34,7 @@ class Analysis(BaseModel):
     response: str = ""
     empty_response: bool = False
     plan: str = ""
+    contribution: str = ""
 
 
 class Message(BaseModel):
@@ -58,6 +59,7 @@ class SplitCase(BaseModel):
     response: str = ""
     plan: str = ""
     source_quote: str = ""
+    goal_name: str = ""
 
 
 class SplitResult(BaseModel):

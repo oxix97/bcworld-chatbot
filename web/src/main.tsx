@@ -839,7 +839,8 @@ function ClassifyHandoff({
                     <p>
                       선택한 업무의 사실과 원문이 이 카드로 합쳐지고, 선택한
                       카드는 목록에서 빠집니다. 이 카드가 사용 안 함이면 합친
-                      업무가 선택한 업무의 성과 슬롯을 이어받습니다.
+                      업무가 선택한 업무의 성과 슬롯을 이어받습니다. 연결 목표가 서로
+                      다르면 비우니 합친 뒤 다시 적어 주세요.
                     </p>
                   </div>
                 )}
@@ -1099,6 +1100,8 @@ const answerChips: Record<string, readonly { label: string; text: string }[]> =
         text: "사전 준비 확인표를 적용하겠습니다.",
       },
     ],
+    // 기여 질문(#242)에는 행동·결과를 적는 기본 칩이 맞지 않아 칩을 두지 않습니다.
+    기여: [],
     default: [
       {
         label: "직접 수행한 행동 적기",
@@ -1434,6 +1437,112 @@ function ShortfallAside({
         </ul>
       </article>
     </>
+  );
+}
+// goal 요청의 source(#242). 서버 OFF_GOAL과 같은 값입니다.
+const OFF_GOAL = "목표 외 업무";
+type WorkFieldProps = {
+  label: string;
+  value: string;
+  maxLength: number;
+  placeholder: string;
+  disabled: boolean;
+  onSubmit: (text: string) => void;
+};
+// 비우고 반영하면 지웁니다. 서버 값이 바뀌면 key로 다시 마운트합니다.
+function WorkField({
+  label,
+  value,
+  maxLength,
+  placeholder,
+  disabled,
+  onSubmit,
+}: WorkFieldProps) {
+  const [text, setText] = useState(value);
+  return (
+    <>
+      <b>{label}</b>
+      <textarea
+        aria-label={label}
+        maxLength={maxLength}
+        rows={2}
+        value={text}
+        disabled={disabled}
+        placeholder={placeholder}
+        onChange={(ev) => setText(ev.target.value)}
+      />
+      <div className="actions">
+        <button
+          type="button"
+          disabled={disabled || text.trim() === value}
+          onClick={() => onSubmit(text.trim())}
+        >
+          {label} 반영
+        </button>
+      </div>
+    </>
+  );
+}
+type GoalContributionProps = {
+  experience: Experience;
+  disabled: boolean;
+  onGoal: (name: string, offGoal: boolean) => void;
+  onContribution: (text: string) => void;
+};
+// 업무에 연결한 목표와 기여(#242). 둘 다 선택 항목이라 접어 둡니다.
+function GoalContribution({
+  experience,
+  disabled,
+  onGoal,
+  onContribution,
+}: GoalContributionProps) {
+  const goal = experience.goal_name ?? "";
+  const offGoal = Boolean(experience.off_goal);
+  const contribution = experience.contribution ?? "";
+  let summary = "연결한 목표 없음";
+  if (offGoal) summary = OFF_GOAL;
+  else if (goal) summary = `연결 목표 · ${goal}`;
+  return (
+    <details className="firstOpinion">
+      <summary>
+        <FileText aria-hidden="true" />
+        <span>연결 목표와 기여 · 선택</span>
+        <small>{summary}</small>
+        <ChevronDown className="chevron" />
+      </summary>
+      <div className="firstOpinionBody">
+        <p>
+          연결 목표는 참고로만 쓰고 초안에 옮기지 않습니다. 기여는 초안 끝에 덧붙입니다. 가상 내용만 입력하세요.
+        </p>
+        <WorkField
+          key={`goal:${goal}`}
+          label="연결 목표"
+          value={goal}
+          maxLength={100}
+          placeholder="이 업무와 연결된 연초 목표의 이름"
+          disabled={disabled || offGoal}
+          onSubmit={(text) => onGoal(text, false)}
+        />
+        <label>
+          <input
+            type="checkbox"
+            checked={offGoal}
+            disabled={disabled}
+            onChange={(ev) => onGoal("", ev.target.checked)}
+          />
+          연초 목표에 없던 업무예요
+        </label>
+        <WorkField
+          key={`contribution:${contribution}`}
+          label="기여"
+          value={contribution}
+          maxLength={3000}
+          placeholder="이 일이 팀이나 조직에 준 도움 가운데 확인한 내용"
+          disabled={disabled}
+          onSubmit={onContribution}
+        />
+      </div>
+    </details>
   );
 }
 type FirstOpinionProps = {
@@ -2907,6 +3016,17 @@ function App() {
                 reference={reference}
                 disabled={writingPaused}
                 onSubmit={(text) => void submitReference(text)}
+              />
+            )}
+            {/* 운영 API가 아직 goal_name을 주지 않으면 보여 주지 않습니다. */}
+            {performances.includes(key) && x?.goal_name !== undefined && (
+              <GoalContribution
+                experience={x}
+                disabled={writingPaused}
+                onGoal={(name, offGoal) =>
+                  void act("goal", name, offGoal ? OFF_GOAL : "")
+                }
+                onContribution={(text) => void act("contribution", text)}
               />
             )}
             {isShortfall && rateInfo && (

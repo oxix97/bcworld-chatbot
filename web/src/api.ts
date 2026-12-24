@@ -35,6 +35,9 @@ export type Experience = {
   response?: string;
   empty_response?: boolean;
   plan?: string;
+  goal_name?: string;
+  off_goal?: boolean;
+  contribution?: string;
   asked: string[];
   conflict: boolean;
   evidence_sources: Record<string, EvidenceSource>;

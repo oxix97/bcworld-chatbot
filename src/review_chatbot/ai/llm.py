@@ -8,7 +8,13 @@ from time import monotonic, sleep
 import httpx
 from pydantic import ValidationError
 
-from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
+from ..domain.models import (
+    DOWNWARD_STAGES,
+    GOAL_NAME_MAX,
+    SELF_STAGE,
+    C,
+    Feedback,
+)
 from ..policies import shortfall as shortfall_policy
 from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
 from ..policies.safety import guard, validate
@@ -223,6 +229,10 @@ class LLMClient:
             purpose="split",
             stage=stage,
         )
+        for case in result.cases:
+            if case.goal_name not in text or len(case.goal_name) > GOAL_NAME_MAX:
+                case.goal_name = ""
+            case.goal_name = " ".join(case.goal_name.split())
         return validate_split_result(result, text, downward=downward)
 
     def needs_analysis(self, x):
@@ -247,15 +257,19 @@ class LLMClient:
                 "response",
                 "empty_response",
                 "plan",
+                "contribution",
                 "conflict",
                 "asked",
             }
         )
+        payload: dict[str, object] = {"previous": previous, "input": text}
+        if x.goal_name or x.off_goal:
+            payload["linked_goal"] = {"name": x.goal_name, "off_goal": x.off_goal}
         a = self.ask(
             EXTRACT
             + ("\n" + DOWNWARD_EXTRACT if downward else "")
             + ("\n" + EXTRACT_IMPORTED if imported else ""),
-            {"previous": previous, "input": text},
+            payload,
             Analysis,
             stage=stage,
         )
@@ -280,6 +294,7 @@ class LLMClient:
                     x.cause,
                     x.response,
                     x.plan,
+                    x.contribution,
                 ),
             )
         )
@@ -337,6 +352,8 @@ class LLMClient:
             "conflict",
         ):
             setattr(x, attr, getattr(a, attr))
+        # 칸에 적은 기여는 이번 답변에 없어도 남깁니다. 지우기는 칸에서만 합니다.
+        x.contribution = a.contribution or x.contribution
         x.analysis = a
         return x
 

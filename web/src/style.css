@@ -966,6 +966,15 @@ nav .entry > span {
   padding: 7px 10px;
   background: white;
 }
+.firstOpinionBody label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.firstOpinionBody input[type="checkbox"] {
+  flex: none;
+  width: auto;
+}
 .modeBadge {
   display: inline-flex;
   align-items: center;
