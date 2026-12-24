@@ -605,11 +605,11 @@ function AnalysisStatus({
     <p className="amber" role="status">
       {running ? (
         "AI가 이 업무를 분석하고 있습니다."
-      ) : conflict ? (
-        "수치가 서로 맞지 않습니다. 대화에서 맞는 값을 알려 주세요."
       ) : (
         <>
-          아직 AI가 분석하지 않은 업무입니다.{" "}
+          {conflict
+            ? "수치가 서로 맞지 않습니다. 대화에서 맞는 값을 알려 주세요."
+            : "아직 AI가 분석하지 않은 업무입니다."}{" "}
           <button type="button" disabled={disabled} onClick={onAnalyze}>
             AI 분석 다시 시도
           </button>
@@ -1776,7 +1776,10 @@ function App() {
           if (hasWork(d)) {
             const started = Object.values(d.review.entries).some(
               (item) =>
-                item.turns.length > 0 || item.status !== "EDITING" || item.edited,
+                // 분석 중 충돌 안내는 사용자가 쓴 대화가 아닙니다.
+                item.turns.some((turn) => turn.message !== "업무 분석") ||
+                item.status !== "EDITING" ||
+                item.edited,
             );
             modeTo(d.imports?.length && !started ? "classify" : "chat");
           }

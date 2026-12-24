@@ -656,14 +656,21 @@ class ReviewService:
             for key in self.confirmed(P):
                 entry = r.entries[key]
                 x = r.experiences[entry.source]
-                if (
+                # 실적은 정중체로 바꿔 두므로 AI의 팀 문장도 같은 문체로 비교합니다.
+                # Mock의 종합은 팀 문장을 이미 담고 있어, 바꿔 비교하면 두 번 나올 수 있습니다.
+                team = (
                     x.team_action
-                    and x.team_action in entry.achievement
+                    if isinstance(self.ai, MockAIClient)
+                    else formal(x.team_action)
+                )
+                if (
+                    team
+                    and team in entry.achievement
                     and not any(
                         actor in d.body for actor in ("팀이", "팀에서", "팀은", "팀의")
                     )
                 ):
-                    missing = x.team_action
+                    missing = team
                     if x.result and not contains_result(d.body, x.result):
                         missing = entry.achievement
                     d.body = missing + " " + d.body
