@@ -267,7 +267,16 @@ class LLMClient:
             if case.goal_name not in text or len(case.goal_name) > GOAL_NAME_MAX:
                 case.goal_name = ""
             case.goal_name = " ".join(case.goal_name.split())
-        return validate_split_result(result, text, downward=downward)
+            try:
+                ai_grounding.check_goal_fields(
+                    case.goal, case.actual, case.unit, case.source_quote
+                )
+            except ai_grounding.FactError:
+                # 칸 하나 때문에 메모 전체를 버리지 않습니다. 업무별 분석에서 다시 읽습니다.
+                case.goal = case.actual = case.unit = ""
+        return validate_split_result(
+            result, text, downward=downward, ai_written=True
+        )
 
     def needs_analysis(self, x):
         return x.analysis is None

@@ -507,18 +507,9 @@ def _unquoted(text: str, source: str) -> str:
     return "\n".join(s for s in _sentences(text) if key(s) not in written)
 
 
-def validate(
-    text: str,
-    facts: str,
-    *,
-    downward: bool = False,
-    reference: str = "",
-    off_goal: bool = False,
-    shortfall: tuple[str, str] | None = None,
-) -> None:
+def check_facts(text: str, facts: str, *, downward: bool = False) -> None:
+    """문체와 목표 검사를 뺀 사실 검사입니다. 메모를 나눈 칸은 이 검사만 합니다."""
     try:
-        safety.check_voice(text, downward, reference)
-        # 하향 평가에서 '제가'는 평가자이므로 그대로 옮긴 문장은 위의 문체 검사에서 막힙니다.
         new = _unquoted(text, facts)
         _check_quantities(new, facts, downward)
         _check_periods(new, facts)
@@ -531,7 +522,26 @@ def validate(
         ) and not _REDUCED.search(facts):
             raise ValueError(safety.UNGROUNDED_MESSAGE)
         safety.check_claims(text, facts, ("정정 완료", "비용 절감", "재발 방지 완료"))
+    except ValueError as error:
+        raise FactError(str(error), text) from None
+
+
+def validate(
+    text: str,
+    facts: str,
+    *,
+    downward: bool = False,
+    reference: str = "",
+    off_goal: bool = False,
+    shortfall: tuple[str, str] | None = None,
+) -> None:
+    try:
+        # 하향 평가에서 '제가'는 평가자이므로 그대로 옮긴 문장은 이 문체 검사에서 막힙니다.
+        safety.check_voice(text, downward, reference)
+        check_facts(text, facts, downward=downward)
         safety.check_goal(text, facts, off_goal, shortfall)
+    except FactError:
+        raise
     except ValueError as error:
         raise FactError(str(error), text) from None
 

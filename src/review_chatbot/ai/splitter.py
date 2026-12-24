@@ -1,5 +1,6 @@
 import re
 
+from ..policies import ai_grounding
 from ..policies.grounding import (
     UNIT_PATTERN,
     bindings,
@@ -753,11 +754,16 @@ def _check_field_grounding(
 
 
 def validate_split_result(
-    result: SplitResult, source_text: str, *, downward: bool = False
+    result: SplitResult,
+    source_text: str,
+    *,
+    downward: bool = False,
+    ai_written: bool = False,
 ) -> SplitResult:
     """분할 추출 결과가 원문 메모의 사실·수치·주체·안전 정책을 지키는지 검증합니다.
 
-    downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139)."""
+    downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
+    ai_written=True면 바꿔 쓴 문장을 받는 AI용 사실 검사를 씁니다(#230)."""
     if result.reject:
         raise ValueError("실제로 수행한 업무를 입력하세요.")
 
@@ -785,7 +791,12 @@ def validate_split_result(
             if val and guard(val):
                 raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
 
-        non_quote_text = " ".join(
+        if "팀이 만든" in case.source_quote and re.search(
+            r"확인표를?\s*(?:만들|제작)", case.action
+        ):
+            raise ValueError("제작 주체를 확인하세요.")
+
+        written = [
             part
             for part in (
                 case.title,
@@ -799,7 +810,16 @@ def validate_split_result(
                 case.plan,
             )
             if part
-        )
+        ]
+        if ai_written:
+            for part in written:
+                ai_grounding.check_facts(part, case.source_quote, downward=downward)
+            ai_grounding.check_goal_fields(
+                case.goal, case.actual, case.unit, case.source_quote
+            )
+            continue
+
+        non_quote_text = " ".join(written)
         if re.search(r"감소|줄었|줄어들|줄어든|줄였", non_quote_text) and not (
             _OBSERVED_REDUCTION_RE.search(case.source_quote)
         ):
@@ -808,11 +828,6 @@ def validate_split_result(
         for claim in _FORBIDDEN_CLAIMS:
             if claim in non_quote_text and claim not in case.source_quote:
                 raise ValueError("근거를 먼저 확인하세요.")
-
-        if "팀이 만든" in case.source_quote and re.search(
-            r"확인표를?\s*(?:만들|제작)", case.action
-        ):
-            raise ValueError("제작 주체를 확인하세요.")
 
         allowed_bindings: set[tuple[str, str, frozenset[str]]] = set()
         allowed_periods: set[str] = set()
