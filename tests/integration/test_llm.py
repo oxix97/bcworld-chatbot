@@ -10,7 +10,6 @@ from review_chatbot import api
 from review_chatbot.ai import llm
 from review_chatbot.ai.config import ProviderError, Settings
 from review_chatbot.ai.llm import LLMClient
-from review_chatbot.ai.providers import PROVIDERS
 from review_chatbot.ai.schemas import Message
 from review_chatbot.domain.models import C, O, P
 from review_chatbot.services.review import ReviewService
@@ -21,7 +20,6 @@ FAKE = FAKES[0]
 @pytest.fixture(autouse=True, params=FAKES, ids=lambda fake: fake.provider.name)
 def fake(request, monkeypatch):
     """이 파일의 모든 테스트를 제공자 형식마다 한 번씩 실행합니다."""
-    monkeypatch.setitem(PROVIDERS, request.param.provider.name, request.param.provider)
     monkeypatch.setitem(globals(), "FAKE", request.param)
 
 
@@ -227,7 +225,8 @@ def test_configured_key_is_sent_only_in_header():
 
 def test_common_client_names_no_provider():
     source = Path(llm.__file__).read_text(encoding="utf-8").lower()
-    assert not [name for name in ("gemini", "gpt", "grok", "claude") if name in source]
+    names = ("gemini", "gpt", "openai", "grok", "claude")
+    assert not [name for name in names if name in source]
 
 
 def test_timeout_and_mask(monkeypatch):

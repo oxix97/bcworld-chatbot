@@ -1,14 +1,11 @@
-"""시험용 제공자의 요청·응답 형식과 제공자 설정을 확인합니다. 외부 요청은 없습니다(#228)."""
+"""OpenAI의 요청·응답 형식을 확인합니다. 외부 요청은 없습니다(#246)."""
 
 import pytest
-from fastapi.testclient import TestClient
-from provider_fakes import GptShapeProvider
 
-from review_chatbot import api
-from review_chatbot.ai.config import Settings
-from review_chatbot.ai.llm import create_client
+from review_chatbot.ai.providers import PROVIDERS
 from review_chatbot.ai.providers.base import Reply
 
+OPENAI = PROVIDERS["openai"]
 ANSWER = {
     "type": "message",
     "content": [
@@ -22,19 +19,9 @@ REASONING = {
 }
 
 
-def test_config(monkeypatch):
-    assert create_client(Settings()).__class__.__name__ == "MockAIClient"
-    monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
-    result = TestClient(api.app).get("/api/review")
-    assert result.status_code == 200
-    assert result.json()["provider"] == "mock"
-    assert result.json()["model"] == "Mock AI"
-    assert result.json()["level"] is None
-
-
-def test_gpt_shape_request():
-    call = GptShapeProvider().request(
-        model="gpt-shape-model",
+def test_request_keeps_openai_format():
+    call = OPENAI.request(
+        model="gpt-6.1-terra",
         level="medium",
         key="test-only",
         system="지침",
@@ -42,10 +29,10 @@ def test_gpt_shape_request():
         schema_name="Message",
         schema={"type": "object"},
     )
-    assert call.url == "https://gpt-shape-test.invalid/v1/responses"
+    assert call.url == "https://api.openai.com/v1/responses"
     assert call.headers == {"Authorization": "Bearer test-only"}
     assert call.body == {
-        "model": "gpt-shape-model",
+        "model": "gpt-6.1-terra",
         "instructions": "지침",
         "input": "자료",
         "reasoning": {"effort": "medium"},
@@ -62,15 +49,15 @@ def test_gpt_shape_request():
 
 
 @pytest.mark.parametrize("position", [0, 1])
-def test_gpt_shape_reads_message_only(position):
+def test_reads_message_only(position):
     output = [ANSWER]
     output.insert(position, REASONING)
-    reply = GptShapeProvider().read({"status": "completed", "output": output})
+    reply = OPENAI.read({"status": "completed", "output": output})
     assert (reply.text, reply.complete) == ("답변", True)
 
 
-def test_gpt_shape_subtracts_reasoning_tokens():
-    reply = GptShapeProvider().read(
+def test_subtracts_reasoning_tokens():
+    reply = OPENAI.read(
         {
             "status": "completed",
             "output": [ANSWER],
@@ -96,10 +83,8 @@ def test_gpt_shape_subtracts_reasoning_tokens():
     "status,output,text,complete",
     [("completed", [ANSWER], "답변", True), ("incomplete", [], "", False)],
 )
-def test_gpt_shape_reads_null_usage(usage, status, output, text, complete):
-    reply = GptShapeProvider().read(
-        {"status": status, "output": output, "usage": usage}
-    )
+def test_reads_null_usage(usage, status, output, text, complete):
+    reply = OPENAI.read({"status": status, "output": output, "usage": usage})
     assert reply == Reply(text, complete, 0, 0, 0)
 
 
@@ -107,6 +92,7 @@ def test_gpt_shape_reads_null_usage(usage, status, output, text, complete):
     "data",
     [
         {"status": "incomplete", "output": []},
+        {"status": "failed", "output": [], "error": {"code": "server_error"}},
         {
             "status": "completed",
             "output": [
@@ -118,6 +104,54 @@ def test_gpt_shape_reads_null_usage(usage, status, output, text, complete):
         },
     ],
 )
-def test_gpt_shape_incomplete(data):
-    reply = GptShapeProvider().read(data)
+def test_unfinished_answer(data):
+    reply = OPENAI.read(data)
     assert (reply.complete, reply.text) == (False, "")
+
+
+@pytest.mark.parametrize(
+    "level,effort",
+    [("minimal", "none"), ("low", "low"), ("medium", "medium"), ("high", "high")],
+)
+def test_every_level_has_an_openai_value(level, effort):
+    call = OPENAI.request(
+        model="gpt-6.1-terra",
+        level=level,
+        key="test-only",
+        system="",
+        text="",
+        schema_name="Message",
+        schema={},
+    )
+    assert call.body["reasoning"] == {"effort": effort}
+
+
+def test_registered_values():
+    assert (OPENAI.label, OPENAI.key_env) == ("OpenAI", "OPENAI_API_KEY")
+    assert OPENAI.default_model == "gpt-6.1-terra"
+
+
+@pytest.mark.parametrize(
+    "empty,expected",
+    [
+        ("input_tokens", (0, 203, 832)),
+        ("reasoning_tokens", (81, 1035, 0)),
+    ],
+)
+def test_null_tokens_count_as_zero(empty, expected):
+    usage = {"input_tokens": 81, "output_tokens": 1035}
+    details = {"reasoning_tokens": 832}
+    (details if empty in details else usage)[empty] = None
+    reply = OPENAI.read(
+        {
+            "status": "completed",
+            "output": [ANSWER],
+            "usage": {**usage, "output_tokens_details": details},
+        }
+    )
+    assert reply == Reply("답변", True, *expected)
+
+
+def test_failed_answer_without_output_still_counts_tokens():
+    data = {"status": "failed", "output": None, "usage": {"input_tokens": 81}}
+    assert OPENAI.read(data) == Reply("", False, 81, 0, 0)

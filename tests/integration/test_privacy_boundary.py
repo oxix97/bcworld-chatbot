@@ -9,7 +9,6 @@ from provider_fakes import FAKES
 from review_chatbot import api
 from review_chatbot.ai.config import ProviderError, Settings
 from review_chatbot.ai.llm import LLMClient
-from review_chatbot.ai.providers import PROVIDERS
 from review_chatbot.ai.schemas import Message
 
 EXTERNAL_MODEL_BLOCKED = "합성 출처가 확인되지 않아 외부 모델 전송이 차단되었습니다."
@@ -20,10 +19,8 @@ def forbidden(*args, **kwargs):
 
 
 @pytest.fixture(params=FAKES, ids=lambda fake: fake.provider.name)
-def provider(request, monkeypatch):
-    provider = request.param.provider
-    monkeypatch.setitem(PROVIDERS, provider.name, provider)
-    return provider.name
+def provider(request):
+    return request.param.provider.name
 
 
 def test_config_and_free_text_cannot_enable_external_model(provider, monkeypatch):
