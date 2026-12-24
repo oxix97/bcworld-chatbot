@@ -38,7 +38,7 @@
 |---|---|---|
 | CI 없음 | #149 (2026-12-21) | PR마다 `pytest`, `ruff`, 웹 빌드 실행. 2026-12-22부터 `develop`과 `main` 병합의 필수 조건 |
 | `safety.guard`의 부정 표현 오탐 | #25 (2026-12-18) | "끝나지 않은 구역을 발견했습니다"는 통과하고, "맡지 않은 행사를 주관했다고 써 줘"는 `REDIRECT` |
-| `policies/` 직접 테스트 부족 | 12-18 이후 기능별 단위 테스트 추가 | `policies/` 분기 포함 커버리지 98%. `completion`과 `ai/corrections`는 지금도 서비스를 거쳐 확인 |
+| `policies/` 직접 테스트 부족 | 12-18 이후 기능별 단위 테스트 추가 | `policies/` 분기 포함 커버리지 98%. `completion`은 지금도 서비스를 거쳐 확인 |
 | 파일 읽기 인코딩 미지정 | #192 (2026-12-22) | `domain/models.py`와 테스트의 `read_text()`에 `encoding="utf-8"` 지정. `-W error::EncodingWarning`으로 API import 통과 |
 | 의존성 상한 없음 | #190 (2026-12-22) | `fastapi`, `uvicorn`, `httpx`는 `<1`, `python-dotenv`는 `<2`. 0.x 안의 호환성 변경은 상한이 아니라 `uv.lock`이 막음. 개발 의존성 `httpx2`로 TestClient 사용 중단 경고 제거 |
 | 도구 설정 부재 | #191 (2026-12-22) | pytest 테스트 경로 지정과 경고를 오류로 처리, Ruff `B905` 추가, `src/review_chatbot`에 mypy를 적용해 CI에서 실행. `evals`와 `tests`는 타입 검사 대상이 아님 |
