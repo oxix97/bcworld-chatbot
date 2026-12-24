@@ -19,10 +19,12 @@ from .prompts import (
     DOWNWARD_EXTRACT,
     DOWNWARD_OVERALL,
     DOWNWARD_REVISE,
+    DOWNWARD_SPLIT,
     DOWNWARD_SYSTEM,
     EXTRACT,
     OVERALL,
     REVISE,
+    SELF_SPLIT,
     SPLIT,
     SYSTEM,
 )
@@ -212,10 +214,15 @@ class LLMClient:
     def split_memo(self, text, *, stage=SELF_STAGE):
         if not text.strip():
             return SplitResult(cases=[])
-        result = self.ask(SPLIT, {"input": text}, SplitResult, purpose="split")
-        return validate_split_result(
-            result, text, downward=stage in DOWNWARD_STAGES
+        downward = stage in DOWNWARD_STAGES
+        result = self.ask(
+            SPLIT + "\n" + (DOWNWARD_SPLIT if downward else SELF_SPLIT),
+            {"input": text},
+            SplitResult,
+            purpose="split",
+            stage=stage,
         )
+        return validate_split_result(result, text, downward=downward)
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         downward = stage in DOWNWARD_STAGES
