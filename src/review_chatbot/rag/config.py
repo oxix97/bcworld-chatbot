@@ -1,8 +1,7 @@
-import os
-from pathlib import Path
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, SecretStr
+from ..ai.config import MODEL_NAME, check_key, filled, read_env
+from .embedding_providers import EMBEDDING_PROVIDERS
 
 
 class RagSettings(BaseModel):
@@ -18,17 +17,47 @@ class RagSettings(BaseModel):
 
     @classmethod
     def load(cls) -> "RagSettings":
-        env = {
-            **dotenv_values(
-                Path(__file__).resolve().parents[3] / ".env", interpolate=False
-            ),
-            **os.environ,
-        }
         names = {"enabled": "RAG_ENABLED", "database_url": "RAG_DATABASE_URL"}
-        return cls.model_validate(
-            {
-                field: value
-                for field, name in names.items()
-                if (value := (env.get(name) or "").strip())
-            }
-        )
+        return cls.model_validate(filled(read_env(), names))
+
+
+class EmbeddingSettings(BaseModel):
+    """글 작성과 제공자를 따로 고릅니다. AI_LIVE를 끄면 함께 멈춥니다(#234)."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    live: bool = False
+    provider: str = ""
+    key: SecretStr = SecretStr("")
+    model: str = Field(default="text-embedding-3-large", pattern=MODEL_NAME)
+    daily_limit: int = Field(default=500, ge=1)
+
+    @field_validator("provider")
+    @classmethod
+    def known_provider(cls, value: str) -> str:
+        if value and value not in EMBEDDING_PROVIDERS:
+            raise ValueError("등록되지 않은 임베딩 제공자입니다.")
+        return value
+
+    @field_validator("key")
+    @classmethod
+    def copyable_key(cls, value: SecretStr) -> SecretStr:
+        return check_key(value)
+
+    @property
+    def ready(self) -> bool:
+        return self.live and bool(self.provider and self.key.get_secret_value())
+
+    @classmethod
+    def load(cls) -> "EmbeddingSettings":
+        env = read_env()
+        names = {
+            "live": "AI_LIVE",
+            "provider": "EMBEDDING_PROVIDER",
+            "model": "EMBEDDING_MODEL",
+            "daily_limit": "AI_DAILY_LIMIT",
+        }
+        selected = EMBEDDING_PROVIDERS.get((env.get("EMBEDDING_PROVIDER") or "").strip())
+        if selected:
+            names["key"] = selected.key_env
+        return cls.model_validate(filled(env, names))

@@ -2,7 +2,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from threading import Lock
+from threading import RLock
 from time import monotonic, sleep
 from typing import Any
 
@@ -39,6 +39,7 @@ from .prompts import (
     SYSTEM,
 )
 from .providers import PROVIDERS
+from .providers.base import Call
 from .response_format import read_answer, wire_schema
 from .schemas import Analysis, Draft, Message, Revision, SplitResult
 from .splitter import validate_split_result
@@ -60,7 +61,8 @@ DAILY_LIMIT_REACHED = (
 SENDERS = ThreadPoolExecutor(max_workers=40)
 # shortcut: 프로세스 메모리에 세므로 다시 시작하면 0입니다. 워커를 늘리면 공유 저장소로 옮깁니다.
 daily: dict[str, Any] = {"day": date.min, "sent": 0}
-daily_lock = Lock()
+# count_call이 잠근 채로 count_daily를 불러 다시 잠글 수 있어야 합니다.
+daily_lock = RLock()
 
 
 def today() -> date:
@@ -68,12 +70,46 @@ def today() -> date:
     return datetime.now(timezone(timedelta(hours=9))).date()
 
 
-def check_transport(config: Settings, transport: httpx.BaseTransport | None) -> None:
+def real_transport(ready: bool) -> httpx.BaseTransport:
+    """실제 전송기는 글 작성과 임베딩 모두 여기에서만 만듭니다."""
+    if not ready:
+        raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+    return httpx.HTTPTransport()
+
+
+def check_transport(ready: bool, transport: httpx.BaseTransport | None) -> None:
     """가짜 전송기이거나, 켜는 조건이 모두 맞을 때만 통과합니다."""
     if type(transport) is httpx.MockTransport:
         return
-    if transport is None or not config.live_ready:
+    if transport is None or not ready:
         raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+
+
+def count_daily(limit: int) -> None:
+    """하루 한도가 남았을 때만 실제로 보낼 요청 하나를 셉니다."""
+    with daily_lock:
+        day = today()
+        if daily["day"] != day:
+            daily.update(day=day, sent=0)
+        if daily["sent"] >= limit:
+            raise ProviderError(DAILY_LIMIT_REACHED)
+        daily["sent"] += 1
+
+
+def send(client: httpx.Client, call: Call, deadline: float) -> httpx.Response:
+    """답이 조금씩 오더라도 deadline에는 기다리기를 멈춥니다."""
+    future = SENDERS.submit(
+        client.post,
+        call.url,
+        headers=call.headers,
+        json=call.body,
+        timeout=max(deadline - monotonic(), 0.001),
+    )
+    try:
+        return future.result(timeout=deadline - monotonic())
+    except TimeoutError:
+        future.cancel()
+        raise
 
 
 class LLMClient:
@@ -83,7 +119,7 @@ class LLMClient:
     validate = staticmethod(ai_grounding.validate)
 
     def __init__(self, config: Settings, transport: httpx.BaseTransport):
-        check_transport(config, transport)
+        check_transport(config.live_ready, transport)
         self.adapter = PROVIDERS[config.provider]
         self.provider = self.adapter.name
         self.provider_name = self.adapter.label
@@ -123,18 +159,13 @@ class LLMClient:
         with daily_lock:
             if self.usage["attempts"] >= self.config.session_limit:
                 raise ProviderError(SESSION_LIMIT_REACHED)
-            day = today()
-            if daily["day"] != day:
-                daily.update(day=day, sent=0)
-            if daily["sent"] >= self.config.daily_limit:
-                raise ProviderError(DAILY_LIMIT_REACHED)
-            daily["sent"] += 1
+            count_daily(self.config.daily_limit)
             self.usage["attempts"] += 1
 
     def ask(self, task, payload, schema, *, purpose="analysis", stage=SELF_STAGE):
         transport = self.transport
         cfg = self.config
-        check_transport(cfg, transport)
+        check_transport(cfg.live_ready, transport)
         rejected, self.rejected = self.rejected, None
         if rejected:
             # 종합평가는 목록을 보냅니다.
@@ -154,8 +185,7 @@ class LLMClient:
             with httpx.Client(transport=transport, trust_env=False) as client:
                 model = cfg.model
                 for attempt in range(cfg.retries + 1 + int(bool(cfg.fallback))):
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
+                    if monotonic() >= deadline:
                         raise ProviderError(CONNECTION_FAILED)
                     self.last_model = model
                     model_used = model
@@ -173,18 +203,10 @@ class LLMClient:
                     started = monotonic()
                     status = "transport_error"
                     log_level = logging.WARNING
-                    future = SENDERS.submit(
-                        client.post,
-                        call.url,
-                        headers=call.headers,
-                        json=call.body,
-                        timeout=remaining,
-                    )
                     try:
-                        response = future.result(timeout=deadline - monotonic())
+                        response = send(client, call, deadline)
                         status = response.status_code
                     except (httpx.TransportError, TimeoutError):
-                        future.cancel()
                         if (
                             model != cfg.model
                             or attempt >= cfg.retries
@@ -442,7 +464,7 @@ class LLMClient:
 
 
 def create_client(config: Settings) -> MockAIClient | LLMClient:
-    """실제 전송기를 만드는 유일한 곳입니다."""
+    """켜는 조건이 하나라도 빠지면 Mock입니다."""
     if config.live_ready:
-        return LLMClient(config, httpx.HTTPTransport())
+        return LLMClient(config, real_transport(config.live_ready))
     return MockAIClient()

@@ -140,6 +140,8 @@ npm --prefix web run dev
 | `AI_MAX_RETRIES` | `2` | 다시 시도하는 횟수(0~3) |
 | `AI_SESSION_LIMIT` | `40` | 리뷰 하나에서 보낼 수 있는 요청 수 |
 | `AI_DAILY_LIMIT` | `500` | 서버 전체에서 하루(한국 시간)에 보낼 수 있는 요청 수 |
+| `EMBEDDING_PROVIDER` | 비움 | 비슷한 사례를 찾을 때 쓸 제공자(`openai`). 아직 작성 기능에 연결되지 않았습니다 |
+| `EMBEDDING_MODEL` | `text-embedding-3-large` | 임베딩 모델 |
 
 OpenAI에서 여섯 가지 작업의 답변을 모두 받았지만 일부는 앱의 검사가 거절했습니다(2026-12-24, 검사를 바꾼 #231 이전 결과). 확인한 결과와 켜는 방법, OpenAI에 남는 기록, 한도의 범위는 [외부 AI 연결과 검증](docs/external-ai.md)을 먼저 읽으세요.
 
