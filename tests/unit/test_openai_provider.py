@@ -56,6 +56,21 @@ def test_reads_message_only(position):
     assert (reply.text, reply.complete) == ("답변", True)
 
 
+@pytest.mark.parametrize(
+    "phase",
+    [{"phase": "final_answer"}, {"phase": None}, {}],
+    ids=["final_answer", "null", "missing"],
+)
+def test_skips_commentary_message(phase):
+    memo = {
+        "type": "message",
+        "phase": "commentary",
+        "content": [{"type": "output_text", "text": "중간 메모"}],
+    }
+    reply = OPENAI.read({"status": "completed", "output": [memo, {**ANSWER, **phase}]})
+    assert (reply.text, reply.complete) == ("답변", True)
+
+
 def test_subtracts_reasoning_tokens():
     reply = OPENAI.read(
         {
@@ -150,6 +165,16 @@ def test_null_tokens_count_as_zero(empty, expected):
         }
     )
     assert reply == Reply("답변", True, *expected)
+
+
+def test_null_output_tokens_count_as_zero():
+    usage = {
+        "input_tokens": 81,
+        "output_tokens": None,
+        "output_tokens_details": {"reasoning_tokens": 0},
+    }
+    reply = OPENAI.read({"status": "completed", "output": [ANSWER], "usage": usage})
+    assert reply == Reply("답변", True, 81, 0, 0)
 
 
 def test_failed_answer_without_output_still_counts_tokens():
