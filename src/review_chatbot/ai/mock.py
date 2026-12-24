@@ -651,6 +651,12 @@ class MockAIClient:
     def split_memo(self, text: str, *, stage=SELF_STAGE) -> SplitResult:
         return split_memo_text(text, downward=stage in DOWNWARD_STAGES)
 
+    def needs_analysis(self, x):
+        return False
+
+    def analyze_case(self, x, *, stage=SELF_STAGE):
+        return x
+
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         raw = text.strip()
         action, result = x.action, x.result

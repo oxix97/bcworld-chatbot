@@ -22,6 +22,7 @@ from .prompts import (
     DOWNWARD_SPLIT,
     DOWNWARD_SYSTEM,
     EXTRACT,
+    EXTRACT_IMPORTED,
     OVERALL,
     REVISE,
     SELF_SPLIT,
@@ -224,7 +225,13 @@ class LLMClient:
         )
         return validate_split_result(result, text, downward=downward)
 
-    def extract_evidence(self, x, text, *, stage=SELF_STAGE):
+    def needs_analysis(self, x):
+        return x.analysis is None
+
+    def analyze_case(self, x, *, stage=SELF_STAGE):
+        return self.extract_evidence(x, x.source_quote, stage=stage, imported=True)
+
+    def extract_evidence(self, x, text, *, stage=SELF_STAGE, imported=False):
         downward = stage in DOWNWARD_STAGES
         previous = x.model_dump(
             include={
@@ -245,14 +252,16 @@ class LLMClient:
             }
         )
         a = self.ask(
-            EXTRACT + ("\n" + DOWNWARD_EXTRACT if downward else ""),
+            EXTRACT
+            + ("\n" + DOWNWARD_EXTRACT if downward else "")
+            + ("\n" + EXTRACT_IMPORTED if imported else ""),
             {"previous": previous, "input": text},
             Analysis,
             stage=stage,
         )
         if a.reject:
             raise ValueError("실제로 수행한 업무를 입력하세요.")
-        if a.multiple:
+        if a.multiple and not imported:
             raise ValueError(MULTIPLE_TASKS_MESSAGE)
         if a.conflict:
             x.conflict = True

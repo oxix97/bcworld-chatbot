@@ -89,6 +89,7 @@ class Command(BaseModel):
         "import",
         "assign",
         "merge",
+        "analyze",
     ]
     text: str = Field(default="", max_length=3000)
     source: str = ""
@@ -148,6 +149,7 @@ def view(s):
         "overall_scope": s.overall_scope(),
         "competency_recommendations": s.competency_recommendations(),
         "imports": s.imports_view(),
+        "pending_analysis": s.pending_analysis(),
     }
 
 
@@ -200,7 +202,7 @@ async def update(c: Command, req: Request, res: Response):
         or (c.source and op not in ("link", "assign", "merge"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)
-        or (op in ("import", "merge") and k not in P)
+        or (op in ("import", "merge", "analyze") and k not in P)
         or (op == "link" and c.source not in P)
         or (op == "assign" and not c.source)
         or (op == "merge" and (not c.source or not c.text.strip()))
