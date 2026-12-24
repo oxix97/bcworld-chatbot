@@ -1191,7 +1191,7 @@ COMPETENCY_ANSWERS = {
 def test_review_has_ten_entries_and_competency_d_label():
     review = Review()
     assert list(review.entries) == [*P, *C, O] and len(review.entries) == 10
-    # 역할 정정(corrections.py)과 역량 질문이 C[0]을 문제해결능력으로 쓰므로 앞 두 역량 순서를 고정합니다.
+    # 역량 질문이 C[0]을 문제해결능력으로 쓰므로 앞 두 역량 순서를 고정합니다.
     assert C[:2] == ["문제해결능력", "전문성"] and len(C) == 7
     assert set(COMPETENCY_EVIDENCE) == set(C) == set(COMPETENCY_CASES)
     assert all(grade_label(k, "D") == "개선필요" for k in C)

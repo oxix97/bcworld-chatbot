@@ -54,6 +54,11 @@ def response(obj):
     return FAKE.answer(obj)
 
 
+def corrected(a, old="2건", new="1건"):
+    """모든 칸의 수치를 정정한 AI 답입니다."""
+    return json.loads(json.dumps(a, ensure_ascii=False).replace(old, new))
+
+
 def client_for(*answers):
     queue = iter(answers)
 
@@ -291,7 +296,7 @@ def test_correct_count_keeps_link():
         achievement="중복 전표 2건 발견",
         competencies=note(C[1], "전표 대조", "증빙과 전표를 대조했습니다."),
     )
-    s = ReviewService(client=client_for(a))
+    s = ReviewService(client=client_for(a, corrected(a)))
     s.run(P[1], text=a["action"] + a["result"])
     s.run(P[1], "confirm")
     s.run(C[1], "link", source=P[1])
@@ -308,19 +313,39 @@ def test_correct_count_keeps_link():
 
 def test_correct_role():
     a = analysis(action="반려 사유를 분류하고 확인표를 만들었습니다.")
-    s = ReviewService(client=client_for(a))
+    team = "확인표 제작은 팀이 담당했습니다."
+    b = analysis(
+        team_action=team,
+        action="반려 사유를 분류했습니다.",
+        achievement=f"{team} {a['result']}",
+        comment="저는 반려 사유를 분류했습니다.",
+    )
+    s = ReviewService(client=client_for(a, b))
     s.run(P[0], text=a["action"] + a["result"])
     s.run(P[0], text="확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요.")
     item = s.r.entries[P[0]]
     assert "팀이 담당" in item.achievement and a["result"] in item.achievement
     assert item.body == "저는 반려 사유를 분류했습니다."
+    assert next(iter(s.r.experiences.values())).team_action == team
 
 
 def test_vague_improvement_requires_action():
-    s = ReviewService(client=client_for(analysis()))
+    a = analysis(
+        situation="전표가 자주 반려되는 문제를 개선했습니다.",
+        action="",
+        result="",
+        competencies={},
+        title="",
+        achievement="",
+        comment="",
+        feedback="",
+    )
+    s = ReviewService(client=client_for(a))
     assert s.run(P[0], text="전표가 자주 반려되는 문제를 개선했습니다.") == "ASK"
     assert not s.r.entries[P[0]].body
-    assert next(iter(s.r.experiences.values())).asked == ["행동"]
+    x = next(iter(s.r.experiences.values()))
+    assert x.asked == ["행동"]
+    assert x.analysis is not None
 
 
 def test_reduced_without_numbers():
@@ -368,14 +393,25 @@ def test_linked_skill_asks_before_drafting():
         achievement="반려가 줄었습니다.",
         comment="반려 사유를 분석함",
     )
+    team = "확인표 제작은 팀이 담당했습니다."
+    classified = "반려 사유를 분류했습니다."
+    role = analysis(
+        team_action=team,
+        action=classified,
+        result=original["result"],
+        achievement=f"{team} {original['result']}",
+        comment=classified,
+        competencies=note(C[0], "반려 사유 분류", classified),
+    )
     followup = analysis(
+        team_action=team,
         action="저는 반려 사유를 분류하고 누락 항목을 팀에 전달했습니다.",
-        result="",
-        achievement="누락 항목을 팀에 전달했습니다.",
+        result=role["result"],
+        achievement=role["achievement"],
         comment="저는 반려 사유를 분류하고 누락 항목을 팀에 전달함",
         competencies=note(C[0], "원인 분석", "분류 결과를 팀에 전달함"),
     )
-    s = ReviewService(client=client_for(original, followup))
+    s = ReviewService(client=client_for(original, role, followup))
     s.run(P[0], text=original["action"] + original["result"])
     assert s.r.entries[P[0]].body.endswith("했습니다.")
     s.run(P[0], "confirm")
@@ -454,13 +490,13 @@ def test_performance_separates_action_and_result_after_correction(comment):
         achievement="중복 전표 2건을 발견했습니다.",
         comment=comment,
     )
-    s = ReviewService(client=client_for(a))
+    s = ReviewService(client=client_for(a, corrected(a)))
     s.run(P[1], text=a["action"] + a["result"])
     s.run(P[1], text="중복 전표는 2건이 아니라 1건입니다.")
     item = s.r.entries[P[1]]
     assert item.achievement == "중복 전표 1건을 발견했습니다."
     assert item.body == a["action"]
-    assert s.ai.usage["attempts"] == 1
+    assert s.ai.usage["attempts"] == 2
 
 
 @pytest.mark.parametrize("include_result", [False, True])
@@ -471,7 +507,13 @@ def test_overall_restores_only_missing_team_evidence(include_result):
     summary = action + " " + action
     if include_result:
         summary += " 확인표 제작을 통해 담당자가 제출 전에 누락 서류를 발견할 수 있게 되었습니다."
-    a = analysis(action=action, result=result, comment=action)
+    a = analysis(
+        team_action=team,
+        action=action,
+        result=result,
+        achievement=f"{team} {result}",
+        comment=action,
+    )
     s = ReviewService(client=client_for(a, {"body": summary}))
     s.run(P[0], text="확인표는 팀이 만들었습니다. " + action + result)
     s.run(P[0], "confirm")
@@ -514,8 +556,17 @@ def test_role_change_reopens_answered_skill_after_question_limit():
         comment=answer,
         competencies=note(C[0], "원인 분석", answer),
     )
-    reconfirmed = {**detailed, "comment": original["action"]}
-    s = ReviewService(client=client_for(original, detailed, reconfirmed))
+    team = "확인표 제작은 팀이 담당했습니다."
+    achievement = f"{team} {original['result']}"
+    role = analysis(
+        team_action=team,
+        action=original["action"],
+        achievement=achievement,
+        comment=original["action"],
+        competencies=note(C[0], "반려 사유 분류", original["action"]),
+    )
+    reconfirmed = {**detailed, "team_action": team, "achievement": achievement}
+    s = ReviewService(client=client_for(original, detailed, role, reconfirmed))
     s.run(P[0], text=original["action"] + original["result"])
     x = next(iter(s.r.experiences.values()))
     x.asked = ["행동", "결과"]
@@ -1229,8 +1280,9 @@ def test_count_correction_updates_every_competency():
             **note(C[4], "후속 확인", "중복 전표 2건을 확인했습니다."),
         },
     )
-    s = drafted(a)
-    s.run(P[0], text="중복 전표는 1건입니다.")
+    s = ReviewService(client=client_for(a, corrected(a)))
+    s.run(P[0], text=a["action"] + a["result"])
+    s.run(P[0], text="중복 전표는 2건이 아니라 1건입니다.")
     notes = next(iter(s.r.experiences.values())).analysis.competencies
     assert notes[C[1]].reason == "중복 전표 1건 대조"
     assert [n.comment for n in notes.values()] == [
@@ -1272,3 +1324,46 @@ def test_empty_or_unknown_competency_notes_do_not_invalidate_confirmed():
     assert s.ai.usage["attempts"] == 2
     after = next(iter(s.r.experiences.values()))
     assert after.revision == before.revision
+
+
+TEAM = "안내문 인쇄는 팀이 맡았습니다."
+
+
+def test_team_action_comes_from_the_answer():
+    a = analysis(team_action=TEAM, achievement=f"{TEAM} 누락을 발견했습니다.")
+    s = drafted(a)
+    assert next(iter(s.r.experiences.values())).team_action == TEAM
+    assert s.r.entries[P[0]].achievement == a["achievement"]
+
+
+@pytest.mark.parametrize(
+    "first, text",
+    [
+        ({"action": "반려 사유를 분류했습니다."}, "확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요."),
+        ({"result": "중복 전표 2건을 발견했습니다.", "achievement": ""}, "중복 전표는 2건이 아니라 1건입니다."),
+        ({}, "확인표는 팀이 만들었습니다."),
+    ],
+)
+def test_answer_is_not_rewritten_by_sentence_rules(first, text):
+    answer = analysis(
+        team_action=TEAM,
+        action="서류를 정리했습니다.",
+        result="빠진 서류를 찾았습니다.",
+        achievement=f"{TEAM} 빠진 서류를 찾았습니다.",
+        comment="서류를 정리했습니다.",
+    )
+    s = ReviewService(client=client_for(analysis(**first), answer))
+    s.run(P[0], text="결산 때 반려 사유와 중복 전표 2건을 확인했습니다.")
+    s.run(P[0], text=text)
+    x, e = next(iter(s.r.experiences.values())), s.r.entries[P[0]]
+    assert (x.team_action, x.action, x.result) == (TEAM, answer["action"], answer["result"])
+    assert (e.body, e.achievement) == (answer["comment"], answer["achievement"])
+
+
+def test_lead_rule_does_not_fill_an_empty_action():
+    empty = analysis(action="", result="", competencies={}, title="", achievement="", comment="")
+    for answer, code in ((empty, "ASK"), (analysis(conflict=True), "PARTIAL")):
+        s = ReviewService(client=client_for(answer))
+        s.run(P[0], "role", "직책자")
+        assert s.run(P[0], text="제가 업무 순서를 조율했습니다.") == code
+        assert next(iter(s.r.experiences.values())).action == ""
