@@ -1,16 +1,16 @@
 # Gemini 연결과 검증
 
-FastAPI 웹은 기본 설정에서 키 없이 로컬 Mock으로 동작합니다. 공개 사이트도 Mock입니다. 전송 조건을 모두 설정한 서버만 Gemini로 보냅니다. 실제 호출은 종합평가와 업무별 분석을 빼고 한 번씩 확인했습니다([실제 호출 확인](#실제-호출-확인)). 전송을 켜더라도 실제 직원 자료와 이를 마스킹한 데이터는 입력하지 않고, 지어낸 가상 사례만 씁니다.
+FastAPI 웹은 기본 설정에서 키 없이 로컬 Mock으로 동작합니다. 공개 사이트도 Mock입니다. 전송 조건을 모두 설정한 서버만 고른 제공자(Gemini 또는 [OpenAI](#openai로-바꾸기))로 보냅니다. Gemini의 실제 호출은 종합평가와 업무별 분석을 빼고 한 번씩 확인했습니다([실제 호출 확인](#실제-호출-확인)). OpenAI는 아직 실제로 호출하지 않았습니다. 전송을 켜더라도 실제 직원 자료와 이를 마스킹한 데이터는 입력하지 않고, 지어낸 가상 사례만 씁니다.
 
 ## 켜는 방법
 
 아래 세 가지가 모두 있을 때만 전송합니다. 하나라도 없으면 Mock입니다.
 
 1. `AI_LIVE=true`
-2. `AI_PROVIDER=gemini`(등록된 제공자)
-3. `GEMINI_API_KEY`
+2. `AI_PROVIDER=gemini` 또는 `AI_PROVIDER=openai`(등록된 제공자)
+3. 고른 제공자의 키(`GEMINI_API_KEY` 또는 `OPENAI_API_KEY`)
 
-결제가 연결된 Gemini 프로젝트에서 키를 만들어 프로젝트 최상위의 `.env`에 넣고 서버를 시작합니다. 키는 `.env`에만 넣고 저장소, 이슈, 채팅에 적지 않습니다. 같은 이름의 환경변수가 있으면 `.env`보다 먼저 적용됩니다. 나머지 설정은 [README의 환경 변수](../README.md#환경-변수)를 봅니다.
+고른 제공자에서 결제가 연결된 키를 만들어 프로젝트 최상위의 `.env`에 넣고 서버를 시작합니다. 키는 `.env`에만 넣고 저장소, 이슈, 채팅에 적지 않습니다. 같은 이름의 환경변수가 있으면 `.env`보다 먼저 적용됩니다. 나머지 설정은 [README의 환경 변수](../README.md#환경-변수)를 봅니다.
 
 - 설정은 서버가 시작될 때 한 번 읽습니다. 바꾸면 다시 시작합니다.
 - 켜지면 서버 로그에 `외부 AI 전송 켜짐`과 제공자, 모델, 추론 수준이 남습니다. `AI_LIVE=true`인데 나머지가 없으면 빠진 설정의 이름을 경고하고 Mock으로 동작합니다.
@@ -30,15 +30,15 @@ FastAPI 웹은 기본 설정에서 키 없이 로컬 Mock으로 동작합니다.
 
 ## 요청 형식
 
-`https://generativelanguage.googleapis.com/v1beta/models/{모델}:generateContent`로 보냅니다. 키는 `x-goog-api-key` 헤더에 넣습니다. 본문에는 `systemInstruction`, `contents`, `store: false`, `generationConfig`를 담습니다. 응답 형식은 `generationConfig.responseFormat.text`(`mimeType`은 `APPLICATION_JSON`)로 정하고, 추론 수준은 `thinkingConfig.thinkingLevel`로 보냅니다. 기본 모델은 `gemini-3.6-flash`, 기본 추론 수준은 `medium`입니다.
+Gemini는 `https://generativelanguage.googleapis.com/v1beta/models/{모델}:generateContent`로 보냅니다. 키는 `x-goog-api-key` 헤더에 넣습니다. 본문에는 `systemInstruction`, `contents`, `store: false`, `generationConfig`를 담습니다. 응답 형식은 `generationConfig.responseFormat.text`(`mimeType`은 `APPLICATION_JSON`)로 정하고, 추론 수준은 `thinkingConfig.thinkingLevel`로 보냅니다. Gemini의 기본 모델은 `gemini-3.6-flash`입니다. 기본 추론 수준은 제공자와 관계없이 `medium`입니다. OpenAI의 형식은 [OpenAI로 바꾸기](#openai로-바꾸기)에 있습니다.
 
 ## 제한 시간과 한도
 
 - 전체 제한 시간은 기본 20초이며 재시도와 대기를 포함합니다. 남은 시간이 다음 대기 시간보다 짧으면 다시 시도하지 않습니다.
 - 한 리뷰 세션은 40회, 모든 세션을 합쳐 하루 500회까지 보냅니다. 실제로 보낸 요청을 세므로 재시도와 대체 모델 요청도 셉니다.
 - 새 리뷰를 시작하면 세션 횟수는 0이 되고, 하루 횟수는 한국 시간 0시에 0이 됩니다.
-- 하루 횟수는 서버 메모리에 있어 서버를 다시 시작하면 0이 됩니다. 요금의 상한이 아니므로 비용 관리는 Google Cloud의 예산 설정으로 따로 합니다.
-- 시간이 다 되어 끊은 요청도 Google에서는 처리가 이어져 요금이 나올 수 있습니다.
+- 하루 횟수는 서버 메모리에 있어 서버를 다시 시작하면 0이 됩니다. 요금의 상한이 아니므로 비용 관리는 제공자의 예산·지출 한도 설정(Gemini는 Google Cloud의 예산 설정)으로 따로 합니다.
+- 시간이 다 되어 끊은 요청도 제공자 쪽에서는 처리가 이어져 요금이 나올 수 있습니다.
 - 동시에 처리 중인 요청이 40건을 넘으면 그다음 요청은 순서를 기다리느라 제한 시간보다 오래 걸릴 수 있고, 보내지 못한 채 취소돼도 한 번으로 셀 수 있습니다.
 
 ## 실패할 때
@@ -67,7 +67,7 @@ FastAPI 웹은 기본 설정에서 키 없이 로컬 Mock으로 동작합니다.
 ## 검증
 
 ```bash
-uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/test_live_boundary.py tests/integration/test_call_limits.py tests/integration/test_llm.py tests/integration/test_provider_fakes.py tests/integration/test_resilience.py
+uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/test_live_boundary.py tests/integration/test_call_limits.py tests/integration/test_llm.py tests/unit/test_openai_provider.py tests/integration/test_resilience.py
 ```
 
 이 테스트는 실제 모델에 연결하지 않습니다. 실제 응답 속도나 비용, 품질을 검증하는 과정이 아닙니다.
@@ -91,9 +91,33 @@ uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/te
 
 하향 평가 단계에서는 하향용 시스템 지침과 과제 문구(나누기·추출·종합·수정)를 보내며, 응답 문안에 셀프 문체·성격 단정·등급 표현이 있으면 거절합니다. 이 동작은 `httpx.MockTransport` 가짜 응답으로만 확인했습니다.
 
+## OpenAI로 바꾸기
+
+`.env`에 `AI_LIVE=true`, `AI_PROVIDER=openai`, `OPENAI_API_KEY`를 넣고 서버를 다시 시작합니다. 켜는 조건, 제한 시간, 한도는 위와 같습니다. 아직 OpenAI를 실제로 호출하지 않아 응답 속도, 비용, 품질은 확인하지 못했습니다.
+
+- 키는 OpenAI API 결제에 연결해 씁니다. ChatGPT 구독과는 다릅니다.
+- `https://api.openai.com/v1/responses`로 보내고 키는 `Authorization` 헤더에 넣습니다.
+- 기본 모델은 `gpt-6.1-terra`입니다.
+- 제공자를 바꾸면 `AI_MODEL`과 `AI_FALLBACK_MODEL`도 비우거나 바꿉니다. 다른 제공자의 모델 이름이 남아 있으면 요청이 실패합니다.
+- 요청에 언제나 추론 수준을 넣으므로 추론 수준을 받는 모델만 쓸 수 있습니다. 문서로 확인한 모델은 `gpt-6.1-terra`와 `gpt-6-luna`입니다(2026-12-24 확인).
+- 두 모델에는 `minimal`이 없어(2026-12-24 확인) `AI_THINKING_LEVEL=minimal`은 `none`으로 바꿔 보냅니다. 화면과 로그에는 `minimal`로 나옵니다.
+
+### OpenAI에 남는 기록
+
+2026-12-24에 OpenAI 공식 문서에서 확인한 내용입니다.
+
+- `store`를 비우면 응답이 30일 동안 저장됩니다. 앱은 모든 요청에 `store: false`를 넣어 저장을 끕니다.
+- 악용 감시용 기록은 이와 별도로 최대 30일 남습니다. 법이나 서비스 보호에 필요하면 더 오래 남을 수 있습니다. 끄려면 OpenAI의 승인이 필요합니다.
+- 프롬프트 캐시는 기본으로 켜져 있습니다. 입력이 1,024토큰 이상이면 사용자가 쓴 내용까지 암호화된 캐시로 OpenAI 서버에 잠시 저장될 수 있고, 문서에는 24시간이 지나면 남지 않는다고 적혀 있습니다. 앱은 캐시를 끄는 설정을 따로 보내지 않습니다. 앱의 요청에 실제로 캐시가 생기는지는 확인하지 않았습니다.
+- API 입력은 기본으로 학습에 쓰지 않습니다.
+
+### `429`가 이어질 때
+
+OpenAI의 `429`는 요청이 잠깐 몰린 경우와 잔액이 없거나 지출 한도에 걸린 경우가 있습니다(2026-12-24 확인). 앱은 둘을 구분하지 못해 똑같이 다시 시도한 뒤 요청이 많다고 안내합니다. `429`가 이어지면 OpenAI 결제 화면의 잔액과 지출 한도를 먼저 확인합니다.
+
 ## 제공자 더하기
 
-앱의 규칙(추출·초안·검사)과 전송·재시도·한도·차단은 공통 클라이언트(`ai/llm.py`)가 맡고, 제공자 파일은 요청을 만들고 응답을 읽기만 합니다. 등록된 제공자는 Gemini 하나입니다. 제공자를 더할 때는 다음 순서를 따릅니다.
+앱의 규칙(추출·초안·검사)과 전송·재시도·한도·차단은 공통 클라이언트(`ai/llm.py`)가 맡고, 제공자 파일은 요청을 만들고 응답을 읽기만 합니다. 등록된 제공자는 Gemini와 OpenAI입니다. 제공자를 더할 때는 다음 순서를 따릅니다.
 
 1. `src/review_chatbot/ai/providers/`에 제공자 파일을 만듭니다. 형식은 `providers/base.py`의 `Provider`를 따릅니다.
 2. `providers/__init__.py`의 `PROVIDERS`에 한 줄을 등록합니다.
@@ -101,7 +125,7 @@ uv run pytest -q tests/integration/test_privacy_boundary.py tests/integration/te
 
 운영 제공자를 더할 때는 다음을 확인합니다.
 
-- **입력 저장:** Grok 문서에는 입력과 답변을 기본으로 30일 동안 저장한다고 적혀 있고, GPT 문서의 응답 예시에도 `store: true`가 있습니다(2026-12-23 확인). 반드시 `store: false`로 보내고, 그래도 남는 기록이 있는지 약관을 확인합니다.
+- **입력 저장:** Grok 문서에는 입력과 답변을 기본으로 30일 동안 저장한다고 적혀 있습니다(2026-12-23 확인). 저장을 끄는 값(`store: false`)을 반드시 보내고, 그래도 남는 기록이 있는지 약관을 확인합니다.
 - 고른 모델이 네 가지 추론 수준(`minimal`, `low`, `medium`, `high`)을 모두 받는지
 - 출력 토큰에 추론이 들어 있는지(GPT는 들어 있고 Grok은 들어 있지 않음)
 - 다시 시도해야 하는 그 제공자만의 상태 코드가 있는지

@@ -57,6 +57,7 @@ def test_key_of_unselected_provider_is_not_read(monkeypatch):
     "name,key,model",
     [
         ("gemini", "fake-gemini-key", "gemini-3.6-flash"),
+        ("openai", "fake-openai-key", "gpt-6.1-terra"),
         ("other", "fake-other-key", "other-model"),
     ],
 )
@@ -69,6 +70,7 @@ def test_selected_provider_decides_key_and_model(monkeypatch, name, key, model):
         monkeypatch,
         AI_PROVIDER=name,
         GEMINI_API_KEY="fake-gemini-key",
+        OPENAI_API_KEY="fake-openai-key",
         OTHER_API_KEY="fake-other-key",
     )
     assert settings.key.get_secret_value() == key
@@ -103,6 +105,7 @@ def test_missing_names_only(monkeypatch):
     assert load(monkeypatch, AI_LIVE="true").missing == ["AI_PROVIDER"]
     assert load(monkeypatch, AI_PROVIDER="gemini").missing == ["GEMINI_API_KEY"]
     assert load(monkeypatch, GEMINI_API_KEY="test-only").missing == []
+    assert load(monkeypatch, AI_PROVIDER="openai").missing == ["OPENAI_API_KEY"]
 
 
 def test_limits_and_total_time_defaults(monkeypatch):

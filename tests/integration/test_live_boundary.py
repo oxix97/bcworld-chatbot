@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from provider_fakes import GeminiFake
+from provider_fakes import GeminiFake, OpenAIFake
 from pydantic import ValidationError
 
 from review_chatbot import api
@@ -231,3 +231,60 @@ def test_conditions_are_checked_again_before_sending():
     with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
         client.ask("test", {}, Message)
     assert client.usage["attempts"] == 0
+
+
+@pytest.mark.parametrize(
+    "fake,header,url",
+    [
+        (
+            GeminiFake(),
+            ("x-goog-api-key", "test-gemini"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
+        ),
+        (
+            OpenAIFake(),
+            ("authorization", "Bearer test-openai"),
+            "https://api.openai.com/v1/responses",
+        ),
+    ],
+    ids=["gemini", "openai"],
+)
+def test_only_selected_provider_gets_its_key(monkeypatch, caplog, fake, header, url):
+    """두 키가 함께 있어도 고른 제공자의 주소와 키만 씁니다(#246)."""
+    caplog.set_level("DEBUG")
+    turn_on(
+        monkeypatch,
+        AI_PROVIDER=fake.provider.name,
+        GEMINI_API_KEY="test-gemini",
+        OPENAI_API_KEY="test-openai",
+    )
+    sent = answer_with(monkeypatch, lambda _: fake.answer(ANALYSIS))
+    with TestClient(api.app) as client:
+        response = chat_after_open(client)
+    assert response.status_code == 200
+    assert response.json()["provider_name"] == fake.provider.label
+    (request,) = sent
+    headers = dict(request.headers)
+    name, value = header
+    assert (str(request.url), headers.pop(name)) == (url, value)
+    seen = " ".join(
+        (str(headers), request.content.decode(), caplog.text, response.text)
+    )
+    assert "test-gemini" not in seen and "test-openai" not in seen
+    assert TEXT not in caplog.text and ANALYSIS["title"] not in caplog.text
+
+
+def test_key_of_other_provider_does_not_turn_on(monkeypatch):
+    turn_on(monkeypatch, AI_PROVIDER="openai")
+    with TestClient(api.app) as client:
+        assert client.get(URL).json()["provider"] == "mock"
+
+
+def test_config(monkeypatch):
+    assert llm.create_client(Settings()).__class__.__name__ == "MockAIClient"
+    monkeypatch.setattr(api, "settings", Settings(provider="gemini"))
+    result = TestClient(api.app).get("/api/review")
+    assert result.status_code == 200
+    assert result.json()["provider"] == "mock"
+    assert result.json()["model"] == "Mock AI"
+    assert result.json()["level"] is None

@@ -38,7 +38,7 @@
 
 ## 지키는 원칙
 
-- **기본 설정은 외부 모델로 보내지 않습니다.** 공개 사이트와 기본 설정은 로컬 Mock으로 동작합니다. 로컬에서 [전송 조건](docs/gemini.md)을 모두 설정했을 때만 Gemini로 보냅니다.
+- **기본 설정은 외부 모델로 보내지 않습니다.** 공개 사이트와 기본 설정은 로컬 Mock으로 동작합니다. 로컬에서 [전송 조건](docs/gemini.md)을 모두 설정했을 때만 고른 제공자(Gemini 또는 OpenAI)로 보냅니다.
 - **등급은 사람이 고릅니다.** AI는 등급을 추천하거나 판정하지 않습니다.
 - **입력한 근거로만 씁니다.** 초안의 숫자, 단위, 기간을 입력한 근거와 대조하고, 근거를 찾지 못하면 거절합니다. 모든 의미 오류를 자동으로 가려내지는 못합니다.
 - **먼저 걸러냅니다.** 민감정보, 등급 요청, 허위 작성 요청이 감지되면 초안을 만들기 전에 막습니다.
@@ -59,7 +59,7 @@
 |---|---|
 | 프론트엔드 | React, TypeScript, Vite |
 | 백엔드 | Python 3.12, FastAPI |
-| 모델 연동 | 로컬 Mock, 가짜 응답으로만 시험하는 Gemini 연결부 |
+| 모델 연동 | 로컬 Mock, Gemini·OpenAI 연결부 |
 | 테스트 | pytest, Ruff, mypy, Vitest |
 
 ## 프로젝트 구조
@@ -125,15 +125,15 @@ npm --prefix web run dev
 
 ### 환경 변수
 
-설정이 없으면 Mock이므로 `.env` 없이 실행할 수 있습니다. 아래 세 가지가 모두 있을 때만 Gemini로 전송합니다. 값은 [.env.example](.env.example)을 참고해 프로젝트 최상위의 `.env`나 환경변수에 넣고, 서버를 다시 시작합니다.
+설정이 없으면 Mock이므로 `.env` 없이 실행할 수 있습니다. 아래 세 가지가 모두 있을 때만 고른 제공자로 전송합니다. 값은 [.env.example](.env.example)을 참고해 프로젝트 최상위의 `.env`나 환경변수에 넣고, 서버를 다시 시작합니다.
 
 - `AI_LIVE=true`
-- `AI_PROVIDER=gemini`
-- `GEMINI_API_KEY`: 결제가 연결된 프로젝트의 키. `.env`에만 넣고 저장소, 이슈, 채팅에 적지 않습니다.
+- `AI_PROVIDER=gemini` 또는 `AI_PROVIDER=openai`
+- 고른 제공자의 키(`GEMINI_API_KEY` 또는 `OPENAI_API_KEY`): 결제가 연결된 키. `.env`에만 넣고 저장소, 이슈, 채팅에 적지 않습니다.
 
 | 변수 | 기본값 | 내용 |
 |---|---|---|
-| `AI_MODEL` | `gemini-3.6-flash` | 사용할 모델 |
+| `AI_MODEL` | Gemini `gemini-3.6-flash`, OpenAI `gpt-6.1-terra` | 사용할 모델 |
 | `AI_FALLBACK_MODEL` | 없음 | 요청이 많다는 응답(429)을 받으면 한 번 바꿔 시도할 모델 |
 | `AI_THINKING_LEVEL` | `medium` | 추론 수준(`minimal`, `low`, `medium`, `high`) |
 | `AI_TIMEOUT_SECONDS` | `20` | 재시도와 대기를 포함한 전체 제한 시간 |
@@ -141,7 +141,7 @@ npm --prefix web run dev
 | `AI_SESSION_LIMIT` | `40` | 리뷰 하나에서 보낼 수 있는 요청 수 |
 | `AI_DAILY_LIMIT` | `500` | 서버 전체에서 하루(한국 시간)에 보낼 수 있는 요청 수 |
 
-실제 Gemini로 대화, 수정, 피드백, 붙여넣기의 답변을 한 번씩 받았고, 종합평가와 업무별 분석은 아직 확인하지 못했습니다(2026-12-23). 확인한 결과와 켜는 방법, Google에 남는 기록, 한도의 범위는 [Gemini 연결과 검증](docs/gemini.md)을 먼저 읽으세요.
+실제 Gemini로 대화, 수정, 피드백, 붙여넣기의 답변을 한 번씩 받았고, 종합평가와 업무별 분석은 아직 확인하지 못했습니다(2026-12-23). OpenAI는 아직 실제로 호출하지 않았습니다. 확인한 결과와 켜는 방법, 제공자에 남는 기록, 한도의 범위는 [Gemini 연결과 검증](docs/gemini.md)을 먼저 읽으세요.
 
 ### Docker
 
