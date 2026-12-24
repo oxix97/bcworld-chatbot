@@ -526,6 +526,46 @@ def test_overall_restores_only_missing_team_evidence(include_result):
     assert body.count(action) == 1
 
 
+def test_overall_restores_team_evidence_in_formal_style():
+    team = "안내문 인쇄는 팀이 담당했음."
+    action = "반려 사유를 분석했습니다."
+    a = analysis(
+        team_action=team,
+        action=action,
+        achievement=f"{team} 누락을 발견했음.",
+        comment=action,
+    )
+    s = ReviewService(client=client_for(a, {"body": action}))
+    s.run(P[0], text=team + " " + action + " " + a["result"])
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    body = s.r.entries[O].body
+    assert body.count("안내문 인쇄는 팀이 담당했습니다.") == 1
+    assert body.count(action) == 1
+
+
+def test_mock_overall_does_not_repeat_team_evidence():
+    s = ReviewService()
+    memo = "- 양식 정비: 팀원들이 확인표를 제작함. 제가 직접 반려 원인을 파악해 양식을 고침."
+    s.run(P[0], "import", memo)
+    s.run(P[0], "accept")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "accept")
+    s.run(O, "overall")
+    assert s.r.entries[O].body.count("팀원들이 확인표를 제작했습니다.") == 1
+
+
+def test_role_correction_prompt_covers_title_and_task():
+    from review_chatbot.ai.prompts import EXTRACT
+
+    assert (
+        "역할을 정정하면 팀이 한 일은 team_action으로 옮기고 action, comment, competencies에서 빼며, "
+        "title과 task는 본인이 한 일에 맞게 고친다."
+    ) in EXTRACT
+
+
 def test_same_two_sentences_split_without_losing_result():
     action = "전표를 대조했습니다."
     result = "중복 전표 1건을 발견했습니다."
