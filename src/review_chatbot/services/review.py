@@ -729,7 +729,12 @@ class ReviewService:
             x = Experience.model_validate(
                 self.ai.extract_evidence(x, t, **self.stage_kw())
             )
-            if r.user.role == "직책자" and not self.downward and not x.action:
+            if (
+                isinstance(self.ai, MockAIClient)
+                and r.user.role == "직책자"
+                and not self.downward
+                and not x.action
+            ):
                 x.action = explicit_lead_action(t)
             previous = experience_facts(before)
             evidence_input = "\n".join(filter(None, (previous, t)))
