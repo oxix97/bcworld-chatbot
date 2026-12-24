@@ -516,7 +516,12 @@ class ReviewService:
         split_result = SplitResult.model_validate(
             self.ai.split_memo(text, **self.stage_kw())
         )
-        validate_split_result(split_result, text, downward=self.downward)
+        validate_split_result(
+            split_result,
+            text,
+            downward=self.downward,
+            ai_written=self.ai.uses_user_text,
+        )
         if not split_result.cases:
             reply = (
                 "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 피평가자가 맡은 업무와 직접 한 일을 알려 주세요."
