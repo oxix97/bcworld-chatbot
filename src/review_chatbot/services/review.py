@@ -40,6 +40,8 @@ from ..policies.writing import (
 # 일괄 추천 상태(#39). 순서가 화면 정렬 순서입니다(바로 가능 → 질문 필요 → 근거 없음).
 RECOMMENDATION_STATUS = {"ready": "바로 가능", "ask": "질문 필요", "none": "근거 없음"}
 
+CONFLICT_REPLY = "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
+
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
 _ACTIVITY_SHORT = re.compile(
     r"(?:[가-힣A-Za-z]+\s+){0,3}"
@@ -437,6 +439,51 @@ class ReviewService:
                 self._clear_performance(slot)
         return "IMPORT"
 
+    def pending_analysis(self) -> list[str]:
+        """붙여넣은 업무 가운데 AI 분석이 남은 성과입니다. Mock은 항상 비어 있습니다."""
+        return [
+            p
+            for p in P
+            if self.r.entries[p].source in self.r.import_ids
+            and self.ai.needs_analysis(self.r.experiences[self.r.entries[p].source])
+        ]
+
+    def _check_facts(self, x: Experience, facts: str, **correction: str) -> None:
+        for fact in (
+            x.situation,
+            x.task,
+            x.team_action,
+            x.action,
+            x.result,
+            x.cause,
+            x.response,
+            x.plan,
+        ):
+            safety.validate(fact, facts, **correction, **self.checks())
+        for meta in (x.goal, x.actual, x.unit):
+            if "총괄" in meta or safety.guard(meta):
+                raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
+
+    def _analyze_import(self, k: str) -> None:
+        if k not in self.pending_analysis():
+            return
+        x = self.r.experiences[self.r.entries[k].source]
+        facts = "\n".join(filter(None, (experience_facts(x), x.source_quote)))
+        x = Experience.model_validate(self.ai.analyze_case(x, **self.stage_kw()))
+        self.r.experiences[x.id] = x
+        used = [key for key, e in self.r.entries.items() if e.source == x.id]
+        for key in used:
+            self.invalidate(key)
+        if x.conflict:
+            self.r.entries[k].turns.append(
+                Turn(message="업무 분석", action="PARTIAL", reply=CONFLICT_REPLY)
+            )
+            return
+        self._check_facts(x, facts)
+        x.revision += 1
+        for key in used:
+            self.render(key, x)
+
     def _assign_import(self, target_slot: str, exp_id: str) -> None:
         if target_slot not in IMPORT_SLOTS:
             raise ValueError("배정할 성과 슬롯을 확인하세요.")
@@ -569,6 +616,8 @@ class ReviewService:
             return self._assign_import(k, source)
         if op == "merge":
             return self._merge_imports(k, source, t)
+        if op == "analyze":
+            return self._analyze_import(k)
         if op == "stage":
             return self._select_stage(t)
         if op == "reference":
@@ -607,14 +656,17 @@ class ReviewService:
             for key in self.confirmed(P):
                 entry = r.entries[key]
                 x = r.experiences[entry.source]
+                # 실적은 정중체로 바꿔 두므로 팀 문장도 같은 문체로 비교합니다.
+                team = formal(x.team_action)
                 if (
-                    x.team_action
-                    and x.team_action in entry.achievement
+                    team
+                    and team in entry.achievement
+                    and not contains_result(d.body, team)
                     and not any(
                         actor in d.body for actor in ("팀이", "팀에서", "팀은", "팀의")
                     )
                 ):
-                    missing = x.team_action
+                    missing = team
                     if x.result and not contains_result(d.body, x.result):
                         missing = entry.achievement
                     d.body = missing + " " + d.body
@@ -729,30 +781,16 @@ class ReviewService:
             x = Experience.model_validate(
                 self.ai.extract_evidence(x, t, **self.stage_kw())
             )
-            if r.user.role == "직책자" and not self.downward and not x.action:
+            if (
+                isinstance(self.ai, MockAIClient)
+                and r.user.role == "직책자"
+                and not self.downward
+                and not x.action
+            ):
                 x.action = explicit_lead_action(t)
             previous = experience_facts(before)
             evidence_input = "\n".join(filter(None, (previous, t)))
-            for fact in (
-                x.situation,
-                x.task,
-                x.team_action,
-                x.action,
-                x.result,
-                x.cause,
-                x.response,
-                x.plan,
-            ):
-                safety.validate(
-                    fact,
-                    evidence_input,
-                    previous=previous,
-                    correction=t,
-                    **self.checks(),
-                )
-            for meta in (x.goal, x.actual, x.unit):
-                if "총괄" in meta or safety.guard(meta):
-                    raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
+            self._check_facts(x, evidence_input, previous=previous, correction=t)
             if (
                 before.analysis
                 and x.model_dump(exclude={"analysis"})
@@ -815,10 +853,7 @@ class ReviewService:
             )
         )
         if x.conflict:
-            action, reply = (
-                "PARTIAL",
-                "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요.",
-            )
+            action, reply = "PARTIAL", CONFLICT_REPLY
         elif op == "feedback":
             e.feedback = checked_feedback(
                 self.ai.review_feedback(x, e.body, k, **self.stage_kw()),

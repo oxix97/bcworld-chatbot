@@ -297,3 +297,20 @@ def test_chat_keeps_team_work_in_one_sentence_out_of_own_action():
     assert body == (
         "팀은 공유 폴더를 구축했습니다. 제가 맡은 부분은 다음과 같습니다. 가상 회의록을 정리했습니다."
     )
+
+
+def test_analyze_changes_nothing_in_mock():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+
+    def send(key, op, text="", source=""):
+        return client.post(url, json={"key": key, "op": op, "text": text, "source": source})
+
+    before = send(P[0], "import", "- 신청서 점검: 제가 신청서 40건을 점검했습니다.").json()
+    assert before["pending_analysis"] == []
+    response = send(P[0], "analyze")
+    assert response.status_code == 200, response.text
+    assert response.json()["review"] == before["review"]
+    for key, text, source in ((C[0], "", ""), (P[0], "내용", ""), (P[0], "", P[1])):
+        assert send(key, "analyze", text, source).status_code == 400

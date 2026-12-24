@@ -16,6 +16,7 @@ class CompetencyNote(BaseModel):
 class Analysis(BaseModel):
     situation: str
     task: str
+    team_action: str = ""
     action: str
     result: str
     conflict: bool

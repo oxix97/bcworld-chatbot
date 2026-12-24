@@ -54,6 +54,11 @@ def response(obj):
     return FAKE.answer(obj)
 
 
+def corrected(a, old="2건", new="1건"):
+    """모든 칸의 수치를 정정한 AI 답입니다."""
+    return json.loads(json.dumps(a, ensure_ascii=False).replace(old, new))
+
+
 def client_for(*answers):
     queue = iter(answers)
 
@@ -291,7 +296,7 @@ def test_correct_count_keeps_link():
         achievement="중복 전표 2건 발견",
         competencies=note(C[1], "전표 대조", "증빙과 전표를 대조했습니다."),
     )
-    s = ReviewService(client=client_for(a))
+    s = ReviewService(client=client_for(a, corrected(a)))
     s.run(P[1], text=a["action"] + a["result"])
     s.run(P[1], "confirm")
     s.run(C[1], "link", source=P[1])
@@ -308,19 +313,39 @@ def test_correct_count_keeps_link():
 
 def test_correct_role():
     a = analysis(action="반려 사유를 분류하고 확인표를 만들었습니다.")
-    s = ReviewService(client=client_for(a))
+    team = "확인표 제작은 팀이 담당했습니다."
+    b = analysis(
+        team_action=team,
+        action="반려 사유를 분류했습니다.",
+        achievement=f"{team} {a['result']}",
+        comment="저는 반려 사유를 분류했습니다.",
+    )
+    s = ReviewService(client=client_for(a, b))
     s.run(P[0], text=a["action"] + a["result"])
     s.run(P[0], text="확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요.")
     item = s.r.entries[P[0]]
     assert "팀이 담당" in item.achievement and a["result"] in item.achievement
     assert item.body == "저는 반려 사유를 분류했습니다."
+    assert next(iter(s.r.experiences.values())).team_action == team
 
 
 def test_vague_improvement_requires_action():
-    s = ReviewService(client=client_for(analysis()))
+    a = analysis(
+        situation="전표가 자주 반려되는 문제를 개선했습니다.",
+        action="",
+        result="",
+        competencies={},
+        title="",
+        achievement="",
+        comment="",
+        feedback="",
+    )
+    s = ReviewService(client=client_for(a))
     assert s.run(P[0], text="전표가 자주 반려되는 문제를 개선했습니다.") == "ASK"
     assert not s.r.entries[P[0]].body
-    assert next(iter(s.r.experiences.values())).asked == ["행동"]
+    x = next(iter(s.r.experiences.values()))
+    assert x.asked == ["행동"]
+    assert x.analysis is not None
 
 
 def test_reduced_without_numbers():
@@ -368,14 +393,25 @@ def test_linked_skill_asks_before_drafting():
         achievement="반려가 줄었습니다.",
         comment="반려 사유를 분석함",
     )
+    team = "확인표 제작은 팀이 담당했습니다."
+    classified = "반려 사유를 분류했습니다."
+    role = analysis(
+        team_action=team,
+        action=classified,
+        result=original["result"],
+        achievement=f"{team} {original['result']}",
+        comment=classified,
+        competencies=note(C[0], "반려 사유 분류", classified),
+    )
     followup = analysis(
+        team_action=team,
         action="저는 반려 사유를 분류하고 누락 항목을 팀에 전달했습니다.",
-        result="",
-        achievement="누락 항목을 팀에 전달했습니다.",
+        result=role["result"],
+        achievement=role["achievement"],
         comment="저는 반려 사유를 분류하고 누락 항목을 팀에 전달함",
         competencies=note(C[0], "원인 분석", "분류 결과를 팀에 전달함"),
     )
-    s = ReviewService(client=client_for(original, followup))
+    s = ReviewService(client=client_for(original, role, followup))
     s.run(P[0], text=original["action"] + original["result"])
     assert s.r.entries[P[0]].body.endswith("했습니다.")
     s.run(P[0], "confirm")
@@ -454,13 +490,13 @@ def test_performance_separates_action_and_result_after_correction(comment):
         achievement="중복 전표 2건을 발견했습니다.",
         comment=comment,
     )
-    s = ReviewService(client=client_for(a))
+    s = ReviewService(client=client_for(a, corrected(a)))
     s.run(P[1], text=a["action"] + a["result"])
     s.run(P[1], text="중복 전표는 2건이 아니라 1건입니다.")
     item = s.r.entries[P[1]]
     assert item.achievement == "중복 전표 1건을 발견했습니다."
     assert item.body == a["action"]
-    assert s.ai.usage["attempts"] == 1
+    assert s.ai.usage["attempts"] == 2
 
 
 @pytest.mark.parametrize("include_result", [False, True])
@@ -471,7 +507,13 @@ def test_overall_restores_only_missing_team_evidence(include_result):
     summary = action + " " + action
     if include_result:
         summary += " 확인표 제작을 통해 담당자가 제출 전에 누락 서류를 발견할 수 있게 되었습니다."
-    a = analysis(action=action, result=result, comment=action)
+    a = analysis(
+        team_action=team,
+        action=action,
+        result=result,
+        achievement=f"{team} {result}",
+        comment=action,
+    )
     s = ReviewService(client=client_for(a, {"body": summary}))
     s.run(P[0], text="확인표는 팀이 만들었습니다. " + action + result)
     s.run(P[0], "confirm")
@@ -482,6 +524,75 @@ def test_overall_restores_only_missing_team_evidence(include_result):
     assert body.count(team) == 1
     assert body.count("누락 서류") == 1
     assert body.count(action) == 1
+
+
+def test_overall_restores_team_evidence_in_formal_style():
+    team = "안내문 인쇄는 팀이 담당했음."
+    action = "반려 사유를 분석했습니다."
+    a = analysis(
+        team_action=team,
+        action=action,
+        achievement=f"{team} 누락을 발견했음.",
+        comment=action,
+    )
+    s = ReviewService(client=client_for(a, {"body": action}))
+    s.run(P[0], text=team + " " + action + " " + a["result"])
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    body = s.r.entries[O].body
+    assert body.count("안내문 인쇄는 팀이 담당했습니다.") == 1
+    assert body.count(action) == 1
+
+
+@pytest.mark.parametrize(
+    "stage, team",
+    [
+        ("셀프 평가", "동료가 안내문을 인쇄했음."),
+        ("셀프 평가", "동료가 안내문을 인쇄했습니다."),
+        ("하향 1차", "평가자는 대조 기준을 안내했습니다."),
+    ],
+)
+def test_overall_does_not_repeat_team_evidence_in_the_answer(stage, team):
+    downward = stage != "셀프 평가"
+    action = "피평가자는 반려 사유를 분석했습니다." if downward else "반려 사유를 분석했습니다."
+    written = team.replace("했음.", "했습니다.")
+    a = analysis(
+        team_action=team,
+        action="반려 사유를 분석했습니다.",
+        achievement=f"{team} 누락을 발견했습니다.",
+        comment=action,
+        competencies=note(C[0], "원인 분석", action),
+    )
+    ai = client_for(a, {"body": f"{action} {written}"})
+    s = downward_service(ai) if downward else ReviewService(client=ai)
+    s.run(P[0], text=f"{team} {action} {a['result']}")
+    s.run(P[0], "confirm")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "confirm")
+    s.run(O, "overall")
+    assert s.r.entries[O].body.count(written) == 1
+
+
+def test_mock_overall_does_not_repeat_team_evidence():
+    s = ReviewService()
+    memo = "- 양식 정비: 팀원들이 확인표를 제작함. 제가 직접 반려 원인을 파악해 양식을 고침."
+    s.run(P[0], "import", memo)
+    s.run(P[0], "accept")
+    s.run(C[0], "link", source=P[0])
+    s.run(C[0], "accept")
+    s.run(O, "overall")
+    assert s.r.entries[O].body.count("팀원들이 확인표를 제작했습니다.") == 1
+
+
+def test_role_correction_prompt_covers_title_and_task():
+    from review_chatbot.ai.prompts import EXTRACT
+
+    assert (
+        "역할을 정정하면 팀이 한 일은 team_action으로 옮기고 action, comment, competencies에서 빼며, "
+        "title과 task는 본인이 한 일에 맞게 고친다."
+    ) in EXTRACT
 
 
 def test_same_two_sentences_split_without_losing_result():
@@ -514,8 +625,17 @@ def test_role_change_reopens_answered_skill_after_question_limit():
         comment=answer,
         competencies=note(C[0], "원인 분석", answer),
     )
-    reconfirmed = {**detailed, "comment": original["action"]}
-    s = ReviewService(client=client_for(original, detailed, reconfirmed))
+    team = "확인표 제작은 팀이 담당했습니다."
+    achievement = f"{team} {original['result']}"
+    role = analysis(
+        team_action=team,
+        action=original["action"],
+        achievement=achievement,
+        comment=original["action"],
+        competencies=note(C[0], "반려 사유 분류", original["action"]),
+    )
+    reconfirmed = {**detailed, "team_action": team, "achievement": achievement}
+    s = ReviewService(client=client_for(original, detailed, role, reconfirmed))
     s.run(P[0], text=original["action"] + original["result"])
     x = next(iter(s.r.experiences.values()))
     x.asked = ["행동", "결과"]
@@ -1186,7 +1306,7 @@ def test_split_memo_rejects_ungrounded_shortfall_fields():
 
 
 def test_split_memo_accepts_stage_like_other_calls():
-    """하향 단계 붙여넣기도 같은 호출 형태(stage 키워드)를 받습니다(#106). 분할 프롬프트는 그대로입니다."""
+    """하향 단계 붙여넣기도 같은 호출 형태(stage 키워드)를 받습니다(#106)."""
     ai = client_for({"cases": [], "reject": False})
     assert ai.split_memo("   \n  ", stage="하향 1차").cases == []
     assert ai.usage["attempts"] == 0
@@ -1229,8 +1349,9 @@ def test_count_correction_updates_every_competency():
             **note(C[4], "후속 확인", "중복 전표 2건을 확인했습니다."),
         },
     )
-    s = drafted(a)
-    s.run(P[0], text="중복 전표는 1건입니다.")
+    s = ReviewService(client=client_for(a, corrected(a)))
+    s.run(P[0], text=a["action"] + a["result"])
+    s.run(P[0], text="중복 전표는 2건이 아니라 1건입니다.")
     notes = next(iter(s.r.experiences.values())).analysis.competencies
     assert notes[C[1]].reason == "중복 전표 1건 대조"
     assert [n.comment for n in notes.values()] == [
@@ -1272,3 +1393,236 @@ def test_empty_or_unknown_competency_notes_do_not_invalidate_confirmed():
     assert s.ai.usage["attempts"] == 2
     after = next(iter(s.r.experiences.values()))
     assert after.revision == before.revision
+
+
+TEAM = "안내문 인쇄는 팀이 맡았습니다."
+
+
+def test_team_action_comes_from_the_answer():
+    a = analysis(team_action=TEAM, achievement=f"{TEAM} 누락을 발견했습니다.")
+    s = drafted(a)
+    assert next(iter(s.r.experiences.values())).team_action == TEAM
+    assert s.r.entries[P[0]].achievement == a["achievement"]
+
+
+@pytest.mark.parametrize(
+    "first, text",
+    [
+        ({"action": "반려 사유를 분류했습니다."}, "확인표는 팀이 만들었고 저는 반려 사유 분류만 맡았어요."),
+        ({"result": "중복 전표 2건을 발견했습니다.", "achievement": ""}, "중복 전표는 2건이 아니라 1건입니다."),
+        ({}, "확인표는 팀이 만들었습니다."),
+    ],
+)
+def test_answer_is_not_rewritten_by_sentence_rules(first, text):
+    answer = analysis(
+        team_action=TEAM,
+        action="서류를 정리했습니다.",
+        result="빠진 서류를 찾았습니다.",
+        achievement=f"{TEAM} 빠진 서류를 찾았습니다.",
+        comment="서류를 정리했습니다.",
+    )
+    s = ReviewService(client=client_for(analysis(**first), answer))
+    s.run(P[0], text="결산 때 반려 사유와 중복 전표 2건을 확인했습니다.")
+    s.run(P[0], text=text)
+    x, e = next(iter(s.r.experiences.values())), s.r.entries[P[0]]
+    assert (x.team_action, x.action, x.result) == (TEAM, answer["action"], answer["result"])
+    assert (e.body, e.achievement) == (answer["comment"], answer["achievement"])
+
+
+def test_lead_rule_does_not_fill_an_empty_action():
+    empty = analysis(action="", result="", competencies={}, title="", achievement="", comment="")
+    for answer, code in ((empty, "ASK"), (analysis(conflict=True), "PARTIAL")):
+        s = ReviewService(client=client_for(answer))
+        s.run(P[0], "role", "직책자")
+        assert s.run(P[0], text="제가 업무 순서를 조율했습니다.") == code
+        assert next(iter(s.r.experiences.values())).action == ""
+
+
+@pytest.mark.parametrize("stage", ["셀프 평가", "하향 1차"])
+def test_split_sends_the_prompt_of_the_stage(stage):
+    from review_chatbot.ai.prompts import DOWNWARD_SYSTEM, SYSTEM
+
+    ai, sent = capturing_client({"cases": [], "reject": False})
+    ai.split_memo("가상 메모", stage=stage)
+    downward = stage != "셀프 평가"
+    assert sent[0].startswith(DOWNWARD_SYSTEM if downward else SYSTEM)
+    assert ("개인 수행은 action에" in sent[0]) is not downward
+
+
+def test_repeated_records_become_one_case():
+    memo = "- 4월 반납함 점검 12회\n- 5월 20일 팀 회식\n- 5월 반납함 점검 9회"
+    quote = "- 4월 반납함 점검 12회\n- 5월 반납함 점검 9회"
+    case = {
+        "title": "반납함 점검",
+        "situation": "4월부터 5월까지 반납함 점검",
+        "action": "4월 반납함 점검 12회, 5월 반납함 점검 9회",
+        "source_quote": quote,
+    }
+    result = client_for({"cases": [case], "reject": False}).split_memo(memo)
+    assert [c.source_quote for c in result.cases] == [quote]
+
+
+MEMO = (
+    "- 신청서 점검: 제가 신청서 40건을 점검해 누락 3건을 찾았습니다.\n"
+    "- 안내문 정비: 인쇄는 팀이 맡았고 제가 안내문 문구를 고쳤습니다.\n"
+    "- 비품 정리: 제가 선반 라벨을 붙였습니다."
+)
+TASKS = {
+    "신청서 점검": "신청서 40건을 점검",
+    "안내문 정비": "안내문 문구를 고침",
+    "비품 정리": "선반 라벨을 붙임",
+}
+
+
+def task_answer(title, action, skill, **updates):
+    return analysis(
+        **{
+            "situation": title,
+            "title": title,
+            "action": action,
+            "result": "",
+            "achievement": "",
+            "comment": action,
+            "competencies": note(skill, title, action),
+            **updates,
+        }
+    )
+
+
+CHECK = task_answer(
+    "신청서 점검",
+    "신청서 40건을 점검했습니다.",
+    C[1],
+    result="누락 3건을 찾았습니다.",
+    achievement="누락 3건을 찾았습니다.",
+)
+# 사용자가 이미 나눈 업무이므로 multiple=True여도 거절하지 않습니다.
+NOTICE = task_answer(
+    "안내문 정비",
+    "안내문 문구를 고쳤습니다.",
+    C[2],
+    team_action=TEAM,
+    achievement=TEAM,
+    multiple=True,
+)
+SHELF = task_answer("비품 정리", "선반 라벨을 붙였습니다.", C[4])
+
+
+def imported(*answers):
+    cases = [
+        {"title": t, "situation": t, "action": a, "source_quote": line}
+        for (t, a), line in zip(TASKS.items(), MEMO.splitlines(), strict=True)
+    ]
+    s = ReviewService(client=client_for({"cases": cases, "reject": False}, *answers))
+    s.run(P[0], "import", MEMO)
+    assert s.pending_analysis() == P
+    return s
+
+
+def task_id(s, title):
+    return next(i["id"] for i in s.imports_view() if i["title"] == title)
+
+
+def test_imported_tasks_are_analyzed_one_by_one():
+    s = imported(CHECK, NOTICE)
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == [P[1]]
+    s.run(P[1], "analyze")
+    assert s.pending_analysis() == []
+    first, second = (s.r.experiences[s.r.entries[p].source] for p in P)
+    assert s.ai.recommend_competencies(first) == [C[1]]
+    assert s.r.entries[P[0]].body == CHECK["comment"]
+    assert s.evidence_sources(P[0]) == {k: "memo" for k in ("situation", "action", "result")}
+    assert (second.team_action, s.r.entries[P[1]].achievement) == (TEAM, TEAM)
+
+
+@pytest.mark.parametrize("bad", [400, {**CHECK, "result": "누락 99건을 찾았습니다."}])
+def test_failed_analysis_keeps_split_and_can_be_retried(bad):
+    s = imported(bad, NOTICE, CHECK)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises((ProviderError, ValueError)):
+        s.run(P[0], "analyze")
+    assert s.r == before
+    s.run(P[1], "analyze")
+    assert s.pending_analysis() == [P[0]]
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == []
+
+
+def test_only_new_tasks_are_analyzed_after_reassigning():
+    s = imported(CHECK, NOTICE, SHELF)
+    for p in P:
+        s.run(p, "analyze")
+    s.run(P[1], "assign", source=task_id(s, "신청서 점검"))
+    assert s.pending_analysis() == []
+    assert s.r.entries[P[1]].body == CHECK["comment"]
+    attempts = s.ai.usage["attempts"]
+    s.run(P[1], "analyze")
+    assert s.ai.usage["attempts"] == attempts
+    s.run(P[0], "assign", source=task_id(s, "비품 정리"))
+    assert s.pending_analysis() == [P[0]]
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == []
+    assert s.ai.usage["attempts"] == attempts + 1
+
+
+def test_merged_conflict_is_explained_and_resolved_by_an_answer():
+    s = imported(CHECK, analysis(conflict=True), CHECK)
+    s.run(P[0], "analyze")
+    s.run(P[0], "merge", task_id(s, "비품 정리"), task_id(s, "신청서 점검"))
+    assert s.pending_analysis() == P
+    s.run(P[0], "analyze")
+    assert s.pending_analysis() == P
+    assert "수치가 충돌합니다" in s.r.entries[P[0]].turns[-1].reply
+    with pytest.raises(ValueError):
+        s.run(P[0], "accept")
+    s.run(P[0], text="신청서 40건을 점검했습니다.")
+    assert s.pending_analysis() == [P[1]]
+    assert s.r.entries[P[0]].body == CHECK["comment"]
+
+
+def test_conflict_reopens_and_merge_analyzes_again():
+    s = imported(analysis(conflict=True), CHECK)
+    s.run(P[0], "accept")
+    s.run(P[0], "analyze")
+    assert s.r.entries[P[0]].status == "NEEDS_REVIEW"
+    s.run(P[0], "merge", task_id(s, "비품 정리"), task_id(s, "신청서 점검"))
+    s.run(P[0], "analyze")
+    assert not s.r.experiences[s.r.entries[P[0]].source].conflict
+    assert s.r.entries[P[0]].body == CHECK["comment"]
+
+
+def test_late_analysis_reopens_a_confirmed_performance():
+    s = imported(CHECK)
+    s.run(P[0], "accept")
+    s.run(P[0], "analyze")
+    assert s.r.entries[P[0]].status == "NEEDS_REVIEW"
+
+
+def test_analysis_does_not_copy_the_first_opinion():
+    opinion = "신청서 처리 절차를 새로 정리해 업무 흐름을 바꿨습니다."
+    memo = "- 신청서 점검: 피평가자가 신청서를 점검했습니다."
+    case = {
+        "title": "신청서 점검",
+        "situation": "신청서 점검",
+        "action": "신청서를 점검했습니다.",
+        "source_quote": memo,
+    }
+    ai, _ = capturing_client(
+        {"cases": [case], "reject": False},
+        task_answer(
+            "신청서 점검",
+            "신청서를 점검했습니다.",
+            C[1],
+            situation=opinion,
+            comment="피평가자는 신청서를 점검했습니다.",
+        ),
+    )
+    s = downward_service(ai)
+    s.run(P[0], "stage", "하향 2차")
+    s.run(P[0], "reference", opinion)
+    s.run(P[0], "import", memo)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(ValueError, match="1차 의견"):
+        s.run(P[0], "analyze")
+    assert s.r == before

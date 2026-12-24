@@ -116,6 +116,47 @@ def test_classify_handlers_warn_on_occupied_slot_and_report_result():
     )
 
 
+def test_classify_screen_analyzes_pending_tasks():
+    analyze = block(r"async function analyzeTasks\(", r"async function analyzeChanged\(")
+    for text in ('op: "analyze"', "setAnalyzing(slot)", "SessionExpired", "break"):
+        assert text in analyze, text
+    assign = block(r"async function assignImport\(", r"async function mergeImports\(")
+    assert "await analyzeChanged(d, importId)" in assign
+    merge = block(r"async function mergeImports\(", r"async function importMemo\(")
+    assert "await analyzeChanged(d, keepId)" in merge
+    memo = block(r"async function importMemo\(", r"async function act\(")
+    assert memo.index("lock(false)") < memo.index("await analyzeTasks(")
+    first_load = block(r"function App\(", r"if \(!data\) return")
+    assert "RequestPending" in first_load
+    assert "clearTimeout" in first_load
+    assert MAIN_TSX.count("<AnalysisStatus") == 2
+    for text in (
+        "AI가 이 업무를 분석하고 있습니다.",
+        "아직 AI가 분석하지 않은 업무입니다.",
+        "AI 분석 다시 시도",
+        "수치가 서로 맞지 않습니다. 대화에서 맞는 값을 알려 주세요.",
+    ):
+        assert text in MAIN_TSX, text
+
+
+def test_reload_after_analysis_conflict_returns_to_classify():
+    first_load = block(r"const started = ", r"modeTo\(")
+    assert 'item.turns.some((turn) => turn.message !== "업무 분석")' in first_load
+    assert "item.turns.length" not in first_load
+    # 화면이 대조하는 글자를 서버도 그대로 씁니다.
+    service = WEB.parents[1] / "src/review_chatbot/services/review.py"
+    assert 'message="업무 분석"' in service.read_text(encoding="utf-8")
+
+
+def test_conflicted_task_can_be_analyzed_again():
+    status = block(r"function AnalysisStatus\(", r"function ClassifyHandoff\(")
+    # 분석 중이 아니면 충돌 여부는 문구만 바꾸고 버튼은 항상 나옵니다.
+    assert (
+        '<> {conflict ? "수치가 서로 맞지 않습니다. 대화에서 맞는 값을 알려 주세요." '
+        ': "아직 AI가 분석하지 않은 업무입니다."}{" "} <button'
+    ) in " ".join(status.split())
+
+
 def test_classify_flow_reassign_displaces_merges_and_excludes_via_api():
     client = TestClient(app)
     assert client.get(URL).json()["imports"] == []

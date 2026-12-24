@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock
@@ -15,16 +14,18 @@ from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
 from ..policies.safety import guard, validate
 from ..policies.writing import observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
-from .corrections import correct
 from .mock import MockAIClient
 from .prompts import (
     DOWNWARD_EXTRACT,
     DOWNWARD_OVERALL,
     DOWNWARD_REVISE,
+    DOWNWARD_SPLIT,
     DOWNWARD_SYSTEM,
     EXTRACT,
+    EXTRACT_IMPORTED,
     OVERALL,
     REVISE,
+    SELF_SPLIT,
     SPLIT,
     SYSTEM,
 )
@@ -214,12 +215,23 @@ class LLMClient:
     def split_memo(self, text, *, stage=SELF_STAGE):
         if not text.strip():
             return SplitResult(cases=[])
-        result = self.ask(SPLIT, {"input": text}, SplitResult, purpose="split")
-        return validate_split_result(
-            result, text, downward=stage in DOWNWARD_STAGES
+        downward = stage in DOWNWARD_STAGES
+        result = self.ask(
+            SPLIT + "\n" + (DOWNWARD_SPLIT if downward else SELF_SPLIT),
+            {"input": text},
+            SplitResult,
+            purpose="split",
+            stage=stage,
         )
+        return validate_split_result(result, text, downward=downward)
 
-    def extract_evidence(self, x, text, *, stage=SELF_STAGE):
+    def needs_analysis(self, x):
+        return x.analysis is None
+
+    def analyze_case(self, x, *, stage=SELF_STAGE):
+        return self.extract_evidence(x, x.source_quote, stage=stage, imported=True)
+
+    def extract_evidence(self, x, text, *, stage=SELF_STAGE, imported=False):
         downward = stage in DOWNWARD_STAGES
         previous = x.model_dump(
             include={
@@ -239,54 +251,23 @@ class LLMClient:
                 "asked",
             }
         )
-        # 정정 규칙(corrections.py)은 셀프 문체('저는 ~')를 만들므로 하향 평가에서는 쓰지 않습니다.
-        a = (None if downward else correct(x.analysis, text)) or self.ask(
-            EXTRACT + ("\n" + DOWNWARD_EXTRACT if downward else ""),
+        a = self.ask(
+            EXTRACT
+            + ("\n" + DOWNWARD_EXTRACT if downward else "")
+            + ("\n" + EXTRACT_IMPORTED if imported else ""),
             {"previous": previous, "input": text},
             Analysis,
             stage=stage,
         )
         if a.reject:
             raise ValueError("실제로 수행한 업무를 입력하세요.")
-        if a.multiple:
+        if a.multiple and not imported:
             raise ValueError(MULTIPLE_TASKS_MESSAGE)
-        if (
-            not x.action
-            and not is_shortfall(x)
-            and not (a.goal and a.actual)
-            and re.search(r"(개선|해결)(했|하였|함)", text)
-            and not re.search(
-                r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인했|도입|변경|자동화|수정|추가|적용|점검|검증|정비|설계|교육|협의|구축|개발",
-                text,
-            )
-        ):
-            x.situation = text
-            x.analysis = None
-            return x
         if a.conflict:
             x.conflict = True
             return x
         if a.empty_response and a.response.strip():
             raise ValueError("별도 대응이 없는 경우 대응 내용을 비워 주세요.")
-        team = re.search(r"(체크리스트|확인표)(?:는|를) 팀이 (?:만들|제작|작성)", text)
-        if team:
-            x.team_action = f"{team[1]} 제작은 팀이 담당했습니다."
-        elif re.search(r"(?:체크리스트|확인표)(?:는|를) (?:제가|저는|직접)", text):
-            x.team_action = ""
-        if x.team_action:
-            # A competency answer supplements the actor's actions, not the observed outcome.
-            if x.result and not re.search(
-                r"줄었|감소|증가|늘었|정정|건으로|수정됐", text
-            ):
-                a.result = x.result
-            a.achievement = " ".join(filter(None, [x.team_action, a.result]))
-            if a.action.startswith(x.team_action.removesuffix("습니다.") + "고 저는 "):
-                a.action = a.comment
-            if "전달" in text and "전달" in a.action and "전달" not in a.comment:
-                a.comment = a.action
-            problem = a.competencies.get(C[0])
-            if problem and "원인" not in text + x.action and "원인" in problem.comment:
-                problem.comment = a.comment
         previous_facts = "\n".join(
             filter(
                 None,
@@ -343,6 +324,7 @@ class LLMClient:
         for attr in (
             "situation",
             "task",
+            "team_action",
             "action",
             "result",
             "goal",

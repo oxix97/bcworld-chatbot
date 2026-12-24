@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { request, SessionExpired } from "./api";
+import { request, RequestPending, SessionExpired } from "./api";
 
 const respond = (status: number, body: object, headers?: HeadersInit) => {
   const fetchMock = vi
@@ -43,6 +43,19 @@ describe("request", () => {
   it("만료 헤더를 SessionExpired로 바꾼다", async () => {
     respond(409, {}, { "X-Review-Expired": "1" });
     await expect(post()).rejects.toThrow(SessionExpired);
+  });
+
+  it("처리 중 409는 GET일 때만 RequestPending으로 바꾼다", async () => {
+    const detail =
+      "이전 요청을 처리 중입니다. 완료될 때까지 기다려 주세요.";
+    respond(409, { detail });
+    const opened = await request().catch((err) => err);
+    expect(opened).toBeInstanceOf(RequestPending);
+    expect(opened.message).toBe(detail);
+    respond(409, { detail });
+    const sent = await post().catch((err) => err);
+    expect(sent).not.toBeInstanceOf(RequestPending);
+    expect(sent.message).toBe(detail);
   });
 
   it("연결에 실패하면 메서드에 맞는 안내를 보여 준다", async () => {

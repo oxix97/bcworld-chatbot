@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import {
   request,
+  RequestPending,
   SessionExpired,
   type AchievementRate,
   type CompetencyRecommendations,
@@ -137,6 +138,10 @@ export type ClassifyHandoffProps = {
   busy: boolean;
   disabled: boolean;
   achievementRates?: Record<string, AchievementRate | null>;
+  pendingAnalysis: string[];
+  conflictIds: string[];
+  analyzing: string;
+  onAnalyze: (slot: string) => void;
   onAssignImport: (importId: string, slot: ImportSlot) => void;
   onMergeImports: (keepId: string, absorbId: string) => void;
   onProceedToChat: (targetKey?: string) => void;
@@ -585,6 +590,34 @@ function PasteScreen({
     </section>
   );
 }
+function AnalysisStatus({
+  conflict,
+  running,
+  disabled,
+  onAnalyze,
+}: {
+  conflict: boolean;
+  running: boolean;
+  disabled: boolean;
+  onAnalyze: () => void;
+}) {
+  return (
+    <p className="amber" role="status">
+      {running ? (
+        "AI가 이 업무를 분석하고 있습니다."
+      ) : (
+        <>
+          {conflict
+            ? "수치가 서로 맞지 않습니다. 대화에서 맞는 값을 알려 주세요."
+            : "아직 AI가 분석하지 않은 업무입니다."}{" "}
+          <button type="button" disabled={disabled} onClick={onAnalyze}>
+            AI 분석 다시 시도
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
 function ClassifyHandoff({
   imports,
   role,
@@ -592,6 +625,10 @@ function ClassifyHandoff({
   busy,
   disabled,
   achievementRates,
+  pendingAnalysis,
+  conflictIds,
+  analyzing,
+  onAnalyze,
   onAssignImport,
   onMergeImports,
   onProceedToChat,
@@ -620,6 +657,7 @@ function ClassifyHandoff({
     0,
   );
   const nextTarget =
+    assigned.find((item) => conflictIds.includes(item.id))?.slot ??
     assigned.find((item) => item.expected_questions > 0)?.slot ??
     assigned[0]?.slot ??
     "성과 1";
@@ -668,16 +706,26 @@ function ClassifyHandoff({
                   {item.is_shortfall && (
                     <span className="shortfallBadge">목표 미달</span>
                   )}
-                  <span
-                    className={
-                      item.expected_questions > 0
-                        ? "questionBadge"
-                        : "remainingBadge done"
-                    }
-                  >
-                    질문 {item.expected_questions}개
-                  </span>
+                  {!conflictIds.includes(item.id) && (
+                    <span
+                      className={
+                        item.expected_questions > 0
+                          ? "questionBadge"
+                          : "remainingBadge done"
+                      }
+                    >
+                      질문 {item.expected_questions}개
+                    </span>
+                  )}
                 </div>
+                {pendingAnalysis.includes(item.slot) && (
+                  <AnalysisStatus
+                    conflict={conflictIds.includes(item.id)}
+                    running={analyzing === item.slot}
+                    disabled={locked}
+                    onAnalyze={() => onAnalyze(item.slot)}
+                  />
+                )}
                 <div
                   className="slotPicker"
                   role="group"
@@ -1706,6 +1754,7 @@ function App() {
     [notice, msg] = useState(""),
     [expired, setExpired] = useState(false),
     [busy, lock] = useState(false),
+    [analyzing, setAnalyzing] = useState(""),
     [pasteText, setPasteText] = useState(""),
     [query, search] = useState(""),
     [closed, toggle] = useState(window.innerWidth < 900),
@@ -1718,20 +1767,31 @@ function App() {
     sidebar.current?.scrollTo(0, 0);
   }, [key, mode]);
   useEffect(() => {
-    request()
-      .then((d) => {
-        set(d);
-        if (hasWork(d)) {
-          const started = Object.values(d.review.entries).some(
-            (item) =>
-              item.turns.length > 0 || item.status !== "EDITING" || item.edited,
-          );
-          modeTo(d.imports?.length && !started ? "classify" : "chat");
-        }
-      })
-      .catch((err) =>
-        msg(err.message || "서버에 연결할 수 없습니다. 새로고침하세요."),
-      );
+    let timer: number | undefined;
+    function open() {
+      request()
+        .then((d) => {
+          msg("");
+          set(d);
+          if (hasWork(d)) {
+            const started = Object.values(d.review.entries).some(
+              (item) =>
+                // 분석 중 충돌 안내는 사용자가 쓴 대화가 아닙니다.
+                item.turns.some((turn) => turn.message !== "업무 분석") ||
+                item.status !== "EDITING" ||
+                item.edited,
+            );
+            modeTo(d.imports?.length && !started ? "classify" : "chat");
+          }
+        })
+        .catch((err) => {
+          msg(err.message || "서버에 연결할 수 없습니다. 새로고침하세요.");
+          // 처리 중에 새로고침했습니다. 요청이 끝날 때까지 다시 엽니다.
+          if (err instanceof RequestPending) timer = window.setTimeout(open, 2000);
+        });
+    }
+    open();
+    return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
     const article = end.current?.previousElementSibling;
@@ -1762,6 +1822,7 @@ function App() {
   const matching = mode === "match" && plan !== null;
   const role = data.review.user?.role ?? "팀원";
   const importItems = data.imports ?? [];
+  const pendingAnalysis = data.pending_analysis ?? [];
   const knownImportIds = new Set(importItems.map((item) => item.id));
   const lead = role === "직책자";
   const evaluationStage: EvaluationStage =
@@ -1873,6 +1934,42 @@ function App() {
   function proceedToChat(targetKey = "성과 1") {
     go(targetKey in entries ? targetKey : "성과 1", "chat");
   }
+  async function analyzeTasks(slots: string[]) {
+    if (!slots.length) return;
+    const failures: string[] = [];
+    lock(true);
+    for (const slot of slots) {
+      setAnalyzing(slot);
+      try {
+        set(
+          await request("POST", {
+            key: slot,
+            op: "analyze",
+            text: "",
+            source: "",
+          }),
+        );
+        finish(false);
+      } catch (err) {
+        failures.push(`${slot}: ${(err as Error).message}`);
+        if (err instanceof SessionExpired) {
+          setExpired(true);
+          break;
+        }
+      }
+    }
+    setAnalyzing("");
+    lock(false);
+    if (failures.length) msg(failures.join(" "));
+  }
+  async function analyzeChanged(d: Data, id: string) {
+    const slot = d.imports.find((item) => item.id === id)?.slot;
+    if (slot && d.pending_analysis?.includes(slot)) await analyzeTasks([slot]);
+  }
+  function retryAnalysis(slot: string) {
+    msg("");
+    void analyzeTasks([slot]);
+  }
   async function assignImport(importId: string, slot: ImportSlot) {
     const item = importItems.find((i) => i.id === importId);
     if (!item || item.slot === slot) return;
@@ -1901,6 +1998,7 @@ function App() {
         .filter(Boolean)
         .join(" "),
     );
+    await analyzeChanged(d, importId);
   }
   async function mergeImports(keepId: string, absorbId: string) {
     const keep = importItems.find((i) => i.id === keepId);
@@ -1913,10 +2011,11 @@ function App() {
     )
       return;
     const d = await act("merge", absorbId, keepId, "성과 1");
-    if (d)
-      msg(
-        `'${keep.title}' 업무에 '${absorb.title}' 내용을 합치고 합친 업무만 다시 정리했습니다.`,
-      );
+    if (!d) return;
+    msg(
+      `'${keep.title}' 업무에 '${absorb.title}' 내용을 합치고 합친 업무만 다시 정리했습니다.`,
+    );
+    await analyzeChanged(d, keepId);
   }
   async function importMemo() {
     if (busy || submittingRef.current || writingPaused) return;
@@ -1924,6 +2023,7 @@ function App() {
     submittingRef.current = true;
     lock(true);
     msg("");
+    let unanalyzed: string[] = [];
     try {
       const d = await request("POST", {
         key: "성과 1",
@@ -1938,6 +2038,7 @@ function App() {
         choose("성과 1");
         write(d.review.entries["성과 1"].body);
         modeTo("classify");
+        unanalyzed = d.pending_analysis ?? [];
       } else {
         const reply = d.review.entries["성과 1"].turns.at(-1)?.reply;
         msg(
@@ -1954,6 +2055,7 @@ function App() {
       submittingRef.current = false;
       lock(false);
     }
+    await analyzeTasks(unanalyzed);
   }
   async function act(
     op: string,
@@ -2645,6 +2747,12 @@ function App() {
             busy={busy}
             disabled={writingPaused}
             achievementRates={data.achievement_rates}
+            pendingAnalysis={pendingAnalysis}
+            conflictIds={importItems
+              .filter((item) => experiences[item.id]?.conflict)
+              .map((item) => item.id)}
+            analyzing={analyzing}
+            onAnalyze={retryAnalysis}
             onAssignImport={assignImport}
             onMergeImports={mergeImports}
             onProceedToChat={proceedToChat}
@@ -3099,6 +3207,14 @@ function App() {
               {drafting ? draftHeading : ready ? "확정 근거" : "수집 정보"}
               <em className="right">{drafting ? status(e) : questionStage}</em>
             </strong>
+            {pendingAnalysis.includes(key) && (
+              <AnalysisStatus
+                conflict={Boolean(x?.conflict)}
+                running={analyzing === key}
+                disabled={writingPaused}
+                onAnalyze={() => retryAnalysis(key)}
+              />
+            )}
             {drafting && key === overall && scope?.partial && (
               <p className="amber" role="status">
                 임시 요약입니다. 미반영 항목을 확정한 뒤 종합을 다시 만들면 모든
