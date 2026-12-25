@@ -226,6 +226,10 @@ AMBIGUOUS_COUNT_MESSAGE = (
 )
 
 
+MISSING_COUNT_MESSAGE = (
+    "앞에 적은 내용에 고칠 {unit} 수치가 없습니다. "
+    "서로 맞지 않는 수치를 앞에 적은 것과 같은 단위로 정정해 주세요."
+)
 UNREADABLE_COUNT_MESSAGE = (
     "정정할 수치를 읽지 못했습니다. ‘3{unit}으로 정정합니다.’처럼 다시 적어 주세요."
 )
@@ -257,16 +261,23 @@ def _count_message(template: str, unit: str) -> str:
 def _correct_count(x, text: str, unit: str) -> None:
     """정정 문장이 가리킨 같은 단위 수치 하나만 행동·결과에서 바꿉니다(#96).
 
+    충돌한 업무에 그 단위 수치가 없으면 충돌을 풀지 않도록 거절합니다(#263).
+
     'A이 아니라 B'면 A를, 같은 단위 수치가 하나면 그 값을, 'OO B로 정정'이면 근거 대조와
     같은 항목 이름(OO)에 묶인 값을 바꿉니다. 대상을 하나로 정할 수 없으면 거절합니다.
     """
-    fields = ("action", "result")
+    fields: tuple[str, ...] = ("action", "result")
+    if x.conflict and not any(_quantities(getattr(x, key), unit) for key in fields):
+        # 충돌은 이 칸들의 수치로도 생기므로 여기서도 찾아 바꿉니다(#263).
+        fields = ("team_action", "cause", "response", "plan")
     present = list(
         dict.fromkeys(
             token(v) for key in fields for v in _quantities(getattr(x, key), unit)
         )
     )
     if not present:
+        if x.conflict:
+            raise ValueError(_count_message(MISSING_COUNT_MESSAGE, unit))
         return
     written = [w[0] for w in _WRITTEN_RE.finditer(text) if token(w["unit"]) == unit]
     if written[-1:] != _quantities(text, unit)[-1:]:
