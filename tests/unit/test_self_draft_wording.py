@@ -116,6 +116,13 @@ def test_plan_is_not_written_as_done(plan, expected):
     assert plan_sentence(f"다음 분기에는 {plan}") == f"다음 분기에는 {expected}"
 
 
+@pytest.mark.parametrize(
+    "done", ["재발 방지 계획을 승인받았습니다.", "개선 계획 점검을 맡았습니다.", "계획의 빈틈을 찾았습니다."]
+)
+def test_done_work_about_a_plan_stays_done(done):
+    assert plan_sentence(done) == done
+
+
 def test_shortfall_draft_keeps_plan_in_the_future():
     s = imported(
         "- 신청 처리: 목표 30건 중 25건을 처리해 미달함. 인력 부족이 원인임. 다음 분기에는 사전 교육을 받음"
