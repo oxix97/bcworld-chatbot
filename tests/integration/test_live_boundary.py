@@ -3,6 +3,7 @@
 실제 전송기의 handle_request를 가짜 함수로 바꾸므로 외부 요청은 없습니다."""
 
 import os
+import ssl
 import subprocess
 import sys
 from pathlib import Path
@@ -216,6 +217,46 @@ def test_one_place_creates_real_transport():
         for _ in range(path.read_text(encoding="utf-8").count("HTTPTransport("))
     ]
     assert places == ["ai/llm.py"]
+
+
+@pytest.fixture
+def fresh_certificates():
+    """앞선 시험이 기억해 둔 인증서 묶음을 쓰지 않게 합니다."""
+    llm.ssl_context.cache_clear()
+    yield
+    llm.ssl_context.cache_clear()
+
+
+def test_transports_share_only_the_certificates(fresh_certificates, monkeypatch):
+    """인증서 묶음을 요청마다 읽으면 겹친 요청이 서로 기다립니다(#235)."""
+    made, given = [], []
+    create, transport = httpx.create_ssl_context, httpx.HTTPTransport
+
+    def record_context(*args, **kwargs):
+        made.append(create(*args, **kwargs))
+        return made[-1]
+
+    def record_transport(**kwargs):
+        given.append(kwargs)
+        return transport(**kwargs)
+
+    monkeypatch.setattr(httpx, "create_ssl_context", record_context)
+    monkeypatch.setattr(httpx, "HTTPTransport", record_transport)
+    first, second = llm.real_transport(True), llm.real_transport(True)
+    assert first is not second
+    (context,) = made
+    assert [list(kwargs) for kwargs in given] == [["verify"]] * 2
+    assert all(kwargs["verify"] is context for kwargs in given)
+    assert context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
+
+
+def test_off_does_not_read_certificates(fresh_certificates, monkeypatch):
+    """Mock으로 쓰는 앱은 인증서 설정이 잘못돼도 켜져야 합니다."""
+    monkeypatch.setattr(
+        httpx, "create_ssl_context", lambda *a, **k: pytest.fail("인증서를 읽었습니다.")
+    )
+    with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
+        llm.real_transport(False)
 
 
 def test_live_client_requires_transport():
