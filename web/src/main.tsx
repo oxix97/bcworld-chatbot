@@ -10,7 +10,6 @@ import { createRoot } from "react-dom/client";
 import {
   Sparkles,
   PanelLeft,
-  Search,
   BrainCog,
   FileText,
   MessageSquare,
@@ -1925,7 +1924,6 @@ function App() {
     [busy, lock] = useState(false),
     [analyzing, setAnalyzing] = useState(""),
     [pasteText, setPasteText] = useState(""),
-    [query, search] = useState(""),
     [closed, toggle] = useState(window.innerWidth < 900),
     [done, finish] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -2302,7 +2300,6 @@ function App() {
         setPasteText("");
         setStartMethod(null);
         go("성과 1", "home");
-        search("");
         toggle(window.innerWidth < 900);
       } else if (op === "revise") {
         go(k, "edit");
@@ -2508,6 +2505,10 @@ function App() {
       ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
       : matching
         ? "추천대로 연결하거나 역량별로 직접 고르세요. 근거 없음 역량은 새 경험을 입력합니다."
+      : x?.conflict
+        ? "수치가 서로 맞지 않습니다. 아래 입력창에 맞는 값을 적어 먼저 정정하세요."
+      : e.extras?.some((id) => experiences[id]?.conflict)
+        ? "함께 묶은 업무에 서로 맞지 않는 수치가 있습니다. 그 업무를 대표로 바꿔 먼저 정정하세요."
       : ready
         ? matchPending
           ? "성과를 모두 확정했습니다. '역량 연결 추천 보기'에서 역량별 경험을 연결하세요."
@@ -2679,14 +2680,6 @@ function App() {
         </button>
         {startScreen ? (
           <>
-            <label className="search">
-              <Search />
-              <input
-                placeholder="리뷰 검색"
-                value={query}
-                onChange={(ev) => search(ev.target.value)}
-              />
-            </label>
             {evaluationStages.map((option) => (
               <Fragment key={option}>
                 <h5>{stageTitle(option)} 작성 이력</h5>
@@ -2694,7 +2687,7 @@ function App() {
                   className="blank"
                   data-current={option === evaluationStage ? "true" : "false"}
                 >
-                  {query ? "검색 결과가 없습니다." : historyStatus(option)}
+                  {historyStatus(option)}
                 </div>
               </Fragment>
             ))}
@@ -3650,7 +3643,10 @@ function App() {
                               </span>
                             ) : (
                               <small className="checkStatus">
-                                {optional
+                                {optional ||
+                                (isShortfall &&
+                                  !skill &&
+                                  (field === "action" || field === "result"))
                                   ? "해당 시 입력"
                                   : x
                                     ? "추가 확인 필요"

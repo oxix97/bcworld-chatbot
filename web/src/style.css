@@ -83,7 +83,6 @@ main {
 header,
 .brand,
 .bot,
-.search,
 .actions,
 form,
 .note,
@@ -181,7 +180,6 @@ select {
   color: inherit;
 }
 button,
-.search,
 .row,
 article,
 form,
@@ -214,10 +212,6 @@ button:disabled {
 .primary:hover {
   background: #273858;
 }
-.search {
-  margin-top: 16px;
-  color: #475569;
-}
 input,
 textarea {
   border: 0;
@@ -227,8 +221,7 @@ textarea {
   resize: none;
   outline: none;
 }
-form:focus-within,
-.search:focus-within {
+form:focus-within {
   border-color: var(--blue);
 }
 .blank {

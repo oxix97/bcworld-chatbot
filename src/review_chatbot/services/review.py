@@ -56,7 +56,7 @@ SECTION_MESSAGE = (
     " 업무를 빼려면 업무별 분류 화면에서 ‘묶음에서 빼기’를 누르세요."
 )
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
-CONFLICT_REPLY = "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
+CONFLICT_REPLY = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
 _ACTIVITY_SHORT = re.compile(
@@ -1451,9 +1451,11 @@ class ReviewService:
             )
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
-        self.ai.validate(
-            reply, self._basis(x, experience_facts(x)), **self.checks()
-        )
+        # 충돌 안내의 예시 수치는 근거가 아닌 고정 문구라 대조하지 않습니다(#263).
+        if reply != CONFLICT_REPLY:
+            self.ai.validate(
+                reply, self._basis(x, experience_facts(x)), **self.checks()
+            )
         e.turns.append(
             Turn(
                 message=t
