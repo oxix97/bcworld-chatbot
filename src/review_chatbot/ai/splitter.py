@@ -12,7 +12,7 @@ from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
-from ..policies.writing import SSANG_SIOT, polite_sentence
+from ..policies.writing import polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
     ACTION_CORE,
@@ -112,7 +112,9 @@ _UNLISTED_SUBJECT_RE = re.compile(
 _CHANGED_RE = re.compile(r"됨|됐|되었|졌|줄었|늘었")
 # 나눈 앞 절이 '…했고'·'…하고'로 끊기지 않게 끝맺습니다(#203·#207).
 # 과거형 글자: 받침 ㅆ(종성 20)인 음절. '있'·'겠'은 뺍니다.
-_PAST_SYLLABLES = "".join(c for c in SSANG_SIOT if c not in "있겠")
+_PAST_SYLLABLES = "".join(
+    c for c in map(chr, range(0xAC00 + 20, 0xD7A4, 28)) if c not in "있겠"
+)
 _OPEN_PAST_RE = re.compile(rf"([{_PAST_SYLLABLES}])(?:고|으며|며|는데|지만|으나)$")
 # 현재형 연결은 표에 있는 동사만 과거형으로 바꿔 없는 말을 만들지 않습니다.
 # '줄이'는 넣지 않습니다. 안전 검사(policies/safety.py)가 입력에 없는 감소 표현 '줄였'을 거절합니다.

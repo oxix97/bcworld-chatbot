@@ -15,7 +15,7 @@ _LAST_WORD = re.compile(r"[가-힣]*$")
 _OBJECT = re.compile(r"[가-힣][을를]\s")
 
 # 받침 ㅆ(종성 20)인 음절입니다. 뒤에 '음'이 오면 과거형 메모체입니다('줄었음', #261).
-SSANG_SIOT = "".join(map(chr, range(0xAC00 + 20, 0xD7A4, 28)))
+_PAST_CODA = "".join(map(chr, range(0xAC00 + 20, 0xD7A4, 28)))
 
 
 def _keeps_ham(text, end):
@@ -59,7 +59,7 @@ def formal(text):
         return endings.get(m[1], m[1].replace("음", "습니다")) + "."
 
     return re.sub(
-        rf"({'|'.join(endings)}|[{SSANG_SIOT}]음)(?:\.(?=\s|$)|(?=$|\n))", replace, text
+        rf"({'|'.join(endings)}|[{_PAST_CODA}]음)(?:\.(?=\s|$)|(?=$|\n))", replace, text
     )
 
 
