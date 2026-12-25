@@ -10,7 +10,7 @@ def test_app_runs_without_touching_the_database():
 import sys
 sys.modules["psycopg"] = None  # 불러오려 하면 ImportError가 납니다.
 from review_chatbot.ai import config as ai
-from review_chatbot.rag import config as rag, store
+from review_chatbot.rag import config as rag, search, store
 ai.dotenv_values = lambda *args, **kwargs: {}
 from fastapi.testclient import TestClient
 from review_chatbot.api import app
@@ -20,6 +20,8 @@ with TestClient(app) as client:
     sent = client.post("/api/review", json={"key": "성과 1", "op": "chat", "text": text})
     print(client.get("/health").status_code, opened.status_code, sent.status_code)
 print(rag.RagSettings.load().ready)
+searcher = search.create_searcher(rag.RagSettings.load(), rag.EmbeddingSettings.load())
+print(type(searcher).__name__)
 """
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RAG_", "AI_", "EMBEDDING_"))}
     result = subprocess.run(
@@ -29,4 +31,4 @@ print(rag.RagSettings.load().ready)
         text=True,
         check=False,
     )
-    assert result.stdout.split() == ["200", "200", "200", "False"], result.stderr
+    assert result.stdout.split() == ["200", "200", "200", "False", "NoSearch"], result.stderr

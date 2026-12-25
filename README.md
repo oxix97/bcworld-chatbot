@@ -152,12 +152,23 @@ OpenAI에서 여섯 가지 작업의 답변을 모두 받았지만 일부는 앱
 ```bash
 docker compose -f compose.dev.yaml up -d --wait
 export RAG_TEST_DATABASE_URL=postgresql://rag:rag-dev-only@127.0.0.1:5433/rag
-uv run pytest -q tests/integration/test_rag_store.py
+uv run pytest -q tests/integration/test_rag_store.py tests/integration/test_rag_ingest.py tests/integration/test_rag_search.py
 ```
 
 - `docker compose -f compose.dev.yaml down`으로 끕니다. 뒤에 `-v`를 붙이면 저장한 색인도 지웁니다.
 - 앱의 설정은 `RAG_ENABLED`(기본 `false`)와 `RAG_DATABASE_URL`입니다. 둘 다 있을 때만 연결하며, 주소에는 비밀번호가 들어 있으므로 `.env`에만 넣습니다.
 - 표에는 검수한 가상 사례만 넣고 사용자가 쓴 글은 넣지 않습니다.
+
+승인된 사례는 다음 명령으로 색인합니다. `--apply`가 없으면 건수와 빠진 설정만 보여 주고, 아무것도 보내거나 저장하지 않습니다.
+
+```bash
+uv run python -m review_chatbot.rag.ingest          # 미리 보기
+uv run python -m review_chatbot.rag.ingest --apply  # 임베딩을 보내고 저장
+```
+
+- `--apply`에는 `RAG_DATABASE_URL`, `AI_LIVE=true`, `EMBEDDING_PROVIDER`, `OPENAI_API_KEY`가 필요합니다. 앱의 검색을 켜기 전에 준비할 수 있도록 `RAG_ENABLED` 없이도 실행됩니다.
+- `--apply`는 승인된 사례의 본문을 OpenAI로 보내고, 색인 전체를 한 번에 바꿉니다. 실패하면 이전 색인을 그대로 씁니다.
+- 사례의 승인 상태나 임베딩 모델을 바꾸면 다시 색인해야 반영됩니다. 승인된 사례가 0건이면 `--apply`는 임베딩을 보내지 않고 색인을 비웁니다. 이때는 `RAG_DATABASE_URL`만 있으면 됩니다.
 
 ### Docker
 

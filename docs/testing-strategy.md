@@ -27,7 +27,7 @@ uv run --with coverage coverage run --branch --source=src/review_chatbot,evals -
 uv run --with coverage coverage report
 ```
 
-검색용 DB의 시험(`tests/integration/test_rag_store.py`)은 실제 PostgreSQL이 필요합니다. `RAG_TEST_DATABASE_URL`이 없으면 건너뛰고, CI에서는 임시 DB로 항상 돌립니다. 시험은 임시 스키마 안에서만 표를 만들고 지우며, `vector` 확장은 없을 때만 설치해 남겨 둡니다. 로컬에서 켜는 방법은 [README](../README.md#검색용-db-개발)에 있습니다.
+검색용 DB의 시험(`tests/integration/`의 `test_rag_store.py`, `test_rag_ingest.py`, `test_rag_search.py`)은 실제 PostgreSQL이 필요합니다. `RAG_TEST_DATABASE_URL`이 없으면 DB를 쓰는 시험만 건너뛰고, CI에서는 임시 DB로 항상 돌립니다. 시험은 임시 스키마 안에서만 표를 만들고 지우며, `vector` 확장은 없을 때만 설치해 남겨 둡니다. 로컬에서 켜는 방법은 [README](../README.md#검색용-db-개발)에 있습니다.
 
 ## 원칙
 
