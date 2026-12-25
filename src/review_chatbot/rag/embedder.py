@@ -49,6 +49,8 @@ class Embedder:
         check_transport(settings.ready, transport)
         self.settings = settings
         self.transport = transport
+        # 요청마다 닫으면 동시에 보낸 다른 요청의 연결까지 끊기므로 하나를 계속 씁니다.
+        self.http = httpx.Client(transport=transport, trust_env=False)
 
     def embed(self, texts: list[str], kind: Kind, *, timeout: float = 20) -> Embedding:
         """한 번만 보냅니다. 검색은 짧은 시간 안에 끝나야 하고 색인은 다시 실행할 수 있습니다."""
@@ -72,8 +74,7 @@ class Embedder:
         status: int | str = "transport_error"
         count_daily(settings.daily_limit)
         try:
-            with httpx.Client(transport=self.transport, trust_env=False) as client:
-                response = send(client, call, start + timeout)
+            response = send(self.http, call, start + timeout)
             status = response.status_code
             if not response.is_success:
                 raise EmbeddingError("임베딩 서비스에 연결할 수 없습니다.")
