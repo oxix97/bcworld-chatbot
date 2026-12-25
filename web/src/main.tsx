@@ -2477,7 +2477,22 @@ function App() {
     isShortfall && e.turns.length === 0 && remaining > 0 && pendingShortfallGap
       ? shortfallSteps.find((s) => s.gap === pendingShortfallGap)
       : undefined;
-  const currentGap = latestAsked || pendingShortfallGap;
+  // 메모에 결과만 없던 업무는 서버와 같은 결과 질문으로 시작합니다(#262). 답한 뒤에도 물은 질문을 그대로 둡니다.
+  const resultFirst =
+    performances.includes(key) &&
+    !isShortfall &&
+    entrySources.action === "memo" &&
+    entrySources.result !== "memo";
+  const startResultStep = resultFirst && e.turns.length === 0 && remaining > 0;
+  const resultQuestions = {
+    member: "그 뒤 어떤 변화가 있었나요?",
+    lead: "본인의 조치 뒤 팀 업무에서 실제로 확인한 변화는 무엇인가요?",
+    downward:
+      "그 결과를 어떻게 확인하셨나요? 확인한 변화나 산출물을 적어 주세요.",
+  };
+  const currentGap = startResultStep
+    ? "결과"
+    : latestAsked || pendingShortfallGap;
   // 하향 단계는 피평가자 관찰 문체 칩을 씁니다(#114). 셀프 칩은 그대로입니다.
   const chipSet = downward ? downwardAnswerChips : answerChips;
   const chips = chipSet[currentGap] ?? chipSet.default;
@@ -3187,20 +3202,24 @@ function App() {
                     ? downward
                       ? startShortfallStep.downwardQuestion
                       : startShortfallStep.question
-                    : key === overall
-                      ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
-                      : skill
-                        ? (downward ? "피평가자가 " : "") +
-                          key +
-                          objectParticle(key) +
-                          " 보여 준 사례를 선택하거나 직접 입력해 주세요."
-                        : downward
-                          ? "평가 기간에 관찰한 피평가자의 업무 사례를 들려주세요. 피평가자가 어떤 상황에서 무엇을 했나요?"
-                          : lead
-                            ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
-                            : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                    : resultFirst
+                      ? resultQuestions[
+                          downward ? "downward" : lead ? "lead" : "member"
+                        ]
+                      : key === overall
+                        ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
+                        : skill
+                          ? (downward ? "피평가자가 " : "") +
+                            key +
+                            objectParticle(key) +
+                            " 보여 준 사례를 선택하거나 직접 입력해 주세요."
+                          : downward
+                            ? "평가 기간에 관찰한 피평가자의 업무 사례를 들려주세요. 피평가자가 어떤 상황에서 무엇을 했나요?"
+                            : lead
+                              ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
+                              : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
                 </p>
-                {startShortfallStep && (
+                {(startShortfallStep || startResultStep) && (
                   <div
                     className="actions chipRow"
                     aria-label="답변 보기 및 건너뛰기"
