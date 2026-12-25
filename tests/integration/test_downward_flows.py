@@ -450,7 +450,7 @@ def test_self_import_keeps_self_voice_and_mid_clause_self_voice_still_rejected()
     x = experience(data)
     assert x["action"] == "제가 대조 기준표를 만들어 공유함" and x["team_action"] == ""
     assert entry(data)["body"] == (
-        "제가 맡은 부분은 다음과 같습니다. 제가 대조 기준표를 만들어 공유했습니다."
+        "제가 대조 기준표를 만들어 공유했습니다."
     )
     mid_clause = "가상 대여소 관찰 메모\n- 기준표 공유: 가상 대여소에서 제가 대조 기준표를 공유함"
     for stage in ("하향 1차", "하향 2차"):
@@ -602,7 +602,7 @@ def test_self_import_with_first_person_numbers_unchanged():
     data = send(start(), P[0], "import", EVALUATOR_ONLY_LINE)
     x = experience(data)
     assert (x["action"], x["team_action"]) == ("제가 반품 3건을 처리했습니다.", "")
-    assert entry(data)["body"] == "제가 맡은 부분은 다음과 같습니다. 제가 반품 3건을 처리했습니다."
+    assert entry(data)["body"] == "제가 반품 3건을 처리했습니다."
     data = send(start(), P[0], "import", EVALUATOR_NUMBER_LINE.replace("반품 3건을 처리", "목표 30건 중 25건을 처리"))
     x = experience(data)
     assert (x["goal"], x["actual"], x["unit"]) == ("30", "25", "건")

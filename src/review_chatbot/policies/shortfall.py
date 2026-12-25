@@ -64,6 +64,8 @@ _POLITE_ENDINGS = (
 )
 _RIEUL_STEMS = {"들", "열", "늘", "걸", "놀", "알", "밀", "풀"}
 _PLAN_PAST = re.compile(r"했(?:습니다|어요)?\.$")
+# formal은 '받음'을 '받았습니다'로 끝맺으므로 계획의 메모체는 먼저 바꿉니다(#261).
+_PLAN_MEMO = re.compile(r"(?:(찾|받|맡|막)음|없앰)\.?$")
 _WILL_END = re.compile(r"겠습니다\.$")
 
 
@@ -104,7 +106,7 @@ def polite(sentence: str) -> str:
 
 def plan_sentence(sentence: str) -> str:
     """아직 하지 않은 계획을 완료형이 아닌 '~하겠습니다.'로 씁니다."""
-    text = polite(sentence)
+    text = polite(_PLAN_MEMO.sub(lambda m: f"{m[1] or '없애'}겠습니다.", sentence.strip()))
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 
