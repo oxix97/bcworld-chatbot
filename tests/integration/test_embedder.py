@@ -5,6 +5,7 @@ import math
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Semaphore, Thread
@@ -207,6 +208,9 @@ def test_daily_limit_holds_for_requests_at_the_same_time(monkeypatch):
 def test_off_means_no_embedder(off):
     settings = EmbeddingSettings(**{"live": True, "provider": "openai", "key": "test-only", **off})
     assert create_embedder(settings) is None
+    for transport in (None, httpx.HTTPTransport()):
+        with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
+            Embedder(settings, transport)
 
 
 def test_real_transport_needs_every_condition(monkeypatch):
@@ -219,29 +223,48 @@ def test_real_transport_needs_every_condition(monkeypatch):
     client.settings = ON.model_copy(update={"live": False})
     with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
         client.embed([A], "query")
-    assert len(sent) == 1
+    assert len(sent) == 1 == llm.daily["sent"]
 
 
-@pytest.fixture
-def local_server(monkeypatch):
-    """임베딩 주소를 이 컴퓨터의 가짜 서버로 바꿉니다. 글마다 answers를 켜야 답합니다."""
-    arrived, answers = Semaphore(0), {A: Event(), B: Event()}
+@pytest.mark.parametrize("slow", ["guard", "real_transport"])
+def test_slow_preparation_is_not_sent(monkeypatch, slow):
+    sent = []
+    fakes = {
+        "guard": lambda _: None,
+        "real_transport": lambda _: httpx.MockTransport(lambda r: sent.append(r) or answer(r)),
+    }
+
+    def late(argument):
+        time.sleep(0.2)
+        return fakes[slow](argument)
+
+    for name, fake in {**fakes, slow: late}.items():
+        monkeypatch.setattr(f"review_chatbot.rag.embedder.{name}", fake)
+    with pytest.raises(EmbeddingError, match="시간 초과"):
+        create_embedder(ON).embed([A], "query", timeout=0.1)
+    assert not sent and llm.daily["sent"] == 0
+
+
+@contextmanager
+def local_server(monkeypatch, respond):
+    """임베딩 주소를 이 컴퓨터의 가짜 서버로 바꿉니다. MockTransport로는 연결이 끊기는 일을 볼 수 없습니다."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             (text,) = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
-            arrived.release()
-            answers[text].wait(10)
-            body = reply([(0, vector(text))]).content
+            with suppress(OSError):  # 받는 쪽이 먼저 끊을 수 있습니다.
+                respond(self, text)
+
+        def start(self, length):
             self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(length))
             self.end_headers()
-            self.wfile.write(body)
 
         def log_message(self, *args):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = False  # 닫을 때 답하던 스레드까지 기다립니다.
     thread = Thread(target=server.serve_forever)
     thread.start()
     request = OpenAIEmbedding.request
@@ -251,23 +274,53 @@ def local_server(monkeypatch):
     )
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", REAL_REQUEST)
     try:
-        yield arrived, answers
+        yield
     finally:
-        for event in answers.values():
-            event.set()
         server.shutdown()
         thread.join()
         server.server_close()
 
 
-def test_overlapping_requests_do_not_cut_each_other(local_server):
-    """MockTransport는 닫아도 끊기지 않아 진짜 전송기로 확인합니다(#235)."""
-    arrived, answers = local_server
-    with httpx.HTTPTransport() as transport, ThreadPoolExecutor(2) as pool:
-        client = Embedder(ON, transport)
+def test_overlapping_requests_do_not_cut_each_other(monkeypatch):
+    arrived, answers = Semaphore(0), {A: Event(), B: Event()}
+
+    def respond(handler, text):
+        arrived.release()
+        answers[text].wait(10)
+        body = reply([(0, vector(text))]).content
+        handler.start(len(body))
+        handler.wfile.write(body)
+
+    with local_server(monkeypatch, respond), ThreadPoolExecutor(2) as pool:
+        client = create_embedder(ON)
         first, second = (pool.submit(client.embed, [t], "query", timeout=5) for t in (A, B))
-        assert arrived.acquire(timeout=5) and arrived.acquire(timeout=5)
-        answers[A].set()
-        assert first.result().vectors == [vector(A)]
-        answers[B].set()
-        assert second.result().vectors == [vector(B)]
+        try:
+            assert arrived.acquire(timeout=5) and arrived.acquire(timeout=5)
+            answers[A].set()
+            assert first.result().vectors == [vector(A)]
+            answers[B].set()
+            assert second.result().vectors == [vector(B)]
+        finally:
+            for event in answers.values():
+                event.set()
+
+
+def test_dripping_answer_frees_the_sender(monkeypatch):
+    """httpx의 제한 시간은 조각마다 다시 세어, 연결을 닫아야 글 작성과 함께 쓰는 스레드가 풀립니다."""
+    dripping, stop = Event(), Event()
+
+    def respond(handler, _):
+        handler.start(1_000_000)
+        while not stop.wait(0.05):
+            handler.wfile.write(b" ")
+            dripping.set()
+
+    with ThreadPoolExecutor(1) as senders, local_server(monkeypatch, respond):
+        monkeypatch.setattr(llm, "SENDERS", senders)
+        try:
+            with pytest.raises(EmbeddingError, match="시간 초과"):
+                create_embedder(ON).embed([A], "query", timeout=0.5)
+            assert dripping.is_set()
+            senders.submit(lambda: None).result(timeout=3)
+        finally:
+            stop.set()
