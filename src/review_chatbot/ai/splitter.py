@@ -1,5 +1,6 @@
 import re
 
+from ..domain.models import GOAL_NAME_MAX
 from ..policies import ai_grounding
 from ..policies.grounding import (
     UNIT_PATTERN,
@@ -12,7 +13,7 @@ from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
 from ..policies.safety import guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
-from ..policies.writing import polite_sentence
+from ..policies.writing import formal, polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
     ACTION_CORE,
@@ -45,7 +46,14 @@ def evaluator_support(clause: str) -> str:
         return ""
     return polite_sentence(f"평가자는 {m[1].strip().rstrip('.')}")
 
-_BULLET_RE = re.compile(r"^\s*(?:[-*•·]\s+|\d+[.)]\s+)")
+_BULLET_RE = re.compile(r"^\s*(?:[-*•·●]\s+|\d+[.)]\s+)")
+# '올해 목표: ~'·'목표: ~'·'[목표 A] ~'처럼 목표만 적은 줄입니다(#260).
+_GOAL_LABEL = r"[^\[\]:]{0,20}?목표(?:\s?[A-Za-z0-9]{1,2})?"
+_GOAL_LINE_RE = re.compile(rf"^(?:\[({_GOAL_LABEL})\]\s*:?|{_GOAL_LABEL}\s*:)\s*(.*)$")
+_AMOUNT_RE = re.compile(r"\d[\d,.~]*\s?\S{0,3}")
+_SHORTFALL_WORD_RE = re.compile(r"미달|미치지\s*못|그쳤|그침")
+# 목표 줄 바로 아래에 이어 적은 실적입니다.
+_ACTUAL_LINE_RE = re.compile(rf"^\s*(?:실제|실적|달성)|{_SHORTFALL_WORD_RE.pattern}")
 _HEADER_VERB_RE = re.compile(
     r"했습니다|했어요|하였|찾음|줄임|작성함|완료|개선함|교체함|제거함|해소함"
     r"|차단|막았|발견|보완함|삭제함|정리함"
@@ -115,6 +123,8 @@ _CHANGED_RE = re.compile(r"됨|됐|되었|졌|줄었|늘었")
 _PAST_SYLLABLES = "".join(
     c for c in map(chr, range(0xAC00 + 20, 0xD7A4, 28)) if c not in "있겠"
 )
+# 받침 ㅁ(종성 16)인 음절. 메모체 끝맺음('정리함'·'바꿈')에 씁니다.
+_MIEUM_SYLLABLES = "".join(map(chr, range(0xAC00 + 16, 0xD7A4, 28)))
 _OPEN_PAST_RE = re.compile(rf"([{_PAST_SYLLABLES}])(?:고|으며|며|는데|지만|으나)$")
 # 현재형 연결은 표에 있는 동사만 과거형으로 바꿔 없는 말을 만들지 않습니다.
 # '줄이'는 넣지 않습니다. 안전 검사(policies/safety.py)가 입력에 없는 감소 표현 '줄였'을 거절합니다.
@@ -137,6 +147,14 @@ _PAST_STEMS = {
 }
 _OPEN_PRESENT_RE = re.compile(rf"({'|'.join(_PAST_STEMS)})(?:고|으며|며)$")
 _OBJECT_RE = re.compile(r"[가-힣0-9)][을를]\s")
+# 목표 이름 자리에 이미 한 일이나 실적이 적힌 경우입니다. 메모체 끝맺음('…을 바꿈')은 목적어가 있을 때만
+# 봅니다. '보관함'·'모임' 같은 명사는 목표로 둡니다.
+_DONE_GOAL_RE = re.compile(
+    rf"[{_PAST_SYLLABLES}](?!던)|(?:찾음|줄임)$|[을를]\s.*[{_MIEUM_SYLLABLES}]$|^직접\s"
+)
+_ACTUAL_IN_GOAL_RE = re.compile(
+    rf"[(,/]\s*(?:달성|결과)\D{{0,6}}\d|\d\s*(?:{UNIT_PATTERN})만\s|실적\s*/\s*목표"
+)
 # '중임'·'있음'은 is_past가 과거형으로 보므로 여기서 거릅니다.
 _UNDONE_RE = re.compile(r"예정|계획(?:이|임|입)|겠|려고|기로|해야|중임|있음")
 _NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
@@ -380,31 +398,88 @@ def _split_line_sentences(line: str) -> list[str]:
     return blocks
 
 
-def _segment_blocks(text: str) -> list[str]:
-    cleaned = text.replace("\r\n", "\n").strip()
-    if not cleaned:
-        return []
-    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
-    if not lines:
-        return []
-    if _is_header(lines[0], len(lines)):
-        lines = lines[1:]
-    if not lines:
-        return []
+def _is_done(text: str) -> bool:
+    """이미 한 일을 적은 글이면 참입니다. 끝의 괄호와 문장 부호는 빼고 봅니다."""
+    core = re.sub(r"(?:\s*\([^()]*\)|[.!?\s])+$", "", text)
+    return bool(names_own(core) or _DONE_GOAL_RE.search(core)) or formal(core) != core
 
-    if any(_BULLET_RE.match(line) for line in lines):
-        blocks: list[str] = []
-        for line in lines:
-            if _BULLET_RE.match(line) or not blocks:
-                blocks.append(line)
+
+def _split_goal_line(line: str) -> tuple[str | None, str]:
+    """줄을 (목표 이름, 뒤에 이어 쓴 업무)로 나눕니다. 목표 줄이 아니면 (None, 줄)입니다(#260).
+
+    실적이나 이미 한 일이 함께 적힌 줄은 업무가 사라지지 않게 목표 줄로 보지 않습니다."""
+    goal_line, *rest = re.split(r"(?<=[^\d\s][.!?])\s+", _BULLET_RE.sub("", line))
+    if not (match := _GOAL_LINE_RE.match(goal_line)):
+        return None, line
+    name = match[2].strip("*. ")
+    plain = re.sub(r"[\[\]:~]", " ", line)
+    _, colon, detail = name.partition(": ")
+    if (
+        extract_goal_actual(plain) != ("", "", "")
+        or _SHORTFALL_WORD_RE.search(plain)
+        or _ACTUAL_IN_GOAL_RE.search(goal_line)
+        or _is_done(name)
+        # '[목표 A] 업무명: 내용'은 업무 앞에 목표 꼬리표를 붙인 줄입니다.
+        or (colon and not _AMOUNT_RE.fullmatch(detail))
+    ):
+        return None, line
+    if _AMOUNT_RE.fullmatch(name):
+        # '모집 목표: 50명'은 무엇의 수인지 알 수 있게 줄 전체를 이름으로 씁니다.
+        name = goal_line.rstrip(". ")
+    # '…한다. 연말까지 100명을 뽑는다.'처럼 이어 쓴 목표 문장입니다.
+    while rest and re.search(r"다[.!]?$", rest[0]) and not _is_done(rest[0]):
+        name = f"{name}. {rest.pop(0).rstrip('.! ')}"
+    return name[:GOAL_NAME_MAX].strip(), " ".join(rest)
+
+
+def _segment_blocks(text: str) -> list[tuple[str, str]]:
+    """메모를 (업무 글, 연결 목표) 목록으로 나눕니다.
+
+    목표 줄은 다음 목표 줄까지 그 아래 업무에 적용하고, 업무 아래 들여 쓴 목표 줄은 그 업무에만 적용합니다."""
+    raws = [raw for raw in text.splitlines() if raw.strip()]
+    lines: list[tuple[str, str | None, int]] = []
+    for raw in raws:
+        goal, work = _split_goal_line(raw.strip())
+        lines.append((work, goal, len(raw) - len(raw.lstrip())))
+    works = [work for work, _, _ in lines if work]
+    # 메모의 첫 줄이면 목표 줄까지, 목표 줄 아래면 업무만 세어 한 줄뿐인 업무를 머리말로 지우지 않습니다.
+    total = len(lines) if lines and lines[0][1] is None else len(works)
+    header = works[0] if works and _is_header(works[0], total) else ""
+    bulleted = any(_BULLET_RE.match(work) for work in works)
+
+    blocks: list[tuple[str, str]] = []
+    current = ""
+    # 바로 위 업무의 들여쓰기입니다. 이어 붙일 업무가 없으면(처음, 새 목표 줄 뒤) None입니다.
+    work_indent: int | None = None
+    for i, (work, goal, indent) in enumerate(lines):
+        below = raws[i + 1] if i + 1 < len(raws) else ""
+        if (
+            goal is not None
+            and bulleted
+            and work_indent is not None
+            and not _BULLET_RE.match(raws[i])
+            and not _BULLET_RE.match(below)
+            and _ACTUAL_LINE_RE.search(below)
+        ):
+            # 업무에 이어 적은 '목표: 50명' 바로 아래에 실적이 있으면 미달을 읽을 수 있게 업무 글에 둡니다.
+            goal, work = None, raws[i].strip()
+        if goal is not None:
+            if work_indent is not None and indent > work_indent and not work:
+                blocks[-1] = blocks[-1][0], goal
             else:
-                blocks[-1] = f"{blocks[-1]}\n{line}"
-        return [b for b in blocks if not _is_non_work(b)]
-
-    blocks = []
-    for line in lines:
-        blocks.extend(_split_line_sentences(line))
-    return [b for b in blocks if not _is_non_work(b)]
+                current, work_indent = goal, None
+        if not work:
+            continue
+        if work == header:
+            header = ""
+        elif bulleted and work_indent is not None and not _BULLET_RE.match(work):
+            block, linked = blocks[-1]
+            blocks[-1] = f"{block}\n{work}", linked
+        else:
+            parts = [work] if bulleted else _split_line_sentences(work)
+            blocks.extend((part, current) for part in parts)
+            work_indent = indent
+    return [(block, goal) for block, goal in blocks if not _is_non_work(block)]
 
 
 # 주제형(_TOPIC_RE) 앞부분을 제목으로 쓰지 않는 경우(#130): 피평가자 주어('피평가자는 ~'·'피평가자가 맡은 ~')로
@@ -677,7 +752,11 @@ def split_memo_text(text: str, *, downward: bool = False) -> SplitResult:
     if not blocks:
         return SplitResult(cases=[], reject=False)
     return SplitResult(
-        cases=[_parse_case(block, downward) for block in blocks], reject=False
+        cases=[
+            _parse_case(block, downward).model_copy(update={"goal_name": goal})
+            for block, goal in blocks
+        ],
+        reject=False,
     )
 
 
