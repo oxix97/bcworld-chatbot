@@ -14,6 +14,9 @@ _HAM_BOXES = frozenset({"보관함", "수납함", "투표함", "건의함", "모
 _LAST_WORD = re.compile(r"[가-힣]*$")
 _OBJECT = re.compile(r"[가-힣][을를]\s")
 
+# 받침 ㅆ(종성 20)인 음절입니다. 뒤에 '음'이 오면 과거형 메모체입니다('줄었음', #261).
+SSANG_SIOT = "".join(map(chr, range(0xAC00 + 20, 0xD7A4, 28)))
+
 
 def _keeps_ham(text, end):
     """text[:end]의 마지막 낱말이 메모체 종결이 아니라 '함'으로 끝나는 명사면 참입니다(#128)."""
@@ -30,7 +33,6 @@ def formal(text):
     endings = {
         "하였습니다": "했습니다",
         "하였음": "했습니다",
-        "했음": "했습니다",
         "했어요": "했습니다",
         "함": "했습니다",
         "되었음": "됐습니다",
@@ -42,16 +44,23 @@ def formal(text):
         "만들었어요": "만들었습니다",
         "맡았어요": "맡았습니다",
         "졌어요": "졌습니다",
-        "있음": "있습니다",
+        # '줄임'은 넣지 않습니다: '줄였'은 safety.validate의 감소 근거 검사 대상이라 근거('줄임')와 어긋납니다.
+        "찾음": "찾았습니다",
+        "받음": "받았습니다",
+        "맡음": "맡았습니다",
+        "막음": "막았습니다",
+        "없앰": "없앴습니다",
     }
     text = text.strip()
 
     def replace(m):
         if m[1] == "함" and _keeps_ham(text, m.end(1)):
             return m[0]
-        return endings[m[1]] + "."
+        return endings.get(m[1], m[1].replace("음", "습니다")) + "."
 
-    return re.sub(r"(" + "|".join(endings) + r")(?:\.(?=\s|$)|(?=$|\n))", replace, text)
+    return re.sub(
+        rf"({'|'.join(endings)}|[{SSANG_SIOT}]음)(?:\.(?=\s|$)|(?=$|\n))", replace, text
+    )
 
 
 def sentence_key(text):
@@ -117,15 +126,6 @@ def unique_sentences(text, *, exclude=""):
     return " ".join(kept)
 
 
-# 붙여넣기 메모의 명사형 종결을 정중한 서술형으로 바꿉니다(#101).
-# '줄임'은 넣지 않습니다: '줄였'은 safety.validate의 감소 근거 검사 대상이라 근거('줄임')와 어긋납니다.
-_NOMINAL_ENDINGS = {
-    "찾음": "찾았습니다",
-    "받음": "받았습니다",
-    "맡음": "맡았습니다",
-    "막음": "막았습니다",
-    "없앰": "없앴습니다",
-}
 _PLAIN_PAST = re.compile(r"(았|었|였|했|됐|졌)다$")
 # 메모에 어미 없이 적은 하다 동사 어간입니다('…목록을 대조.'). 붙여넣기 분할(ai/splitter.py)은 '대조해 ~'에서
 # 떼어 낸 행동 절을 '대조했습니다.'로 끝맺어 넘기므로(#136) 이 규칙은 사용자가 직접 적은 어간 끝맺음에 쓰입니다.
@@ -149,9 +149,6 @@ def _close_sentence(sentence):
     s = formal(s)
     if s.endswith("."):
         return s
-    for plain, polite in _NOMINAL_ENDINGS.items():
-        if s.endswith(plain):
-            return f"{s[: -len(plain)]}{polite}."
     if _PLAIN_PAST.search(s):
         return _PLAIN_PAST.sub(r"\1습니다.", s)
     if _HADA_STEM.search(s):

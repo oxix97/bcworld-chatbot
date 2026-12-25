@@ -97,6 +97,7 @@ _EVALUEE_SUBJECT = re.compile(r"피평가자(?:가|는|도)\s")
 _EVALUATOR_HEAD = re.compile(r"^(?:제가|저는)\s+(.+)$")
 _TEAM_HEAD = re.compile(r"^(?:팀은|팀이|팀에서)\s")
 _OWN_INTRO = "제가 맡은 부분은 다음과 같습니다. "
+_SELF_HEADS = ("제가 ", "저는 ")
 _QTY_RE = rf"(\d+(?:,\d+)*(?:\.\d+)?)\s*({UNIT_PATTERN})?"
 _SHORTFALL_CORRECT_KW = re.compile(r"정정|수정|변경|바꿔|아니라")
 _SHORTFALL_CORRECT_GOAL_RE = re.compile(rf"목표(?:를|는|은|가)?\s*{_QTY_RE}")
@@ -876,11 +877,14 @@ class MockAIClient:
             )
         if "팀이 만든" in x.result:
             return Draft(
-                title=_derive_title(x), achievement=x.result, body="저는 " + x.action
+                title=_derive_title(x),
+                achievement=x.result,
+                body=x.action if x.action.startswith(_SELF_HEADS) else "저는 " + x.action,
             )
         # 팀의 일이 '제가 맡은 부분'으로 읽히지 않게 소개 문구 앞에 둡니다(#203).
         own = _own_facts(x)
-        intro = f"{_OWN_INTRO}{own}" if own else ""
+        # '제가'로 시작하면 소개 문구 없이도 본인의 일로 읽힙니다. 붙이면 '제가'가 겹칩니다(#261).
+        intro = own if not own or own.startswith(_SELF_HEADS) else f"{_OWN_INTRO}{own}"
         return Draft(
             title=_derive_title(x),
             achievement=x.facts,

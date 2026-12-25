@@ -1110,8 +1110,6 @@ class ReviewService:
                 if key in C and entry.source in items:
                     if r.experiences[entry.source].analysis:
                         items[entry.source] += f"\n{key} · {entry.body}"
-                    else:
-                        items[entry.source] = f"{key} 사례 · " + items[entry.source]
                 else:
                     items |= self._overall_items(key)
             facts = "\n".join(items.values())
