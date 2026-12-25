@@ -89,7 +89,7 @@ def test_preview_names_missing_settings(name, no_database, monkeypatch, tmp_path
     assert f"--apply에 필요한 설정이 없습니다: {name}\n" in out
     assert ("임베딩: 설정 없음" in out) is (name == "EMBEDDING_PROVIDER")
     assert ingest.main(["--apply"], path) == 1
-    assert name in capsys.readouterr().err
+    assert f"필요한 설정이 없습니다: {name}. {KEPT}" in capsys.readouterr().err
 
 
 def test_preview_warns_before_clearing(no_database, monkeypatch, tmp_path, capsys):
@@ -175,4 +175,4 @@ def test_missing_file_and_bad_setting_show_no_values(no_database, monkeypatch, t
     monkeypatch.setenv("EMBEDDING_PROVIDER", "misplaced-secret")
     assert ingest.main([], write(tmp_path / "cases.jsonl", ONE)) == 1
     out, err = capsys.readouterr()
-    assert "설정값을 확인하세요: provider" in err and "misplaced" not in out + err
+    assert f"설정값을 확인하세요: provider. {KEPT}" in err and "misplaced" not in out + err

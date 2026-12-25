@@ -3,6 +3,7 @@
 import json
 import socket
 from contextlib import contextmanager
+from threading import Event
 from time import monotonic, sleep
 
 import httpx
@@ -128,7 +129,53 @@ def test_locked_table_gives_nothing_in_time(rag, db, monkeypatch):
         start = monotonic()
         assert client.search(TEXT, *SELF) == []
         assert monotonic() - start < 1
+        # 결과를 준 뒤에도 연결과 스레드가 표를 계속 기다리면 안 됩니다.
+        waiting = (
+            "SELECT count(*) FROM pg_locks WHERE relation = 'rag_cases'::regclass AND NOT granted"
+        )
+        while db.execute(waiting).fetchone()[0]:
+            assert monotonic() - start < 5
+            sleep(0.01)
     assert not sent
+
+
+def test_late_database_sends_nothing(rag, monkeypatch):
+    monkeypatch.setattr(search, "SEARCH_SECONDS", 0.5)
+    client, sent = searcher(rag)
+    answered, finished = Event(), Event()
+    find = client.find
+
+    def late_has_cases(*args, **kwargs):
+        answered.wait(3)
+        return True
+
+    def watched_find(*args):
+        try:
+            return find(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(search, "has_cases", late_has_cases)
+    monkeypatch.setattr(client, "find", watched_find)
+    start = monotonic()
+    assert client.search(TEXT, *SELF) == []
+    assert monotonic() - start < 1
+    answered.set()
+    assert finished.wait(5)
+    assert not sent
+
+
+def test_unexpected_error_is_hidden(monkeypatch, caplog):
+    caplog.set_level("DEBUG")
+
+    def broken(_):
+        raise RuntimeError("비밀")
+
+    monkeypatch.setattr(search, "connect", broken)
+    client, sent = searcher(RagSettings())
+    assert client.search(TEXT, *SELF) == []
+    assert "case search status=RuntimeError count=0" in caplog.text
+    assert "비밀" not in caplog.text and not sent
 
 
 def too_slow(request):

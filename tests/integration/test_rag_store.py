@@ -221,6 +221,18 @@ def test_nearest_three_and_ties_by_id(db):
     )[2]
     assert (case_id, competency, content) == (THREE["id"], "문제해결능력", THREE["content"])
     assert distance == pytest.approx(1 - 2**-0.5)
+    # 같은 거리가 둘뿐이면 정렬에 ID가 없어도 우연히 맞아, 네 건으로도 봅니다.
+    replace(db, (FOUR, NEAR), (THREE, NEAR), (TWO, NEAR), (ONE, NEAR))
+    assert found(db, NEAR) == [ONE["id"], TWO["id"], THREE["id"]]
+
+
+def test_inactive_version_is_never_found(db):
+    add_case(db, add_version(db, 2), vector="[1,0]", dimensions=2)
+    fake = {"provider": "fake", "model": "fake-1"}
+    assert found(db, NEAR, **fake) == []
+    assert not has(db, **fake)
+    db.execute("UPDATE rag_versions SET active = true")
+    assert found(db, NEAR, **fake) == ["A-1"]
 
 
 def test_other_role_or_stage_is_never_found(db):

@@ -5,6 +5,9 @@ import math
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Semaphore, Thread
 
 import httpx
 import pytest
@@ -14,6 +17,10 @@ from review_chatbot.ai import llm
 from review_chatbot.ai.config import EXTERNAL_MODEL_BLOCKED, ProviderError
 from review_chatbot.rag.config import EmbeddingSettings
 from review_chatbot.rag.embedder import Embedder, EmbeddingError, create_embedder
+from review_chatbot.rag.embedding_providers import OpenAIEmbedding
+
+# conftest가 시험마다 막아 두므로 바뀌기 전의 것을 챙겨 둡니다.
+REAL_REQUEST = httpx.HTTPTransport.handle_request
 
 ON = EmbeddingSettings(live=True, provider="openai", key="test-only")
 A, B = "가상 공방의 기록을 살폈습니다.", "가상 온실의 물품을 챙겼습니다."
@@ -213,3 +220,54 @@ def test_real_transport_needs_every_condition(monkeypatch):
     with pytest.raises(ProviderError, match=EXTERNAL_MODEL_BLOCKED):
         client.embed([A], "query")
     assert len(sent) == 1
+
+
+@pytest.fixture
+def local_server(monkeypatch):
+    """임베딩 주소를 이 컴퓨터의 가짜 서버로 바꿉니다. 글마다 answers를 켜야 답합니다."""
+    arrived, answers = Semaphore(0), {A: Event(), B: Event()}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            (text,) = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
+            arrived.release()
+            answers[text].wait(10)
+            body = reply([(0, vector(text))]).content
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    request = OpenAIEmbedding.request
+    url = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(
+        OpenAIEmbedding, "request", lambda self, **kwargs: replace(request(self, **kwargs), url=url)
+    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", REAL_REQUEST)
+    try:
+        yield arrived, answers
+    finally:
+        for event in answers.values():
+            event.set()
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_overlapping_requests_do_not_cut_each_other(local_server):
+    """MockTransport는 닫아도 끊기지 않아 진짜 전송기로 확인합니다(#235)."""
+    arrived, answers = local_server
+    with httpx.HTTPTransport() as transport, ThreadPoolExecutor(2) as pool:
+        client = Embedder(ON, transport)
+        first, second = (pool.submit(client.embed, [t], "query", timeout=5) for t in (A, B))
+        assert arrived.acquire(timeout=5) and arrived.acquire(timeout=5)
+        answers[A].set()
+        assert first.result().vectors == [vector(A)]
+        answers[B].set()
+        assert second.result().vectors == [vector(B)]
