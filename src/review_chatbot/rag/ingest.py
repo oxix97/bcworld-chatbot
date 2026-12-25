@@ -61,7 +61,7 @@ def run(apply: bool, path: Path) -> None:
         )
         return
     if missing:
-        raise StoreError(problem)
+        raise StoreError(f"{problem}.")
 
     # 앱의 검색을 켜기 전에 색인을 준비할 수 있게 RAG_ENABLED는 보지 않습니다.
     with connect(rag.model_copy(update={"enabled": True})) as conn:
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None, path: Path = CASES) -> int:
         reason = str(error)  # 값이 들어 있지 않은 고정 문구입니다.
     except ValidationError as error:
         fields = [".".join(map(str, e["loc"])) for e in error.errors(include_input=False)]
-        reason = f"설정값을 확인하세요: {', '.join(fields)}"
+        reason = f"설정값을 확인하세요: {', '.join(fields)}."
     except psycopg.Error as error:
         reason = f"DB 오류입니다. ({type(error).__name__})"
     except (OSError, UnicodeDecodeError) as error:
