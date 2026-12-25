@@ -109,6 +109,7 @@ OpenAI의 `429`는 요청이 잠깐 몰린 경우와 잔액이 없거나 지출 
 
 - `AI_LIVE=true`, `EMBEDDING_PROVIDER=openai`, `OPENAI_API_KEY`가 모두 있을 때만 보냅니다. `AI_PROVIDER`와 따로 고르며, `AI_LIVE`를 끄면 글 작성과 함께 멈춥니다.
 - `https://api.openai.com/v1/embeddings`로 `model`, `input`, `encoding_format`을 보냅니다. 기본 모델은 `text-embedding-3-large`(3,072차원)이고 `EMBEDDING_MODEL`로 바꿉니다(2026-12-24 확인). 모델을 바꾸면 벡터를 비교할 수 없으므로 모두 다시 색인해야 합니다.
+- [색인 명령](../README.md#검색용-db-개발)을 `--apply`로 실행하면 승인된 가상 사례의 본문을 한 번에 보냅니다. 미리 보기는 보내지 않습니다.
 - 민감정보 검사에 걸린 글이 하나라도 있으면 아무것도 보내지 않습니다.
 - 개수나 순서가 맞지 않거나, 차원이 서로 다르거나, 거리를 계산할 수 없는 벡터(NaN, 무한대, 영벡터, 지나치게 작거나 큰 값)가 있으면 전체를 거절합니다.
 - 실패해도 다시 보내지 않습니다. 하루 한도에는 글 작성과 함께 세고, 세션 한도에는 세지 않습니다.
@@ -128,13 +129,21 @@ OpenAI의 `429`는 요청이 잠깐 몰린 경우와 잔액이 없거나 지출 
 - 검수자는 실명 대신 `사용자`, `PM`, `인사 담당`으로 적습니다. 승인할 때 ID, 역할, 단계, 역량, 본문을 합친 해시(`sha256`)를 함께 적으므로, 승인한 뒤 하나라도 고치면 다시 검수할 때까지 파일 전체를 읽지 못합니다.
 - 서버 이미지에는 넣지 않습니다.
 
+`rag/search.py`의 검색기는 사용자의 글과 비슷한 사례를 가까운 순서로 최대 3건 찾습니다. 작성 기능에는 아직 연결하지 않았습니다.
+
+- `RAG_ENABLED=true`, `RAG_DATABASE_URL`과 임베딩의 세 조건이 모두 있을 때만 찾습니다.
+- 지금 임베딩 설정으로 색인한, 역할과 단계가 같은 사례가 DB에 있는지 먼저 봅니다. 있을 때만 글을 임베딩으로 보냅니다.
+- 전체 2초까지만 기다립니다. DB나 임베딩이 실패하거나 시간이 지나면 사례 없이 진행합니다.
+- 역할과 단계가 같으면 내용이 멀어도 3건까지 나옵니다. 거리로 자르는 기준은 아직 없습니다.
+- 로그에는 결과나 오류의 종류, 건수, 걸린 시간만 남깁니다.
+
 ## 검증
 
 ```bash
-uv run pytest -q tests/unit/test_ai_grounding.py tests/integration/test_ai_fact_check.py tests/integration/test_privacy_boundary.py tests/integration/test_live_boundary.py tests/integration/test_call_limits.py tests/integration/test_llm.py tests/unit/test_openai_provider.py tests/integration/test_resilience.py tests/integration/test_embedder.py tests/unit/test_embedding_settings.py
+uv run pytest -q tests/unit/test_ai_grounding.py tests/integration/test_ai_fact_check.py tests/integration/test_privacy_boundary.py tests/integration/test_live_boundary.py tests/integration/test_call_limits.py tests/integration/test_llm.py tests/unit/test_openai_provider.py tests/integration/test_resilience.py tests/integration/test_embedder.py tests/unit/test_embedding_settings.py tests/integration/test_rag_ingest.py tests/integration/test_rag_search.py
 ```
 
-이 테스트는 실제 모델에 연결하지 않습니다. 실제 응답 속도나 비용, 품질을 검증하는 과정이 아닙니다.
+이 테스트는 실제 모델에 연결하지 않습니다. 뒤의 두 파일은 `RAG_TEST_DATABASE_URL`이 없으면 DB가 필요한 시험을 건너뜁니다. 실제 응답 속도나 비용, 품질을 검증하는 과정이 아닙니다.
 
 ### 실제 호출 확인
 
