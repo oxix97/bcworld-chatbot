@@ -562,9 +562,11 @@ class ReviewService:
             key=lambda i: tuple(-v for v in self._rank_import(created[i])),
         )
         # 메모에 적힌 목표가 같은 업무만 묶습니다. 목표가 없으면 업무마다 따로 배정합니다(#242).
+        # Mock은 목표가 같아도 묶지 않습니다(#260).
         groups: dict[str, list[int]] = {}
         for i in ranked:
-            groups.setdefault(created[i].goal_name or created[i].id, []).append(i)
+            goal = created[i].goal_name if self.ai.uses_user_text else ""
+            groups.setdefault(goal or created[i].id, []).append(i)
         units: list[list[int]] = []
         overflow: list[list[int]] = []
         for lead, *others in groups.values():

@@ -45,7 +45,7 @@ _PAST_TO_NOUN = (
     ("았습니다", "음"),
     ("었습니다", "음"),
 )
-_BULLET = re.compile(r"^(?:[-*•·]|\d+[.)])\s+")
+_BULLET = re.compile(r"^(?:[-*•·●]|\d+[.)])\s+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
