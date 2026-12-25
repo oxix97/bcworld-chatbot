@@ -9,6 +9,9 @@ from .config import RagSettings
 if TYPE_CHECKING:
     from psycopg import Connection
 
+    from .cases import Case
+    from .embedder import Embedding
+
 CONNECT_SECONDS = 2
 
 
@@ -41,3 +44,76 @@ def create_tables(conn: Connection) -> None:
     schema = Path(__file__).with_name("schema.sql").read_bytes()
     with conn.transaction():
         conn.execute(schema)
+
+
+def replace_cases(
+    conn: Connection, provider: str, cases: list[Case], embedding: Embedding | None
+) -> None:
+    """색인 전체를 한 번에 바꿉니다. 중간에 실패하면 이전 색인이 그대로 남습니다.
+
+    embedding이 None이면 비우기만 합니다."""
+    with conn.transaction():
+        # 사용 중인 버전은 하나뿐이라 이전 것을 먼저 지웁니다. 사례도 함께 지워집니다.
+        conn.execute("DELETE FROM rag_versions")
+        if embedding is None:
+            return
+        version = conn.execute(
+            "INSERT INTO rag_versions (provider, model, dimensions, active)"
+            " VALUES (%s, %s, %s, true) RETURNING id",
+            (provider, embedding.model, embedding.dimensions),
+        ).fetchone()
+        assert version
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO rag_cases (version_id, case_id, role, stage, competency, content,"
+                " dimensions, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)",
+                [
+                    (
+                        version[0],
+                        case.id,
+                        case.role,
+                        case.stage,
+                        case.competency,
+                        case.content,
+                        embedding.dimensions,
+                        str(vector),
+                    )
+                    for case, vector in zip(cases, embedding.vectors, strict=True)
+                ],
+            )
+
+
+def has_cases(conn: Connection, *, provider: str, model: str, role: str, stage: str) -> bool:
+    """지금 설정으로 찾을 수 있는 사례가 있는지 봅니다."""
+    found = conn.execute(
+        "SELECT 1 FROM rag_cases c JOIN rag_versions v ON v.id = c.version_id"
+        " WHERE v.active AND v.provider = %s AND v.model = %s AND c.role = %s AND c.stage = %s"
+        " LIMIT 1",
+        (provider, model, role, stage),
+    ).fetchone()
+    return found is not None
+
+
+def nearest_cases(
+    conn: Connection, embedding: Embedding, *, provider: str, role: str, stage: str
+) -> list[tuple[str, str, str, float]]:
+    """(ID, 역량, 본문, 거리)를 가까운 순서로 최대 3건 돌려줍니다."""
+    # has_cases 뒤에 색인이 바뀌어도 다른 모델의 벡터와 비교하지 않도록 버전을 다시 봅니다.
+    return conn.execute(
+        """
+        SELECT c.case_id, c.competency, c.content, c.embedding <=> %(vector)s::vector AS distance
+        FROM rag_cases c JOIN rag_versions v ON v.id = c.version_id
+        WHERE v.active AND v.provider = %(provider)s AND v.model = %(model)s
+          AND v.dimensions = %(dimensions)s AND c.role = %(role)s AND c.stage = %(stage)s
+        ORDER BY distance, c.case_id
+        LIMIT 3
+        """,
+        {
+            "vector": str(embedding.vectors[0]),
+            "provider": provider,
+            "model": embedding.model,
+            "dimensions": embedding.dimensions,
+            "role": role,
+            "stage": stage,
+        },
+    ).fetchall()
