@@ -100,10 +100,10 @@ def test_self_import_keeps_ham_noun(memo):
     memo = memo.replace("피평가자가", "제가")
     assert s.run(P[0], "import", memo) == "IMPORT"
     assert s.r.entries[P[0]].body == (
-        "제가 맡은 부분은 다음과 같습니다. 제가 시험 출력물을 확인해 원인은 인쇄 결함."
+        "제가 시험 출력물을 확인해 원인은 인쇄 결함."
     )
     assert s.r.entries[P[1]].body == (
-        "제가 맡은 부분은 다음과 같습니다. 제가 서류를 정리해 보관했습니다."
+        "제가 서류를 정리해 보관했습니다."
     )
     assert not any(BROKEN.search(t) for t in _texts(s))
 

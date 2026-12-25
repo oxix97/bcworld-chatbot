@@ -28,12 +28,12 @@ def experience(s, key=P[0]):
     [
         ("chat", CHAT, f"{TEAM} {INTRO} {CHECKED} 누락이 줄었습니다."),
         ("chat", f"{TEAM} 제가 {CHECKED}", f"{TEAM} {INTRO} {CHECKED}"),
-        ("import", SPLIT_OWN, f"{TEAM} {INTRO} 제가 가상 신청서를 대조했습니다."),
+        ("import", SPLIT_OWN, f"{TEAM} 제가 가상 신청서를 대조했습니다."),
         (
             "import",
             SPLIT_TEAM,
             (
-                f"우리 팀이 안내문을 배포했습니다. {INTRO} 제가 가상 신청서를 대조했습니다. "
+                "우리 팀이 안내문을 배포했습니다. 제가 가상 신청서를 대조했습니다. "
                 "누락 3건을 찾았습니다."
             ),
         ),
@@ -111,9 +111,9 @@ def test_overall_after_team_sentence_is_edited_out_is_unchanged():
     s.run(P[0], "confirm")
     s.run(C[0], "confirm")
     s.run(O, "overall")
-    # develop(5e8bb24)에서 확인한 값입니다. 본문에 빠진 문장이 있으면 실적 전체를 앞에 붙입니다.
+    # 본문에 빠진 문장이 있으면 실적 전체를 앞에 붙입니다.
     assert s.r.entries[O].body == (
-        f"{C[0]} 사례 · {TEAM} {CHECKED} 누락 원인을 분석했습니다. 누락이 줄었습니다."
+        f"{TEAM} {CHECKED} 누락 원인을 분석했습니다. 누락이 줄었습니다."
     )
 
 

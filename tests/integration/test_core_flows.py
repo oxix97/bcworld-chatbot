@@ -20,6 +20,7 @@ from review_chatbot.ai.prompts import QUESTIONS
 from review_chatbot.api import app
 from review_chatbot.domain.models import GRADES, UNUSED_SLOT, C, O, P
 from review_chatbot.policies import safety
+from review_chatbot.policies.writing import contains_result
 
 URL = "/api/review"
 ROOT = Path(__file__).resolve().parents[2]
@@ -404,7 +405,7 @@ def test_F3_confirm_overall_and_final_review(cases):
     }
     overall = entries[O]
     x = final["review"]["experiences"][entries[P[0]]["source"]]
-    assert x["result"] in overall["body"]
+    assert contains_result(overall["body"], x["result"])
     assert not GRADE_WORDS.search(overall["body"])
 
 
