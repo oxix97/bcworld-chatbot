@@ -582,7 +582,7 @@ def test_downward_chat_keeps_evaluator_numbers_and_follow_up_counts():
         assert entry(data)["body"] == EVALUATOR_NUMBER_BODY
         data = send(client, P[0], "chat", follow_up)
         assert experience(data)["result"] == follow_up
-        assert last(data)["reply"] != "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
+        assert "수치가 충돌합니다" not in last(data)["reply"]
         assert entry(data)["body"] == (
             f"피평가자는 반품 목록을 대조했습니다. {follow_up} {EVALUATOR_TEAM}"
         )

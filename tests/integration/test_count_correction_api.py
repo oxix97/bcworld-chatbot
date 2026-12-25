@@ -4,19 +4,20 @@
 PST-01 가상 메모와 test_core_flows.py의 가상 노을 수리소 메모 문구를 씁니다.
 """
 
+import re
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from review_chatbot.ai.mock import AMBIGUOUS_COUNT_MESSAGE
+from review_chatbot.ai.mock import AMBIGUOUS_COUNT_MESSAGE, MISSING_COUNT_MESSAGE
 from review_chatbot.api import app
 from review_chatbot.domain.models import P
 
 URL = "/api/review"
 ROOT = Path(__file__).resolve().parents[2]
 GROUNDING_DETAIL = "수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요."
-CONFLICT_REPLY = "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
+CONFLICT_REPLY = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
 ACTION = "신청서와 증빙 40건을 대조했습니다."
 RESULT = "누락 3건을 사전에 찾음"
 SINGLE_COUNT_MEMO = (
@@ -108,6 +109,49 @@ def test_statement_without_correction_word_stays_a_conflict(memo):
         "PARTIAL",
         CONFLICT_REPLY,
     )
+
+
+def test_example_in_conflict_reply_can_be_sent_as_written(memo):
+    """안내에 적힌 예시를 그대로 보내면 충돌이 풀립니다(#263)."""
+    client, _ = imported(memo)
+    entry, _ = first(send(client, "chat", "누락 건수는 9건입니다."))
+    example = re.search("‘(.+)’", entry["turns"][-1]["reply"])[1]
+    entry, x = first(send(client, "chat", example))
+    assert (x["action"], x["result"]) == (ACTION, "누락 9건을 사전에 찾음")
+    assert not x["conflict"] and "충돌" not in entry["turns"][-1]["reply"]
+
+
+def test_correction_of_another_unit_does_not_clear_the_conflict():
+    """시간이 충돌했는데 건수 예시를 그대로 보내면, 고친 수치가 없으므로 충돌을 풀지 않습니다(#263)."""
+    client = TestClient(app)
+    assert client.get(URL).status_code == 200
+    send(client, "chat", "제가 가상 정산표를 고쳐 처리 시간을 3시간으로 줄였습니다.")
+    _, x = first(send(client, "chat", "처리 시간은 2시간입니다."))
+    assert x["conflict"]
+    before = client.get(URL).json()
+    detail = send(client, "chat", "누락은 9건으로 정정합니다.", expected=400)["detail"]
+    assert detail == MISSING_COUNT_MESSAGE.format(unit="건")
+    assert client.get(URL).json() == before
+    entry, x = first(send(client, "chat", "처리 시간은 2시간으로 정정합니다."))
+    assert not x["conflict"] and "2시간" in entry["body"] and "3시간" not in entry["body"]
+
+
+def test_conflicting_count_in_shortfall_response_is_corrected():
+    """충돌한 수치가 행동·결과가 아니라 대응에 있어도 정정한 값으로 바꿉니다(#263)."""
+    client = TestClient(app)
+    assert client.get(URL).status_code == 200
+    for text in (
+        "가상 신청 처리 목표 120건, 실적 98건으로 미달했습니다.",
+        "담당 인력이 줄었기 때문입니다.",
+        "제가 신청서 70건을 다시 대조했습니다.",
+        "다음 분기에는 접수 순서를 정하겠습니다.",
+    ):
+        send(client, "chat", text)
+    _, x = first(send(client, "chat", "신청서는 50건입니다."))
+    assert x["conflict"] and "70건" in x["response"]
+    entry, x = first(send(client, "chat", "신청서는 50건으로 정정합니다."))
+    assert not x["conflict"] and "50건" in x["response"]
+    assert "50건" in entry["body"] and "70건" not in entry["body"]
 
 
 def test_direct_edit_needs_the_count_in_evidence_first(memo):
