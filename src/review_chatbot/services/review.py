@@ -389,6 +389,16 @@ class ReviewService:
             and safety.trait_claim(text)
         ):
             raise ValueError(safety.TRAIT_MESSAGE)
+        # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
+        if (
+            self.downward
+            and (
+                op == "import"
+                or (op == "chat" and chat_intent(self.r.entries[k], text) == "chat")
+            )
+            and safety.enters_reference(text, self.r.reference)
+        ):
+            raise ValueError(safety.REFERENCE_MESSAGE)
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         try:
             result = work.change(k, op, text.strip(), source)

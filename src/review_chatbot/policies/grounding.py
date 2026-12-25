@@ -33,7 +33,7 @@ _PERIOD = re.compile(
     r"(?:\d{4}\s*년|\d{1,2}\s*(?:월|분기|주차)|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
     r"|지난\s*(?:달|주|분기|해)|이번\s*(?:달|주|분기|해)|올해|작년)"
 )
-LIST_MARK = re.compile(r"(?m)^\s*(?:[-*•]\s+|\d+[.)]\s+)")
+LIST_MARK = re.compile(r"(?m)^\s*(?:[-*•·●]\s+|\d+[.)]\s+)")
 _CLAUSE = re.compile(r"\n|[;!?。]|(?<!\d)[,.]|[,.](?!\d)")
 _WORD = re.compile(r"[가-힣A-Za-z]+")
 _PARTICLE = re.compile(r"(?:은|는|을|를|이|가|에서|으로)$")

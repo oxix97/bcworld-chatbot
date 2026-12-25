@@ -1,6 +1,7 @@
 import re
 
-from .grounding import evaluator_voice, normalized, require_grounded_numbers
+from .grounding import LIST_MARK, evaluator_voice, normalized, require_grounded_numbers
+from .writing import polite_sentence
 
 _GRADE = re.compile(
     r"(?<![A-Za-z])[SABCD](?:[+-])?\s*(?:등급|로\s*(?:평가|판정|추천|채점|부여))"
@@ -108,6 +109,9 @@ _TRAIT = re.compile(
 )
 _REFERENCE_ACTOR = re.compile(r"피평가자(?:가|는|도)|제가|저는")
 _REFERENCE_MIN = 12
+_SENTENCE_OR_LINE = re.compile(r"(?<=[.!?])\s+|\n")
+_ITEM_TITLE = re.compile(r"^[^:]+:\s*")
+_GOAL_AND_ACTUAL = re.compile(r"목표\D{0,5}\d.*(?:중|대비|실제|실적)\D{0,5}\d")
 
 
 def trait_claim(text):
@@ -126,8 +130,31 @@ def copies_reference(text, reference):
         return False
     return any(
         len(p := _plain(s)) >= _REFERENCE_MIN and p in ref
-        for s in re.split(r"(?<=[.!?])\s+|\n", text)
+        for s in _SENTENCE_OR_LINE.split(text)
     )
+
+
+def _closed(sentence):
+    return polite_sentence(sentence.strip().rstrip(".!?")).replace("되었습니다", "됐습니다")
+
+
+def enters_reference(text, reference):
+    """행동과 결과로 나누기 전의 입력에 1차 의견과 같은 문장이 있는지 봅니다(#262).
+
+    글머리표와 '제목: '을 떼고 끝맺음을 맞춰 견줍니다. 문장이 아닌 머리줄과, 두 평가자가 같게 적을 수밖에 없는
+    목표·실적 수치는 보지 않습니다."""
+    ref = "\n".join(map(_closed, _SENTENCE_OR_LINE.split(reference)))
+    for sentence in _SENTENCE_OR_LINE.split(text):
+        body = LIST_MARK.sub("", sentence)
+        for candidate in (body, _ITEM_TITLE.sub("", body)):
+            closed = _closed(candidate)
+            if (
+                closed.endswith("니다.")
+                and not _GOAL_AND_ACTUAL.search(closed)
+                and copies_reference(closed, ref)
+            ):
+                return True
+    return False
 
 
 def validate(
