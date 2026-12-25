@@ -1,7 +1,9 @@
 import json
 import logging
+import ssl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from functools import cache
 from threading import RLock
 from time import monotonic, sleep
 from typing import Any
@@ -70,11 +72,17 @@ def today() -> date:
     return datetime.now(timezone(timedelta(hours=9))).date()
 
 
+@cache
+def ssl_context() -> ssl.SSLContext:
+    """인증서 묶음을 읽는 데 시간이 걸려, 겹친 요청이 서로 기다리지 않게 한 번만 읽습니다."""
+    return httpx.create_ssl_context()
+
+
 def real_transport(ready: bool) -> httpx.BaseTransport:
     """실제 전송기는 글 작성과 임베딩 모두 여기에서만 만듭니다."""
     if not ready:
         raise ProviderError(EXTERNAL_MODEL_BLOCKED)
-    return httpx.HTTPTransport()
+    return httpx.HTTPTransport(verify=ssl_context())
 
 
 def check_transport(ready: bool, transport: httpx.BaseTransport | None) -> None:
