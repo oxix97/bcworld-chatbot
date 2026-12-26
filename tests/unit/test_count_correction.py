@@ -286,8 +286,8 @@ def test_part_of_a_comma_number_is_not_replaced():
 
 
 def test_comma_number_is_corrected_in_situation_too():
-    first = "제가 가상 신청서 40건을 점검해 누락 5건을 찾았습니다."
-    x = experience(talked(first, "누락 1,300건으로 정정합니다."))
+    found = "제가 가상 신청서 40건을 점검해 누락 5건을 찾았습니다."
+    x = experience(talked("누락 5건이 발견됐습니다.", found, "누락 1,300건으로 정정합니다."))
     assert "누락 1,300건" in x.result
     assert "누락 1,300건" in x.situation
 

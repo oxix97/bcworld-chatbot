@@ -104,17 +104,15 @@ def test_overall_has_no_intro_and_one_team_sentence():
     assert "제가 맡은 부분은" not in body and body.count("팀은 안내문을") == 1
 
 
-def test_overall_after_team_sentence_is_edited_out_is_unchanged():
+def test_overall_keeps_the_user_edit_without_the_team_sentence():
     s = draft(CHAT)
     competency(s)
     s.run(P[0], "edit", f"{INTRO} {CHECKED} 누락이 줄었습니다.")
     s.run(P[0], "confirm")
     s.run(C[0], "confirm")
     s.run(O, "overall")
-    # 본문에 빠진 문장이 있으면 실적 전체를 앞에 붙입니다.
-    assert s.r.entries[O].body == (
-        f"{TEAM} {CHECKED} 누락 원인을 분석했습니다. 누락이 줄었습니다."
-    )
+    # 실적은 결과만 담으므로(#268) 사용자가 본문에서 지운 문장을 다시 붙이지 않습니다.
+    assert s.r.entries[O].body == f"{CHECKED} 누락이 줄었습니다."
 
 
 def test_downward_draft_is_unchanged():
