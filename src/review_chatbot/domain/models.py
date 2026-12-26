@@ -79,6 +79,8 @@ class Experience(Model):
     # 응답과 로그에 넣지 않습니다(#231).
     said: list[str] = Field(default_factory=list, exclude=True)
     unread: list[str] = Field(default_factory=list, exclude=True)
+    # Mock이 읽은 본인의 맡은 업무 문장입니다. 값은 목표 미달 문장의 업무 이름으로 쓰는지입니다(#268).
+    duties: dict[str, bool] = Field(default_factory=dict, exclude=True)
 
     @property
     def facts(self):

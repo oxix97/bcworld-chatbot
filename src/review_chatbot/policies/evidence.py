@@ -62,7 +62,7 @@ def missing_gaps(x: Experience, skill: str | None, recs: list[str]) -> list[str]
             gaps.append("계획")
         if not skill:
             return gaps
-    if not (x.situation or x.action):
+    if not (x.situation or x.action or x.duties):
         gaps.append("업무")
     if not x.action:
         gaps.append("행동")

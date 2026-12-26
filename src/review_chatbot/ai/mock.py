@@ -1,6 +1,6 @@
 import re
 
-from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Feedback
+from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Experience, Feedback
 from ..policies import safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import (
@@ -33,6 +33,7 @@ from .splitter import (
     PERSONAL_ACTOR_RE,
     RESULT_SIGNAL_RE,
     TEAM_ACTOR_RE,
+    acted,
     close_clause,
     close_clauses,
     extract_goal_actual,
@@ -104,6 +105,11 @@ _SHORTFALL_CORRECT_GOAL_RE = re.compile(rf"목표(?:를|는|은|가)?\s*{_QTY_RE
 _SHORTFALL_CORRECT_ACTUAL_RE = re.compile(
     rf"(?:실적|실제)(?:을|를|은|는|이|가)?\s*{_QTY_RE}"
 )
+
+
+def _drop_self_head(text: str) -> str:
+    """맨 앞의 '제가'·'저는'만 뗍니다. 다른 사람의 주어는 그 사람의 일로 읽히게 남깁니다."""
+    return re.sub(rf"^(?:{_SELF_ACTOR})\s+", "", text)
 
 
 def _own_facts(x) -> str:
@@ -178,11 +184,20 @@ def _apply_shortfall_correction(x, raw: str) -> bool:
             x.unit = match[2]
         x.conflict = False
         updated = True
+    _keep_shortfall_subject(x)
     return updated
+
+
+def _keep_shortfall_subject(x) -> None:
+    """목표 미달 문장은 업무 이름을 task에서도 찾으므로, 이름으로 쓰지 않는 업무 문장을 뺍니다(#268)."""
+    if is_shortfall(x):
+        x.task = " ".join(s for s in _sentences(x.task) if x.duties.get(s, True))
 
 
 def _derive_title(x) -> str:
     sit = x.situation.strip().split(". ")[0]
+    if x.duties and _is_own_duty(sit) and polite_sentence(sit) not in x.task:
+        sit = ""  # 뒤에서 바로잡은 업무입니다(#268).
     act = x.action.strip().split(". ")[0]
     candidate = ""
     if (
@@ -318,16 +333,16 @@ def _correct_count(x, text: str, unit: str) -> None:
     }
     for key in fields:
         setattr(x, key, replaced(getattr(x, key)))
+
     # 상황·책임은 값·항목·기간이 같은 수치가 있는 문장만 바꿉니다(#209).
-    for key in ("situation", "task"):
-        parts = re.split(r"((?<=[.!?])\s+)", getattr(x, key))
-        setattr(
-            x,
-            key,
-            "".join(
-                replaced(p) if source_bindings(p)[0] & changed else p for p in parts
-            ),
+    def same_replaced(value: str) -> str:
+        parts = re.split(r"((?<=[.!?])\s+)", value)
+        return "".join(
+            replaced(p) if source_bindings(p)[0] & changed else p for p in parts
         )
+
+    x.situation, x.task = same_replaced(x.situation), same_replaced(x.task)
+    x.duties = {same_replaced(duty): names for duty, names in x.duties.items()}
 
 
 _COUNT_RE = re.compile(r"(\d+)(건|시간|분)(?!이 아니라)")
@@ -417,7 +432,40 @@ _OWN_ACTOR_SPLIT_RE = re.compile(
 # 이름처럼 목록에 없는 주어도 있어, 주어 조사가 보이는 문장은 본인 행동으로 잇지 않고 결과로 둡니다.
 # shortcut: '같은'·'많이'도 걸립니다. 형태소 분석을 들이면 좁힙니다.
 _MAYBE_SUBJECT_RE = re.compile(r"[가-힣](?:이|가|은|는|께서|에서)\s")
+_SITUATION_RE = re.compile("결산|증빙|전표|보고서|정산|마감|서식|회계|누락|재고|반려|담당")
 _DUTY_RE = re.compile(r"(?:담당했|담당하였|담당이었|맡았|맡게 됐|책임졌|책임을 졌)[가-힣]*[.]?$")
+# 셀프에서만 더 읽는 끝말입니다. '급수 업무가 아니라 안내 업무였습니다'는 바로잡는 말일 때만 읽습니다.
+_SELF_DUTY_RE = re.compile(
+    r"(?:(?:하는|[을를]\s\S+는|업무가\s아니(?:라|고)\s.*(?<![운한은]))\s업무(?:였|이었)|맡게 되었)"
+    r"[가-힣]*[.]?$"
+)
+# 목록에 없는 이름도 주어일 수 있어, 주어로 보이는 말이 있으면 본인이 맡은 업무로 보지 않습니다(#268).
+# 부정형 전방탐색은 주어가 아닌 낱말('평가 업무', '만족도 조사')과 꾸미는 말('확인하는 업무')입니다.
+# shortcut: 표에 없는 낱말은 주어로 봅니다. 그때는 전처럼 맡은 업무를 다시 묻습니다.
+_OTHER_SUBJECT_RE = re.compile(
+    # 이·가·께서
+    r"(?:^|\s)(?!(?:같이|많이|없이|종이|놀이|높이|길이|어린이"
+    r"|\S*(?:평가|추가|휴가|허가|증가|참가|단가|원가))\s)\S+(?:이|가|께서)\s(?!아니)"
+    # 은·는
+    r"|(?:^|(?<![을를])\s)(?!(?:많은|작은|같은|받은|맡은|남은|높은|낮은|늦은|있는|없는"
+    r"|올해는|지난해는|사실은|실은|정확히는|실제로는|\S*(?:에는|에서는|때는))\s"
+    r"|\S{2,}(?:하는|되는)\s(?:업무|일|역할|작업)(?:[을를도]|였|이었)"
+    r"|(?:(?<=맡은\s)|(?<=제\s)|(?<=주요\s)|(?<=주된\s))(?:업무는|일은|역할은)\s)\S+(?:은|는)\s"
+)
+# '지수도 안내문을', '협력사에서'처럼 결과 문장에서도 다른 사람의 일로 보는 말입니다.
+_OUTSIDER_RE = re.compile(
+    r"(?:^|\s)(?!(?:지도|제도|온도|습도|속도|진도|빈도|정도|태도|한도|각도|밀도|강도|용도|별도"
+    r"|(?:만족|완성|신뢰|참여|선호|숙련|난이|안내|\S*년|\S*연)도)\s)\S+도\s(?:\S*[^고며\s]\s)*?\S+[을를]\s"
+    r"|(?:협력\S*|외주\S*|거래처|고객사|(?:다른|옆|타)\s?\S+)에서\s"
+)
+# 결과 문장의 '확인하는 시간을', '찾은 누락을'은 주어가 아니라 꾸미는 말입니다.
+_MODIFIER_RE = re.compile(
+    r"\s?(?:\S{2,}(?:하는|되는)|\S*않[은는]|걸리는|기다리는|빠지는|드는|쓰는|생기는|남는|찾는|만드는|늘어나는"
+    r"|찾은|적은|넣은|모은|묶은|쌓은)\s"
+)
+_FREE_SUBJECT_RE = re.compile(NOT_MODIFYING)
+# 본인이 찾거나 줄인 결과입니다. '누락이 발견됐습니다'처럼 저절로 생긴 일은 상황으로 둡니다.
+_FOUND_RE = re.compile(r"(?:찾았|찾아냈|발견했|발견하였|줄였|단축했|없앴|막았)[가-힣]*[.]?$")
 _PASSIVE_RE = re.compile(r"됐|되었|졌|줄었|늘었|받았")
 
 
@@ -442,6 +490,130 @@ def _actor_clauses(sentence: str) -> list[str]:
     ]
 
 
+def _has_other_subject(text: str) -> bool:
+    return bool(
+        names_other(text) or _OTHER_SUBJECT_RE.search(text) or _OUTSIDER_RE.search(text)
+    )
+
+
+def _done_by_other(sentence: str) -> bool:
+    """다른 사람이 낸 결과면 참입니다. '문의가 줄었습니다'처럼 사람이 한 일이 아니면 거짓입니다."""
+    if not (acted(sentence) or _FOUND_RE.search(sentence) or _DUTY_RE.search(sentence)):
+        return False
+    return bool(names_other(sentence) or _OUTSIDER_RE.search(sentence)) or any(
+        not _MODIFIER_RE.fullmatch(m[0]) and _FREE_SUBJECT_RE.match(sentence, m.end() - 1)
+        for m in _OTHER_SUBJECT_RE.finditer(sentence)
+    )
+
+
+def _own_clause(sentence: str) -> str:
+    """'급수는 지수가 맡았고 저는 안내를 맡았습니다'에서 본인의 업무를 적은 뒤 절만 남깁니다."""
+    lead = re.match(r"(.*(?:맡|담당)\S*(?:\s않\S*)?(?:고|며|지만|는데)\s)\S", sentence)
+    if lead and (
+        _DENIED_DUTY_RE.search(lead[1])
+        or (_has_other_subject(lead[1]) and not _OWN_ACTOR_RE.search(lead[1]))
+    ):
+        return sentence[lead.end(1) :]
+    return sentence
+
+
+def _is_own_duty(sentence: str) -> bool:
+    """본인이 맡은 업무를 적은 문장이면 참입니다. 주어가 없으면 본인의 업무로 봅니다."""
+    sentence = _own_clause(sentence.rstrip("! "))
+    if not (_DUTY_RE.search(sentence) or _SELF_DUTY_RE.search(sentence)):
+        return False
+    *own, rest = _OWN_ACTOR_RE.split(sentence)
+    # 주어 없는 '민지 담당이었습니다'는 누구의 담당인지 알 수 없습니다.
+    if rest.startswith("아니") or (not own and "담당이었" in rest):
+        return False
+    return not _has_other_subject(rest)
+
+
+def _own_duties(task: str) -> list[str]:
+    return [s for s in _sentences(polite_sentence(task)) if _is_own_duty(s)]
+
+
+def _duty_text(sentence: str) -> str:
+    """초안에 쓸 업무 문장입니다. '사실은 급수가 아니라' 같은 바로잡는 앞말을 뗍니다."""
+    text = polite_sentence(sentence).replace("였어요.", "였습니다.")
+    text = re.sub(r"^(?:사실은|실은|정확히는|실제로는)\s+", "", text)
+    if _ADDED_DUTY_RE.search(text):
+        return text
+    text = re.sub(r"^.*(?:아니(?:라|고)|(?:업무|일)\s(?:말고|대신))\s+", "", _own_clause(text))
+    return text if _is_own_duty(text) else re.sub(r"업무(?:였|이었)습니다", "업무를 맡았습니다", text)
+
+
+def _found_by_self(sentence: str) -> str:
+    """본인이 찾은 결과면 행위자를 뗀 문장을, 아니면 빈 문자열을 돌려줍니다."""
+    body = _drop_self_head(sentence)
+    if (
+        not _FOUND_RE.search(body)
+        or _MAYBE_SUBJECT_RE.search(body)
+        or _has_other_subject(body)
+    ):
+        return ""
+    return _sentence(body)
+
+
+def _record_duty(x, sentences: dict[str, bool], text: str) -> None:
+    """맡은 업무를 task에 잇습니다. 메시지(text)가 바로잡는 말이면 앞에 적은 업무를 바꿉니다.
+
+    sentences의 값은 #268 전에도 task에 넣던 문장인지입니다. 그런 문장만 목표 미달 문장의 업무 이름이 됩니다."""
+    named = any(sentences.values())
+    before = _own_duties(x.task)
+    # 목표 문장처럼 업무가 아닌 글은 전처럼 업무 이름이 되는 문장을 적을 때만 바꿉니다.
+    others = [s for s in _sentences(polite_sentence(x.task)) if not named and s not in before]
+    corrects = _CORRECTS_RE.search(text) or any(map(_REPLACED_DUTY_RE.search, sentences))
+    if corrects and not _ADDED_DUTY_RE.search(text):
+        x.action = " ".join(
+            s for s in _sentences(x.action) if not _is_own_duty(polite_sentence(s))
+        )
+        before = []
+    new = {
+        d: names
+        for d, names in ((_duty_text(s), names) for s, names in sentences.items())
+        # 앞 업무를 줄여 다시 적은 '안내 업무를 맡았습니다'는 겹치므로 넣지 않습니다.
+        if names or not any(_words(d) <= _words(b) for b in before)
+    }
+    x.duties = {d: x.duties.get(d, True) and not named for d in before} | {
+        d: names or x.duties.get(d, False) for d, names in new.items() if _is_own_duty(d)
+    }
+    x.task = " ".join(dict.fromkeys([*before, *others, *new]))
+
+
+def _correct_duty_count(x, text: str) -> bool:
+    """맡은 업무에만 적힌 수치를 바로잡습니다. 업무 문장도 초안에 나옵니다(#268).
+
+    더 기록할 행동이 없는 문장이면 참입니다."""
+    if x.goal or not _own_duties(x.task):
+        return False
+    if named := _REPLACED_RE.search(text):
+        old, new = token(named["old"]), named["new"]
+    elif request := _REQUEST_RE.search(text):
+        unit = token(request["unit"])
+        new = _quantities(request[0], unit)[0]
+        label = _words(text[: request.start()]) - {""}
+        found = {token(q) for q in _quantities(x.task, unit)}
+        other_item = label and not label & _words(x.task)
+        if len(found) != 1 or _quantities(x.facts, unit) or other_item:
+            return False
+        old = found.pop()
+    else:
+        return False
+
+    def has_old(value: str) -> bool:
+        return any(token(m[0]) == old for m in QUANTITY.finditer(value))
+
+    def corrected(value: str) -> str:
+        return QUANTITY.sub(lambda m: new if token(m[0]) == old else m[0], value)
+
+    if has_old(x.facts) or not has_old(x.task):
+        return False
+    x.situation, x.task = corrected(x.situation), corrected(x.task)
+    x.duties = {corrected(duty): names for duty, names in x.duties.items()}
+    return not _ends_with_action(text)
+
+
 def _mixes_actors(text: str) -> bool:
     """본인 주어가 있고, 나눈 절 가운데 다른 사람만 나오는 절이 있으면 참입니다(#211)."""
     return bool(_OWN_ACTOR_RE.search(text)) and any(
@@ -455,7 +627,8 @@ def _record_sentences(x, sentences: list[str], stage):
     text = " ".join(sentences)
     if _apply_shortfall_correction(x, text):
         return x
-    actor = _EVALUEE_ACTOR if stage in DOWNWARD_STAGES else _SELF_ACTOR
+    downward = stage in DOWNWARD_STAGES
+    actor = _EVALUEE_ACTOR if downward else _SELF_ACTOR
     actor_re = re.compile(rf"(^|\s)(?:{actor})\s+")
     if x.facts:
         for sentence in sentences:
@@ -476,7 +649,10 @@ def _record_sentences(x, sentences: list[str], stage):
 
     answering = bool(x.asked) and x.asked[-1] in C
     anchored = bool(x.action)
-    situation, task, team, action, result = [], [], [], [], []
+    # 맡은 업무를 밝힌 뒤에는 주어 없는 행동도 본인의 일로 봅니다(#268).
+    on_duty = not downward and bool(_own_duties(x.task))
+    situation, team, action, result = [], [], [], []
+    task: dict[str, bool] = {}
     for sentence in sentences:
         unfinished = _NOT_EVIDENCE_RE.search(sentence.rstrip(".! "))
         for clause in close_clauses(_actor_clauses(sentence), sentence):
@@ -493,21 +669,26 @@ def _record_sentences(x, sentences: list[str], stage):
                 continue
             body = _LEADING_CONJUNCTION_RE.sub("", clause)
             body = actor_re.sub(r"\1", body, count=1)
-            if own and not answering and _DUTY_RE.search(clause):
-                task.append(body)
+            duty = not downward and _is_own_duty(clause)
+            told = bool(own and _DUTY_RE.search(clause))
+            if not answering and (duty or told):
+                task[body] = told
+                if not own and not anchored:
+                    situation.append(body)
+                on_duty = on_duty or duty
             elif own or (
-                anchored
+                (anchored or (on_duty and not _has_other_subject(body)))
                 and not _MAYBE_SUBJECT_RE.search(body)
                 and _ends_with_action(body)
             ):
                 done, outcome = split_action_and_result(body.rstrip("."))
                 action.append(done)
                 result.append(outcome)
-            elif anchored:
+            elif anchored or (not downward and _found_by_self(body)):
                 result.append(body)
             else:
                 situation.append(body)
-            anchored = anchored or own
+            anchored = anchored or own or bool(action)
 
     def joined(*parts: str) -> str:
         return unique_sentences(" ".join(map(polite_sentence, filter(None, parts))))
@@ -518,8 +699,10 @@ def _record_sentences(x, sentences: list[str], stage):
         x.result = joined(x.result if answering else "", *result)
     if team:
         x.team_action = joined(x.team_action, *team)
-    if task:
+    if task and downward:
         x.task = joined(*task)
+    elif task:
+        _record_duty(x, task, text)
     if situation and not x.situation:
         x.situation = joined(*situation)
     return x
@@ -530,6 +713,24 @@ _REPLACE_RE = re.compile(
     r"아니라|아니고|아닙니다|아니에요|정정|바로잡|잘못\s?(?:적|썼|말|입력했)|사실(?:은|,)"
     r"|(?:정확히|정확하게|실제로)는|한 일은|빼\s?주|담당이|그건\s|(?<!지)(?<=[가-힣])만\s"
 )
+# 업무 문장과 따로 적어도 앞에 적은 업무를 바꾸는 말입니다. '전표 정정 업무'와 '40건으로 정정합니다'는 뺍니다(#268).
+_CORRECTS_RE = re.compile(
+    r"(?<!로\s)정정(?:합니다|하겠|할게|해\s?주)|바로잡(?:습|겠|을게|아\s?주)"
+    r"|잘못\s?(?:적었|썼|말했|말씀|입력했)(?!던)"
+)
+# 업무 문장 안에서 앞 업무를 바꾸는 말, 앞 업무에 더하는 말, 업무를 부정하는 말입니다(#268).
+_REPLACED_DUTY_RE = re.compile(
+    r"아니라|아니고|(?:사실|실)은\s|(?:정확히|정확하게|실제로)는|(?<!지)(?<=[가-힣])만\s"
+    r"|(?:업무|일)\s(?:말고|대신)"
+)
+_ADDED_DUTY_RE = re.compile(
+    r"뿐(?:만)?\s아니라|도\s(?:\S+\s)?(?:맡|담당)|아니(?:라|고)\s(?:제가|저는)\s"
+)
+_DENIED_DUTY_RE = re.compile(
+    r"(?:맡|담당하|책임지)지(?:는|도)?\s않|안\s맡|맡은 적(?:이|은)?\s없|담당이\s아니"
+)
+# '확인표 만든 건 팀이고'처럼 한 사람을 뒤에 밝힌 말입니다.
+_DOER_LAST_RE = re.compile(r"(?:건|것은|사람은)\s(?!제가|저)\S+(?:고|며|지만|데|니다)(?:[\s.]|$)")
 _OWN_ACTOR_RE = re.compile(rf"(?:^|\s)(?:{_SELF_ACTOR}|{_EVALUEE_ACTOR})\s")
 # 목록에 없는 이름도 잡습니다: 주어 뒤에 행동 동사가 오는 절('지수가 만들었고').
 _SOMEONE_ACTED_RE = re.compile(
@@ -538,13 +739,17 @@ _SOMEONE_ACTED_RE = re.compile(
 )
 
 
-def _parts_before_own_actor(text: str) -> list[str]:
-    """절마다 본인 주어 앞부분을 돌려줍니다. 본인 주어가 없는 절은 전체입니다."""
+def _clauses(text: str) -> list[str]:
     return [
-        _OWN_ACTOR_RE.split(clause)[0]
+        clause
         for sentence in _sentences(text)
         for clause in re.split(r"(?<=[고며만데])\s+", sentence)
     ]
+
+
+def _parts_before_own_actor(text: str) -> list[str]:
+    """절마다 본인 주어 앞부분을 돌려줍니다. 본인 주어가 없는 절은 전체입니다."""
+    return [_OWN_ACTOR_RE.split(clause)[0] for clause in _clauses(text)]
 
 
 def _names_other_actor(text: str) -> bool:
@@ -616,9 +821,59 @@ def _drop_replaced_claim(x, action: str) -> None:
             setattr(x, field, "")
 
 
-def _settle_action(x, action: str, result: str, text: str) -> None:
+_ITEM_RE = re.compile(
+    r"([가-힣]+?)(?:(?:\s(?:업무|일|작업|역할))?(?:은|는|을|를)\s|(?=\s[가-힣]+\s(?:건|것은|사람은)\s))"
+)
+
+
+def _disowned_clauses(text: str, action: str) -> list[str]:
+    """본인의 업무가 아니라고 밝힌 절입니다. 바로잡는 말 없이 '안내문은 팀이 만들었습니다'만 적으면 뺍니다."""
+    corrects = _REPLACE_RE.search(text) or _raises_earlier_topic(text, action)
+    disowned = []
+    for clause in _clauses(text):
+        others = _OWN_ACTOR_RE.split(clause)[0]
+        if _DENIED_DUTY_RE.search(clause):
+            disowned.append(clause)
+        elif (
+            _DOER_LAST_RE.search(others)
+            or "담당이" in others
+            or (_names_other_actor(others) and (corrects or "맡" in others))
+        ):
+            disowned.append(others)
+    return disowned
+
+
+def _drop_disowned_duty(x, action: str, task: str, text: str) -> None:
+    """앞에서 맡았다고 적은 업무를 '확인표는 팀이 만들었고 저는 분류만'처럼 바로잡거나 부정하면 비웁니다(#268).
+
+    action·task는 이 메시지를 처리하기 전 값입니다. 하향 평가에는 duties가 없어 바뀌지 않습니다."""
+    if is_shortfall(x) or not x.duties:
+        return
+    told = " ".join(_disowned_clauses(text, action))
+    items = set(_ITEM_RE.findall(told))
+    # '열쇠 관리는 맡지 않았습니다'가 '화분 관리'까지 지우지 않게 낱말이 가장 많이 겹치는 업무만 비웁니다.
+    shared = {
+        _drop_self_head(s): len(_words(told) & _words(s))
+        for s in _own_duties(task)
+        if items & _words(s)
+    }
+    if not shared:
+        return
+    dropped = {duty for duty, count in shared.items() if count == max(shared.values())}
+    for field in ("situation", "task", "action"):
+        kept = [
+            s
+            for s in _sentences(getattr(x, field))
+            if _drop_self_head(polite_sentence(s)) not in dropped
+        ]
+        setattr(x, field, " ".join(kept))
+    x.duties = {d: names for d, names in x.duties.items() if _drop_self_head(d) not in dropped}
+
+
+def _settle_action(x, action: str, result: str, task: str, text: str) -> None:
     _keep_earlier_action(x, action, result, text)
     _drop_replaced_claim(x, action)
+    _drop_disowned_duty(x, action, task, text)
 
 
 def _downward_support(x, raw: str) -> str:
@@ -677,16 +932,21 @@ class MockAIClient:
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
         raw = text.strip()
-        action, result = x.action, x.result
+        action, result, task = x.action, x.result, x.task
         if has_multiple_tasks(raw):
             raise ValueError(MULTIPLE_TASKS_MESSAGE)
         raw = LIST_MARK.sub("", raw)
         actor = _SELF_ACTOR
-        if stage in DOWNWARD_STAGES:
+        downward = stage in DOWNWARD_STAGES
+        if downward:
             actor = _EVALUEE_ACTOR
             raw = _downward_support(x, raw)
-            if not raw:
-                return x
+        else:
+            sentences = _sentences(raw)
+            rest = [s for s in sentences if not _correct_duty_count(x, s)]
+            raw = raw if rest == sentences else " ".join(rest)
+        if not raw:
+            return x
         t = raw.split(". ")[0].rstrip(".")
         find = lambda pattern: re.search(pattern, t)
         if "팀이 만들" in t and "반려 사유" in t:
@@ -707,6 +967,7 @@ class MockAIClient:
                 else x.result
             )
             _drop_replaced_claim(x, action)
+            _drop_disowned_duty(x, action, task, text)
             return x
         sentences = _sentences(raw)
         if (
@@ -715,7 +976,7 @@ class MockAIClient:
             and not all(extract_goal_actual(raw)[:2])
         ):
             _record_sentences(x, sentences, stage)
-            _settle_action(x, action, result, text)
+            _settle_action(x, action, result, task, text)
             return x
         if (
             x.asked
@@ -732,6 +993,7 @@ class MockAIClient:
         if goal and actual:
             x.goal, x.actual, x.unit = goal, actual, unit
             x.conflict = False
+            _keep_shortfall_subject(x)
             if not x.situation:
                 # 앞선 활동 문장이 업무명 자리에 들어가지 않게 목표·실적이 적힌 문장을 씁니다(#156).
                 goals = [s.rstrip(".") for s in _sentences(raw) if any(extract_goal_actual(s))]
@@ -810,19 +1072,21 @@ class MockAIClient:
         if n and _count_conflicts(x, n, stage):
             x.conflict = True
             return x
-        if (
-            find("결산|증빙|전표|보고서|정산|마감|서식|회계|누락|재고|반려|담당")
-            and not x.situation
-        ):
-            x.situation = t
-        if (
+        duty = not downward and not is_shortfall(x) and _is_own_duty(t)
+        if duty:
+            _record_duty(x, {t: "담당" in t and "담당자" not in t}, t)
+        elif (
             find("담당|목표")
             and "담당자" not in t
             and not (goal and actual)
             and "미달" not in t
             and not is_shortfall(x)
+            and (downward or not _DENIED_DUTY_RE.search(t))
         ):
-            x.task = t
+            # 셀프의 맡은 업무는 남기되, 전처럼 이 문장이 목표 미달 문장의 업무 이름이 되게 합니다(#268).
+            kept = [] if downward else _own_duties(x.task)
+            x.task = " ".join([*kept, t])
+            x.duties = dict.fromkeys(x.duties, False)
         if all(
             word in t
             for word in ("반려 사유", "확인표", "분류", "자주 빠지는 서류", "만들")
@@ -839,6 +1103,8 @@ class MockAIClient:
             x.result = (
                 f"{dup[1] if dup else '중복'} {n[0]}을 찾아 정정을 요청했습니다."
             )
+        elif duty and x.action and _REPLACE_RE.search(t):
+            pass  # 업무를 바로잡는 말은 앞에 적은 행동을 바꾸지 않습니다(#268).
         elif find(rf"{actor}|직접") and find(
             "적용|대조|통일|정리|작성|검수|만들|분류|분석|확인|찾아|추가|수정|제작|개선|검토|배포|고쳐|바꿔"
             # 우선순위를 정하고·정했·정해, 일정을 조율(#118). '일정하게'·'정해진'은 행동으로 보지 않는다.
@@ -864,9 +1130,18 @@ class MockAIClient:
                 x.result = parts[1] + "."
             else:
                 x.action = a + "."
-        elif x.action and find("발견|줄|감소|단축|됐|졌|가능|찾았|없어"):
+        elif not duty and x.action and find("발견|줄|감소|단축|됐|졌|가능|찾았|없어"):
             x.result = t + "."
-        _settle_action(x, action, result, text)
+        elif not downward and (found := _found_by_self(t)):
+            x.result = found
+        background = t
+        if not (downward or duty) and (x.action, x.result) != (action, result):
+            # 본인 행동·결과만 적은 문장은 상황이 아닙니다. 본인 주어 앞에 배경을 적었으면 상황으로 둡니다(#268).
+            own = _OWN_ACTOR_RE.search(t)
+            background = t[: own.start()] if own else ""
+        if _SITUATION_RE.search(background) and not x.situation:
+            x.situation = t
+        _settle_action(x, action, result, task, text)
         return x
 
     def recommend_competencies(self, x):
@@ -886,20 +1161,48 @@ class MockAIClient:
                 achievement=polite_sentence(x.result or observed(x.action)),
                 body=_downward_facts(x),
             )
-        if "팀이 만든" in x.result:
-            return Draft(
-                title=_derive_title(x),
-                achievement=x.result,
-                body=x.action if x.action.startswith(_SELF_HEADS) else "저는 " + x.action,
+        # '분류 업무를 맡았습니다'처럼 행동 칸에 들어간 업무 문장도 업무로 한 번만 씁니다.
+        duties = list(
+            dict.fromkeys(
+                _drop_self_head(_duty_text(s))
+                for s in _own_duties(x.task) + _own_duties(x.action)
             )
-        # 팀의 일이 '제가 맡은 부분'으로 읽히지 않게 소개 문구 앞에 둡니다(#203).
-        own = _own_facts(x)
-        # '제가'로 시작하면 소개 문구 없이도 본인의 일로 읽힙니다. 붙이면 '제가'가 겹칩니다(#261).
-        intro = own if not own or own.startswith(_SELF_HEADS) else f"{_OWN_INTRO}{own}"
+        )
+        actions = [
+            s for s in _sentences(Experience(action=x.action).facts)
+            if not _is_own_duty(polite_sentence(s))
+        ]
+        result = Experience(result=x.result).facts
+        own_result = " ".join(
+            s
+            for s in _sentences(result)
+            if not (_done_by_other(s) or _DENIED_DUTY_RE.search(s) or _CORRECTS_RE.search(s))
+        )
+        achievement = own_result or _drop_self_head(" ".join(actions or duties)) or x.facts
+        team = polite_sentence(x.team_action)
+        if "팀이 만든" in x.result:
+            own = x.action if x.action.startswith(_SELF_HEADS) else "저는 " + x.action
+            body = [*duties, own]
+        elif duties:
+            # 본인 문장이 '제가'로 이어지도록 팀의 일은 맨 뒤에 둡니다(#268).
+            first, *rest = actions or duties
+            if not (
+                _OWN_ACTOR_RE.search(first)
+                or _SELF_DUTY_RE.search(first)
+                or _has_other_subject(first)
+            ):
+                first = f"제가 {first}"
+            body = [*(duties if actions else []), first, *rest, result, team]
+        else:
+            # 팀의 일이 '제가 맡은 부분'으로 읽히지 않게 소개 문구 앞에 둡니다(#203).
+            own = _own_facts(x)
+            # '제가'로 시작하면 소개 문구 없이도 본인의 일로 읽힙니다. 붙이면 '제가'가 겹칩니다(#261).
+            intro = "" if not own or own.startswith(_SELF_HEADS) else _OWN_INTRO
+            body = [team, intro + own]
         return Draft(
             title=_derive_title(x),
-            achievement=x.facts,
-            body=" ".join(filter(None, (polite_sentence(x.team_action), intro))),
+            achievement=achievement,
+            body=" ".join(filter(None, body)),
         )
 
     def generate_competency(self, x, key, *, stage=SELF_STAGE):

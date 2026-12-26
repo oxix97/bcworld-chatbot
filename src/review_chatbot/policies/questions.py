@@ -97,7 +97,7 @@ def missing(x, skill, recs):
             return "계획"
         if not skill:
             return None
-    if not (x.situation or x.action):
+    if not (x.situation or x.action or x.duties):
         return "업무"
     if not x.action:
         return "행동"

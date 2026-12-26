@@ -105,12 +105,17 @@ def experience_facts(x):
     )
 
 
-def confirm_facts(x):
-    """확정하거나 고친 문안과 대조할 업무 하나의 근거입니다."""
+def confirm_facts(x, *, downward=False):
+    """확정하거나 고친 문안과 대조할 업무 하나의 근거입니다. 셀프 코멘트는 맡은 업무로 시작합니다(#268)."""
     return "\n".join(
         filter(
             None,
-            (x.facts, x.contribution, shortfall_policy.goal_actual_sentence(x)),
+            (
+                "" if downward else x.task,
+                x.facts,
+                x.contribution,
+                shortfall_policy.goal_actual_sentence(x),
+            ),
         )
     )
 
@@ -563,6 +568,8 @@ class ReviewService:
                 goal_name=case.goal_name,
                 said=[case.source_quote],
             )
+            if x.task and not (self.downward or self.ai.uses_user_text):
+                x.duties = dict.fromkeys(re.split(r"(?<=[.!?])\s+", x.task), True)
             evidence_policy.mark_memo(x)
             self.r.experiences[x.id] = x
             created.append(x)
@@ -811,6 +818,7 @@ class ReviewService:
         ) and not bool(target.response)
         target.said = [*target.said, *other.said]
         target.unread = [*target.unread, *other.unread]
+        target.duties = target.duties | other.duties
         target.asked = list(dict.fromkeys([*target.asked, *other.asked]))[:3]
         merged_sources: dict[str, EvidenceSource] = {}
         for field in evidence_policy.EVIDENCE_FIELDS:
@@ -1011,7 +1019,7 @@ class ReviewService:
     def _check_work(self, x: Experience, text: str) -> None:
         self.ai.validate(
             text,
-            self._basis(x, confirm_facts(x)),
+            self._basis(x, confirm_facts(x, downward=self.downward)),
             shortfall=shortfall_policy.required_values(x),
             off_goal=x.off_goal,
             **self.checks(),
@@ -1044,7 +1052,7 @@ class ReviewService:
             raise ValueError(SECTION_MESSAGE)
         parts, reasons = [], []
         for heading, x, text in sections:
-            facts = confirm_facts(x)
+            facts = confirm_facts(x, downward=self.downward)
             revision = self._revised(
                 text,
                 facts,
@@ -1174,7 +1182,7 @@ class ReviewService:
             if k != O and x is None:
                 raise ValueError("근거를 먼저 추가하세요.")
             facts = (
-                confirm_facts(x)
+                confirm_facts(x, downward=self.downward)
                 if x
                 else " ".join(evidence(r.entries[i]) for i in e.sources)
             )
@@ -1319,6 +1327,9 @@ class ReviewService:
             if not self.ai.uses_user_text:
                 previous = experience_facts(before)
                 evidence_input = "\n".join(filter(None, (previous, t)))
+                if before.duties and x.task == before.task:
+                    # 바꾸지 않은 업무의 수치는 '6건으로 정정합니다'가 가리킬 후보가 아닙니다(#268).
+                    previous = experience_facts(before.model_copy(update={"task": ""}))
                 self._check_facts(x, evidence_input, previous=previous, correction=t)
             if (
                 before.analysis

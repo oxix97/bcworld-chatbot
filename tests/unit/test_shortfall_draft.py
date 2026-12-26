@@ -149,7 +149,7 @@ def test_edit_without_goal_actual_sentence_is_rejected_and_state_kept():
     assert s.r.entries[P[0]].status == "CONFIRMED"
 
 
-def test_non_shortfall_performance_draft_is_unchanged():
+def test_non_shortfall_performance_draft_has_no_segments():
     s = ReviewService()
     for t in (
         "가상 하늘빛 우체국 모의 운영에서 접수 서류 대조 업무를 맡았습니다.",
@@ -157,7 +157,10 @@ def test_non_shortfall_performance_draft_is_unchanged():
         "접수 전에 빠진 신청 서류 2건을 발견했습니다.",
     ):
         s.run(P[0], text=t)
-    assert s.r.entries[P[0]].body.startswith("제가 맡은 부분은 다음과 같습니다.")
+    # 맡은 업무를 적었으면 소개 문구 대신 그 문장으로 시작합니다(#268).
+    assert s.r.entries[P[0]].body.startswith(
+        "가상 하늘빛 우체국 모의 운영에서 접수 서류 대조 업무를 맡았습니다. 제가 "
+    )
     assert s.draft_segments(P[0]) is None
 
 
