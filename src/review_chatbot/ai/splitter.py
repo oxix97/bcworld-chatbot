@@ -305,7 +305,7 @@ def names_own(text: str) -> bool:
     return bool(_OWN_SUBJECT_RE.search(text))
 
 
-def _acted(clause: str) -> bool:
+def acted(clause: str) -> bool:
     """절이 한 일을 적었으면 참입니다. '찾을 수 있게 됨'·'문의가 줄었고'는 일의 결과입니다."""
     last = clause.split()[-1]
     return not _CHANGED_RE.search(last) and bool(
@@ -315,7 +315,7 @@ def _acted(clause: str) -> bool:
 
 def _others_work(clause: str) -> bool:
     """본인 주어 없이 다른 사람이 한 일만 적은 절이면 참입니다(#218)."""
-    return names_other(clause) and not names_own(clause) and _acted(clause)
+    return names_other(clause) and not names_own(clause) and acted(clause)
 
 
 def _unlisted_work(clause: str) -> bool:
@@ -326,7 +326,7 @@ def _unlisted_work(clause: str) -> bool:
         bool(_UNLISTED_SUBJECT_RE.match(clause))
         and not PERSONAL_ACTOR_RE.search(clause)
         and not names_own(clause)
-        and _acted(clause)
+        and acted(clause)
     )
 
 
