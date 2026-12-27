@@ -449,10 +449,11 @@ def _split_goal_line(line: str) -> tuple[str | None, str]:
     return name[:GOAL_NAME_MAX].strip(), " ".join(rest)
 
 
-def _segment_blocks(text: str) -> list[tuple[str, str]]:
-    """메모를 (업무 글, 연결 목표) 목록으로 나눕니다.
+def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str]]:
+    """메모를 (업무 글, 그 업무에 적용되는 목표 줄) 목록으로 나눕니다.
 
-    목표 줄은 다음 목표 줄까지 그 아래 업무에 적용하고, 업무 아래 들여 쓴 목표 줄은 그 업무에만 적용합니다."""
+    목표 줄은 다음 목표 줄까지 그 아래 업무에 적용하고, 업무 아래 들여 쓴 목표 줄은 그 업무에만 적용합니다.
+    keep_all이면 머리말과 업무 외로 보고 빼는 줄도 남깁니다."""
     raws = [raw for raw in text.splitlines() if raw.strip()]
     lines: list[tuple[str, str | None, int]] = []
     for raw in raws:
@@ -482,13 +483,15 @@ def _segment_blocks(text: str) -> list[tuple[str, str]]:
             goal, work = None, raws[i].strip()
         if goal is not None:
             if work_indent is not None and indent > work_indent and not work:
-                blocks[-1] = blocks[-1][0], goal
+                blocks[-1] = blocks[-1][0], raws[i].strip()
             else:
-                current, work_indent = goal, None
+                current, work_indent = raws[i].strip(), None
         if not work:
             continue
         if work == header:
             header = ""
+            if keep_all:
+                blocks.append((work, current))
         elif bulleted and work_indent is not None and not _BULLET_RE.match(work):
             block, linked = blocks[-1]
             blocks[-1] = f"{block}\n{work}", linked
@@ -496,7 +499,7 @@ def _segment_blocks(text: str) -> list[tuple[str, str]]:
             parts = [work] if bulleted else _split_line_sentences(work)
             blocks.extend((part, current) for part in parts)
             work_indent = indent
-    return [(block, goal) for block, goal in blocks if not _is_non_work(block)]
+    return [b for b in blocks if keep_all or not _is_non_work(b[0])]
 
 
 # 주제형(_TOPIC_RE) 앞부분을 제목으로 쓰지 않는 경우(#130): 피평가자 주어('피평가자는 ~'·'피평가자가 맡은 ~')로
@@ -770,8 +773,10 @@ def split_memo_text(text: str, *, downward: bool = False) -> SplitResult:
         return SplitResult(cases=[], reject=False)
     return SplitResult(
         cases=[
-            _parse_case(block, downward).model_copy(update={"goal_name": goal})
-            for block, goal in blocks
+            _parse_case(block, downward).model_copy(
+                update={"goal_name": _split_goal_line(goal_line)[0] or ""}
+            )
+            for block, goal_line in blocks
         ],
         reject=False,
     )
@@ -788,21 +793,47 @@ def _quote_in_source(quote: str, source_text: str) -> bool:
     return bool(lines) and all(line in norm_source for line in lines)
 
 
-def title_periods(source_text: str, quote: str) -> str:
-    """업무 위의 제목 줄에 적은 기간입니다. 다음 제목이 나올 때까지 그 아래 업무에 해당합니다(#276)."""
+def _goal_periods(line: str) -> set[str]:
+    """목표 줄의 이름표('올해 목표')에 적은 기간입니다. 목표 내용의 기간은 기한일 수 있어 뺍니다(#280)."""
+    line = _BULLET_RE.sub("", line)
+    match = _GOAL_LINE_RE.match(line)
+    return ai_grounding.periods(line[: match.start(2)]) if match else set()
+
+
+def heading_periods(source_text: str, quote: str) -> str:
+    """업무의 제목 줄과 목표 줄에 적은 기간입니다(#276·#280).
+
+    제목은 다음 제목이 나올 때까지 그 아래 업무에, 목표 줄은 _segment_blocks가 정한 업무에 해당합니다."""
     quoted = [_collapse_ws(line) for line in quote.splitlines() if line.strip()]
+
+    def in_quote(line: str) -> bool:
+        # 글자가 없는 '-' 줄은 모든 '- …' 인용에 들어 있어 뺍니다.
+        return bool(re.search(r"\w", line)) and any(line in q or q in line for q in quoted)
+
     above: set[str] = set()
+    group: set[str] = set()
     found: set[str] = set()
     for line in filter(None, map(_collapse_ws, source_text.splitlines())):
-        if any(line in q or q in line for q in quoted):
-            found |= above
+        goal = _split_goal_line(line)[0]
+        if in_quote(line):
+            found |= above | group
+        elif goal == "" and not _BULLET_RE.match(line):
+            # '올해 목표:'만 적은 줄은 그 아래에 나눠 적은 목표를 묶는 제목입니다.
+            group = _goal_periods(line)
         elif not (
             _BULLET_RE.match(line)
             or ":" in line.rstrip(":")
+            or goal
             or _is_non_work(line)
             or _SENTENCE_END_RE.search(line)
         ):
             above = ai_grounding.periods(line) or above
+    # AI는 Mock이 빼는 줄도 업무로 나눌 수 있어 모든 줄에서 찾습니다.
+    for block, goal_line in _segment_blocks(normalized(source_text), keep_all=True):
+        # 세부 줄 하나만 같은 다른 업무의 목표는 쓰지 않습니다.
+        first = _collapse_ws(block.splitlines()[0])
+        if in_quote(first) or _collapse_ws(quote) in _collapse_ws(block):
+            found |= _goal_periods(goal_line)
     return " ".join(sorted(found))
 
 
@@ -926,7 +957,7 @@ def validate_split_result(
             if part
         ]
         if ai_written:
-            facts = f"{title_periods(source_text, case.source_quote)}\n{case.source_quote}"
+            facts = f"{heading_periods(source_text, case.source_quote)}\n{case.source_quote}"
             for part in written:
                 ai_grounding.check_facts(part, facts, downward=downward)
             ai_grounding.check_goal_fields(
