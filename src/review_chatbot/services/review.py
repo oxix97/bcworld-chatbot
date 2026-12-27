@@ -3,6 +3,8 @@ from collections.abc import Callable
 from functools import partial
 from typing import TypeVar, cast
 
+from pydantic import ValidationError
+
 from ..ai.client import AIClient
 from ..ai.config import ProviderError
 from ..ai.mock import MockAIClient
@@ -410,19 +412,23 @@ class ReviewService:
         if self.downward and new_work and safety.enters_reference(text, self.r.reference):
             raise ValueError(safety.REFERENCE_MESSAGE)
         guide = TITLE_GUIDE if self.downward and new_work and names_by_title(text) else ""
-        self.notice = f"{self.notice} {guide}".strip()
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         try:
             result = work.change(k, op, text.strip(), source)
-        except FactError as error:
-            if op != "chat" or not new_work:
-                if guide or (self.downward and str(error).startswith(OTHERS_WORK)):
+        except ValidationError:
+            raise
+        except ValueError as error:
+            if self.downward and str(error).startswith(OTHERS_WORK):
+                guide = TITLE_GUIDE
+            if op != "chat" or not new_work or not isinstance(error, FactError):
+                if guide:
                     # AI에 보내는 이유에는 넣지 않습니다. 남의 일을 피평가자의 일로 고쳐 쓸 수 있습니다(#271).
-                    raise FactError(f"{str(error).rstrip('.')}. {TITLE_GUIDE}") from None
+                    raise ValueError(f"{str(error).rstrip('.')}. {guide}") from None
                 raise
             # 사용자의 답은 버리지 않고 초안만 그대로 둡니다(#231).
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             result = work._keep_answer(k, text.strip(), str(error))
+        self.notice = f"{self.notice} {guide}".strip()
         self.r = work.r
         return result
 

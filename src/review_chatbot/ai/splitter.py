@@ -107,9 +107,12 @@ _TEAM_SUBJECT = r"(?:팀이|팀에서|팀은|팀원이|팀원들이)"
 _OTHER_SUBJECT_RE = re.compile(
     rf"(?:^|[\s,])(?:{OTHER_ACTOR}|{_TEAM_SUBJECT}(?=\s)){NOT_MODIFYING}"
 )
-# 평가자가 피평가자를 부를 때도 쓰는 주어입니다(#271). '책임이'는 직급이 아닌 뜻이 많아 뺍니다.
+# 평가자가 피평가자를 부를 때도 쓰는 주어입니다(#271). '대리가 밀린 전표를'과 '대리가 작성한 전표를'은
+# 가릴 수 없어 둘 다 찾습니다. '책임이'는 직급이 아닌 뜻이 많아 뺍니다.
 _TITLE_SUBJECT_RE = re.compile(
-    rf"(?<![가-힣A-Za-z0-9])(?!책임[이은])(?:{_TITLE}|팀원|직원)님?(?:이|가|은|는|께서는?)(?=\s){NOT_MODIFYING}"
+    r"(?:대리|과장|(?<!주)차장|부장|팀장|실장|부서장|주임|매니저|직원|팀원|(?:신입|경력|영업)사원"
+    rf"|(?<![가-힣A-Za-z0-9])(?!책임[이은])(?:{_TITLE}))님?"
+    r"(?:이|가|은|는|께서는?|\s?혼자서?|\s?본인이)(?=[\s,])"
 )
 _OWN_SUBJECT = r"(?:내가|나는|제가|저는|본인이|피평가자(?:가|는|도))(?=\s)"
 _OWN_SUBJECT_RE = re.compile(rf"(?:^|[\s,]){_OWN_SUBJECT}")
@@ -305,10 +308,10 @@ def names_other(text: str) -> bool:
 
 
 def names_by_title(text: str) -> bool:
-    """피평가자를 밝히지 않고 직급을 주어로 적은 줄이 있으면 참입니다. 누구인지는 판단하지 않습니다(#271)."""
+    """피평가자 주어 없이 직급을 주어로 적은 문장이 있으면 참입니다. 누구인지는 판단하지 않습니다(#271)."""
     return any(
-        "피평가자" not in line and _TITLE_SUBJECT_RE.search(line)
-        for line in text.splitlines()
+        _TITLE_SUBJECT_RE.search(s) and not EVALUEE_SUBJECT_RE.search(s)
+        for s in re.split(r"(?<=[.!?])\s+|\n", text)
     )
 
 
