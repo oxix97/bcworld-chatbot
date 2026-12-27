@@ -323,8 +323,8 @@ def test_request_alone_changes_nothing(client, op, text, notice):
 
 
 @pytest.mark.parametrize("op", ["chat", "import"])
-@pytest.mark.parametrize(("text", "_"), REQUESTS)
-def test_request_next_to_work_is_left_out(client, op, text, _):
+@pytest.mark.parametrize("text", [text for text, _ in REQUESTS])
+def test_request_next_to_work_is_left_out(client, op, text):
     data = send(client, op, f"{WORK} {text}")
     assert data["notice"] == SKIPPED
     assert WORK.rstrip(".") in said(data, op)
