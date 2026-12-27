@@ -692,6 +692,21 @@ FIXED = "- 안내문 정비: 제가 안내문을 고침"
         (f"하반기 실적 모음\n{CHECKED}", "하반기"),
         (f"하반기 업무 기록\n[점검]\n{CHECKED}", "하반기"),
         (f"상반기\n{FIXED}\n하반기\n{CHECKED}", "하반기"),
+        # 목표 줄은 이름표에 적은 기간을 그 목표가 적용되는 업무에만 인정합니다(#280).
+        (f"가상 종이공방 하반기 업무 기록\n올해 목표: 안내 개선\n{CHECKED}", "올해"),
+        (f"가상 종이공방 하반기 업무 기록\n올해 목표: 안내 개선\n{CHECKED}", "올해 하반기"),
+        (f"- 올해 목표: 안내 개선\n{CHECKED}", "올해"),
+        (f"[2026년 목표] 안내 개선\n{CHECKED}", "2026년"),
+        (f"[올해 목표]\n{CHECKED}", "올해"),
+        (f"- [올해 목표] 안내 개선\n{CHECKED}", "올해"),
+        (f"［올해 목표］ 안내 개선\n{CHECKED}", "올해"),
+        (f"올해 목표：안내 개선\n{CHECKED}", "올해"),
+        # 내용 없이 이름표만 적은 줄은 그 아래에 나눠 적은 목표를 묶습니다.
+        (f"올해 목표:\n- 목표 1: 안내 개선\n- 목표 2: 점검\n{CHECKED}", "올해"),
+        (f"[올해 목표]\n목표 1: 안내 개선\n목표 2: 점검\n{CHECKED}", "올해"),
+        (f"하반기 업무 기록\n[올해 목표]\n{CHECKED}", "하반기"),
+        (f"하반기 업무 기록\n[올해 목표 A] 안내 개선\n{CHECKED}", "하반기"),
+        (f"{CHECKED}\n  하반기 목표: 안내 개선\n{FIXED}", "하반기"),
     ],
 )
 def test_period_in_the_title_above_a_task_is_grounded(memo, period):
@@ -710,11 +725,57 @@ def test_period_in_the_title_above_a_task_is_grounded(memo, period):
         f"- 하반기 안내문을 고침\n{CHECKED}",
         f"하반기에 안내문을 고칠 예정\n{CHECKED}",
         f"하반기에 연차를 사용함\n{CHECKED}",
+        # 다른 목표에 적은 기간입니다(#280).
+        f"하반기 목표: 안내\n{FIXED}\n상반기 목표: 점검\n{CHECKED}",
+        f"하반기 목표: 안내\n{FIXED}\n목표: 점검\n{CHECKED}",
+        f"[하반기 목표 A] 안내\n{FIXED}\n[목표 B] 점검\n{CHECKED}",
+        f"[하반기 목표]\n{FIXED}\n[목표 B]\n{CHECKED}",
+        f"하반기 목표: 안내\n{FIXED}\n- \n상반기 목표: 점검\n{CHECKED}",
+        f"{CHECKED}\n하반기 목표: 안내\n- \n{FIXED}",
+        f"{CHECKED}\n하반기\n- \n{FIXED}",
+        f"{FIXED}\n  하반기 목표: 안내\n{CHECKED}",
+        f"{CHECKED}\n하반기 목표: 안내\n{FIXED}",
+        f"올해 목표: 안내 개선. 제가 하반기에 안내문을 고침\n{CHECKED}",
+        # 목표 내용에 적은 기간은 기한일 수 있습니다.
+        f"목표: 하반기까지 안내 개선\n{CHECKED}",
+        f"[목표 A] 하반기까지 안내 개선\n{CHECKED}",
     ],
 )
 def test_period_from_elsewhere_in_the_memo_is_still_rejected(memo):
     case = SplitCase(title="신청서 점검", situation="하반기 점검", source_quote=CHECKED)
     with pytest.raises(ValueError, match="입력하지 않은 기간입니다: 하반기"):
+        validate_split_result(SplitResult(cases=[case]), memo, ai_written=True)
+
+
+def test_period_of_a_goal_on_the_same_line_is_grounded():
+    work = "제가 신청서를 점검함"
+    case = SplitCase(title="신청서 점검", situation="하반기 점검", source_quote=work)
+    result = SplitResult(cases=[case])
+    memo = f"하반기 목표: 안내 개선. {work}"
+    assert validate_split_result(result, memo, ai_written=True) is result
+
+
+@pytest.mark.parametrize("goal", ["올해 목표: 안내 개선", "[올해 목표] 안내 개선"])
+@pytest.mark.parametrize(
+    "work", ["신청서 누락 점검 및 목록 정리", "간식 구매 기준을 새로 세움"]
+)
+def test_goal_period_covers_works_the_mock_would_skip(goal, work):
+    """Mock이 머리말이나 업무 외로 보고 빼는 줄도 AI는 업무로 나눌 수 있습니다(#280)."""
+    case = SplitCase(title="점검", situation="올해 점검", source_quote=work)
+    result = SplitResult(cases=[case])
+    memo = f"{goal}\n{work}\n안내문을 새로 작성함"
+    assert validate_split_result(result, memo, ai_written=True) is result
+
+
+def test_goal_period_is_not_shared_by_works_with_the_same_detail_line():
+    detail = "  결과: 완료"
+    case = SplitCase(
+        title="신청서 점검", situation="하반기 점검", source_quote=f"{CHECKED}\n{detail}"
+    )
+    memo = (
+        f"하반기 목표: 안내\n{FIXED}\n{detail}\n상반기 목표: 점검\n{CHECKED}\n{detail}"
+    )
+    with pytest.raises(ValueError, match="입력하지 않은 기간"):
         validate_split_result(SplitResult(cases=[case]), memo, ai_written=True)
 
 

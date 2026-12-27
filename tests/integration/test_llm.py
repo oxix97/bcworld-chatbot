@@ -1522,8 +1522,11 @@ def task_id(s, title):
     return next(i["id"] for i in s.imports_view() if i["title"] == title)
 
 
-def test_period_in_the_memo_title_is_grounded_for_split_and_analysis():
-    """제목 줄에 적은 기간은 나누기와 업무별 분석에서 모두 근거입니다(#276)."""
+@pytest.mark.parametrize(
+    "heading", ["가상 종이공방 하반기 업무 기록", "하반기 목표: 안내 개선"]
+)
+def test_period_above_the_work_is_grounded_for_split_and_analysis(heading):
+    """제목 줄(#276)과 목표 줄(#280)의 기간은 나누기와 업무별 분석에서 모두 근거입니다."""
     line = MEMO.splitlines()[0]
     case = {
         "title": "신청서 점검",
@@ -1534,7 +1537,7 @@ def test_period_in_the_memo_title_is_grounded_for_split_and_analysis():
     body = "하반기에 신청서 40건을 점검했습니다."
     answer = {**CHECK, "situation": "하반기 신청서 점검", "comment": body}
     s = ReviewService(client=client_for({"cases": [case], "reject": False}, answer))
-    s.run(P[0], "import", f"가상 종이공방 하반기 업무 기록\n{line}")
+    s.run(P[0], "import", f"{heading}\n{line}")
     s.run(P[0], "analyze")
     assert s.r.entries[P[0]].body == body
 
