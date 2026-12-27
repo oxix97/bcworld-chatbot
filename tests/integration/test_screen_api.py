@@ -338,7 +338,7 @@ def test_achievement_rates_api_response_and_grounding_rejection():
 
 def test_preview_json_matches_api_contract():
     preview_path = Path(__file__).resolve().parents[2] / "web/src/preview.json"
-    preview = json.loads(preview_path.read_text())
+    preview = json.loads(preview_path.read_text(encoding="utf-8"))
     initial = TestClient(app).get(URL).json()
 
     assert set(preview) == set(initial)
@@ -351,7 +351,7 @@ def test_preview_json_matches_api_contract():
 
 def test_preview_json_overall_scope_matches_initial_api():
     preview_path = Path(__file__).resolve().parents[2] / "web/src/preview.json"
-    preview = json.loads(preview_path.read_text())
+    preview = json.loads(preview_path.read_text(encoding="utf-8"))
     initial = TestClient(app).get(URL).json()
     assert preview["overall_scope"] is None
     assert initial["overall_scope"] is None
@@ -626,7 +626,7 @@ def test_paste_demo_example_imports_cleanly_via_api():
         json={
             "key": P[0],
             "op": "import",
-            "text": "- 가상 업무: 연락처 010-1234-5678로 안내함",
+            "text": "- 가상 업무: sample@virtual.invalid로 안내함",
             "source": "",
         },
     )

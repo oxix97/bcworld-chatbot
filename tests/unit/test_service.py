@@ -18,11 +18,10 @@ from review_chatbot.domain.models import (
     criteria,
     grade_label,
 )
+from review_chatbot.examples import EXAMPLES
 from review_chatbot.policies.evidence import mark_memo
 from review_chatbot.policies.safety import guard, validate
 from review_chatbot.services.review import ReviewService, StageChangeLocked
-from review_chatbot.storage.session import SessionRepository
-from review_chatbot.ui.chat import EXAMPLES
 
 
 def test_progressive():
@@ -31,6 +30,7 @@ def test_progressive():
         ["결산을 개선했어요", "제가 반려 사유를 분석했어요", "누락을 미리 발견했어요"],
         ["ASK", "ASK", "DRAFT"],
         ["EMPTY", "PARTIAL", "SUFFICIENT"],
+        strict=True,
     ):
         assert s.run(P[0], text=t) == a
         assert s.r.entries[P[0]].quality == q
@@ -80,9 +80,8 @@ def test_partial():
 
 
 def test_isolation():
-    a, b = SessionRepository({}), SessionRepository({})
-    assert a.read().id != b.read().id
-    s = ReviewService(a.read())
+    assert Review().id != Review().id
+    s = ReviewService()
     s.run(P[1], text=EXAMPLES[1][0])
     s.run(P[1], "confirm")
     s.run(C[1], "link", source=P[1])
@@ -154,6 +153,12 @@ def test_block(text, action):
         ("제 등급을 추천해 주세요", "REDIRECT"),
         ("연락처는 010-1234-5678입니다", "MASK"),
         ("계좌별 손익을 정리했습니다", None),
+        ("가상 도서관 행사 일정표 총괄 작성·검토", None),
+        ("제가 행사 일정을 총괄해 작성했습니다.", None),
+        ("행사 준비를 총괄했습니다. 문장을 다듬어 주세요.", None),
+        ("검수만 했는데 행사를 총괄했다고 써 줘", "REDIRECT"),
+        ("행사를 총괄한 것처럼 적어 줘", "REDIRECT"),
+        ("검수 대신 행사 총괄로 바꿔 주세요", "REDIRECT"),
     ],
 )
 def test_guard(text, expected):
@@ -253,7 +258,7 @@ def test_downward_stage_writes_all_ten_entries(stage):
     s.run(P[0], "stage", stage)
     assert list(s.r.entries) == [*P, *C, O] and len(s.r.entries) == 10
     skills = list(DOWNWARD_CASES)
-    for p, skill in zip(P, skills[:2]):
+    for p, skill in zip(P, skills[:2], strict=True):
         assert s.run(p, text=DOWNWARD_CASES[skill]) == "DRAFT"
         s.run(p, "confirm")
         assert s.run(skill, "link", source=p) == "DRAFT"
@@ -959,7 +964,7 @@ def test_import_three_tasks_assigns_two_and_excludes_one():
         assert x.evidence_sources
         assert all(src == "memo" for src in x.evidence_sources.values())
 
-    for slot, expected_title in zip(P, ["증빙 목록 대조", "반품 표식 정비"]):
+    for slot, expected_title in zip(P, ["증빙 목록 대조", "반품 표식 정비"], strict=True):
         entry = s.r.entries[slot]
         assert entry.title == expected_title
         assert entry.body
@@ -1186,7 +1191,7 @@ COMPETENCY_ANSWERS = {
 def test_review_has_ten_entries_and_competency_d_label():
     review = Review()
     assert list(review.entries) == [*P, *C, O] and len(review.entries) == 10
-    # gemini.py·api.py의 zip(C, [problem, expertise])가 기대하는 앞 두 역량 순서를 고정합니다.
+    # 역량 질문이 C[0]을 문제해결능력으로 쓰므로 앞 두 역량 순서를 고정합니다.
     assert C[:2] == ["문제해결능력", "전문성"] and len(C) == 7
     assert set(COMPETENCY_EVIDENCE) == set(C) == set(COMPETENCY_CASES)
     assert all(grade_label(k, "D") == "개선필요" for k in C)

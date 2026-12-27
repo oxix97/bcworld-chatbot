@@ -4,10 +4,11 @@ from threading import Event
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from provider_fakes import OpenAIFake
 
 from review_chatbot import api
 from review_chatbot.ai.config import Settings
-from review_chatbot.ai.gemini import GeminiAIClient
+from review_chatbot.ai.llm import LLMClient
 from review_chatbot.domain.models import P
 from review_chatbot.examples import EXAMPLES
 
@@ -28,11 +29,14 @@ def prepared():
 
 
 def inject(s, handler, monkeypatch):
-    monkeypatch.setattr("review_chatbot.ai.gemini.sleep", lambda _: None)
+    monkeypatch.setattr("review_chatbot.ai.llm.sleep", lambda _: None)
     cfg = Settings(
-        model="gemini-3.5-flash-lite", fallback="gemini-3.1-flash-lite", retries=2
+        provider="openai",
+        model="gpt-6.1-terra",
+        fallback="gpt-6-luna",
+        retries=2,
     )
-    s.ai = GeminiAIClient(cfg, httpx.MockTransport(handler))
+    s.ai = LLMClient(cfg, httpx.MockTransport(handler))
 
 
 @pytest.mark.parametrize(
@@ -44,7 +48,7 @@ def test_preserve_confirmed_edit(error, n, monkeypatch):
     calls = []
 
     def handler(req):
-        calls.append(req.url.path)
+        calls.append(OpenAIFake().sent(req).model)
         if error == "timeout":
             raise httpx.ReadTimeout("test")
         if error == "offline":
@@ -57,7 +61,7 @@ def test_preserve_confirmed_edit(error, n, monkeypatch):
     assert send(c, "feedback").status_code == 503
     assert len(calls) == n
     if error == 429:
-        assert "3.5" in calls[0] and "3.1" in calls[1]
+        assert calls == ["gpt-6.1-terra", "gpt-6-luna"]
     assert s.r == prior and c.cookies["bc_review"] not in api.pending
     assert send(c, "grade", "A").status_code == 200
 
@@ -69,19 +73,7 @@ def test_duplicate_inflight(monkeypatch):
     def handler(req):
         started.set()
         assert release.wait(5)
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "finishReason": "STOP",
-                        "content": {
-                            "parts": [{"text": '{"body":"전표 대조가 명확합니다."}'}]
-                        },
-                    }
-                ]
-            },
-        )
+        return OpenAIFake().answer({"body": "전표 대조가 명확합니다."})
 
     inject(s, handler, monkeypatch)
     count = len(s.r.entries[P[1]].turns)

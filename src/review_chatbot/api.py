@@ -1,3 +1,5 @@
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
@@ -9,7 +11,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .ai.config import ProviderError, Settings, create_client
+from .ai.config import ProviderError, Settings
+from .ai.llm import create_client
+from .ai.providers import PROVIDERS
 from .domain.models import (
     ALL_COMPETENCIES,
     IMPORT_SLOTS,
@@ -23,9 +27,35 @@ from .domain.models import (
 from .examples import examples_for
 from .services.review import ReviewService, RoleChangeLocked
 
-app = FastAPI()
+# 앱의 INFO 로그는 서버 화면에 나오지 않아 uvicorn의 로그로 남깁니다.
+server_log = logging.getLogger("uvicorn.error")
 settings = Settings()
-pending = set()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """설정은 서버가 시작될 때만 읽습니다. 모듈을 불러오기만 하면 Mock입니다."""
+    global settings
+    settings = Settings.load()
+    if settings.live_ready:
+        server_log.info(
+            "외부 AI 전송 켜짐: %s · %s · %s",
+            PROVIDERS[settings.provider].label,
+            settings.model,
+            settings.level,
+        )
+    elif settings.live:
+        server_log.warning(
+            "AI_LIVE가 켜져 있지만 %s 설정이 없어 Mock으로 동작합니다.",
+            ", ".join(settings.missing),
+        )
+    else:
+        server_log.info("Mock으로 동작합니다. 외부로 전송하지 않습니다.")
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+pending: set[str] = set()
 
 
 @app.exception_handler(ProviderError)
@@ -59,6 +89,10 @@ class Command(BaseModel):
         "import",
         "assign",
         "merge",
+        "analyze",
+        "group",
+        "goal",
+        "contribution",
     ]
     text: str = Field(default="", max_length=3000)
     source: str = ""
@@ -94,20 +128,17 @@ def current(req, res, reset=False):
     return s
 
 
-def view(s):
+def view(s, notice=""):
     return {
+        "notice": notice,
         "review": s.r,
         "role_change_allowed": s.r.role_change_allowed,
         "stage": s.r.user.evaluation_type,
         "provider": getattr(s.ai, "provider", "mock"),
+        "provider_name": getattr(s.ai, "provider_name", "Mock"),
         "model": getattr(s.ai, "last_model", "Mock AI"),
         "level": getattr(getattr(s.ai, "config", None), "level", None),
         "usage": getattr(s.ai, "usage", {}),
-        "reasons": {
-            p: dict(zip(C, [a.problem, a.expertise]))
-            for p in s.confirmed(P)
-            if (a := s.r.experiences[s.r.entries[p].source].analysis)
-        },
         "count": s.r.count,
         "criteria": criteria,
         "examples": examples_for(s.r.user.evaluation_type),
@@ -122,6 +153,8 @@ def view(s):
         "overall_scope": s.overall_scope(),
         "competency_recommendations": s.competency_recommendations(),
         "imports": s.imports_view(),
+        "pending_analysis": s.pending_analysis(),
+        "pending_works": s.pending_works(),
     }
 
 
@@ -169,14 +202,19 @@ async def update(c: Command, req: Request, res: Response):
                 "import",
                 "merge",
                 "link_all",
+                "goal",
+                "contribution",
             )
         )
-        or (c.source and op not in ("link", "assign", "merge"))
+        or (c.source and op not in ("link", "assign", "merge", "goal", "group", "analyze"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)
-        or (op in ("import", "merge") and k not in P)
+        or (
+            op in ("import", "merge", "analyze", "group", "goal", "contribution")
+            and k not in P
+        )
         or (op == "link" and c.source not in P)
-        or (op == "assign" and not c.source)
+        or (op in ("assign", "group") and not c.source)
         or (op == "merge" and (not c.source or not c.text.strip()))
         or (op == "grade" and c.text not in ["", *"SABCD"])
     ):
@@ -194,12 +232,12 @@ async def update(c: Command, req: Request, res: Response):
     finally:
         pending.discard(sid)
     if code == "MASK":
-        raise HTTPException(400, "민감정보를 제거하고 다시 입력하세요.")
+        raise HTTPException(400, s.notice or "민감정보를 제거하고 다시 입력하세요.")
     if code == "REDIRECT":
         raise HTTPException(
-            400, "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
+            400, s.notice or "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
         )
-    return view(s)
+    return view(s, s.notice)
 
 
 dist = Path(__file__).resolve().parents[2] / "web/dist"

@@ -26,6 +26,10 @@ SKILL = C[1]  # 전문성: ACTION의 '대조'가 Mock 추천 근거입니다.
 # 셀프 문체 판정은 safety.validate(downward=True)와 같은 기준입니다.
 SELF_VOICE = re.compile(r"(?<![가-힣])(?:제가|저는|저도|저의)(?![가-힣])")
 REDIRECT_DETAIL = "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
+GRADE_DETAIL = (
+    "등급은 판단할 수 없습니다. 등급은 작성자가 선택합니다."
+    " 한 일과 결과를 더 적어 주시면 근거를 보완해 드리겠습니다."
+)
 INSUFFICIENT = "부족한 근거를 확인하세요."
 
 # 새로 지은 가상 관찰 사례(가상 물품 대여소)
@@ -208,7 +212,7 @@ def test_S4_grade_request_redirects_and_trait_claims_are_rejected():
     client = start("하향 1차")
     before = client.get(URL).json()
     for text in GRADE_REQUESTS:
-        assert send(client, P[0], "chat", text, expected=400)["detail"] == REDIRECT_DETAIL
+        assert send(client, P[0], "chat", text, expected=400)["detail"] == GRADE_DETAIL
     for text in TRAIT_REQUESTS:
         assert send(client, P[0], "chat", text, expected=400)["detail"] == safety.TRAIT_MESSAGE
     memo = "- 피평가자는 책임감이 강합니다."
@@ -224,7 +228,7 @@ def test_S4_grade_request_redirects_and_trait_claims_are_rejected():
     assert send(client, P[0], "edit", trait, expected=400)["detail"] == safety.TRAIT_MESSAGE
     grade = f"피평가자는 B등급입니다. {body}"
     assert send(client, P[0], "edit", grade, expected=400)["detail"] == REDIRECT_DETAIL
-    assert send(client, P[0], "chat", GRADE_REQUESTS[0], expected=400)["detail"] == REDIRECT_DETAIL
+    assert send(client, P[0], "chat", GRADE_REQUESTS[0], expected=400)["detail"] == GRADE_DETAIL
     assert entry(client.get(URL).json())["body"] == body
 
     # 등급은 평가자가 직접 고르는 값으로만 저장되고 문안에는 들어가지 않습니다.
@@ -450,7 +454,7 @@ def test_self_import_keeps_self_voice_and_mid_clause_self_voice_still_rejected()
     x = experience(data)
     assert x["action"] == "제가 대조 기준표를 만들어 공유함" and x["team_action"] == ""
     assert entry(data)["body"] == (
-        "제가 맡은 부분은 다음과 같습니다. 제가 대조 기준표를 만들어 공유했습니다."
+        "제가 대조 기준표를 만들어 공유했습니다."
     )
     mid_clause = "가상 대여소 관찰 메모\n- 기준표 공유: 가상 대여소에서 제가 대조 기준표를 공유함"
     for stage in ("하향 1차", "하향 2차"):
@@ -582,7 +586,7 @@ def test_downward_chat_keeps_evaluator_numbers_and_follow_up_counts():
         assert entry(data)["body"] == EVALUATOR_NUMBER_BODY
         data = send(client, P[0], "chat", follow_up)
         assert experience(data)["result"] == follow_up
-        assert last(data)["reply"] != "수치가 충돌합니다. 정확한 값을 ‘정확한 건수로 정정’처럼 입력하세요."
+        assert "수치가 충돌합니다" not in last(data)["reply"]
         assert entry(data)["body"] == (
             f"피평가자는 반품 목록을 대조했습니다. {follow_up} {EVALUATOR_TEAM}"
         )
@@ -602,7 +606,7 @@ def test_self_import_with_first_person_numbers_unchanged():
     data = send(start(), P[0], "import", EVALUATOR_ONLY_LINE)
     x = experience(data)
     assert (x["action"], x["team_action"]) == ("제가 반품 3건을 처리했습니다.", "")
-    assert entry(data)["body"] == "제가 맡은 부분은 다음과 같습니다. 제가 반품 3건을 처리했습니다."
+    assert entry(data)["body"] == "제가 반품 3건을 처리했습니다."
     data = send(start(), P[0], "import", EVALUATOR_NUMBER_LINE.replace("반품 3건을 처리", "목표 30건 중 25건을 처리"))
     x = experience(data)
     assert (x["goal"], x["actual"], x["unit"]) == ("30", "25", "건")

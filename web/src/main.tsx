@@ -10,7 +10,6 @@ import { createRoot } from "react-dom/client";
 import {
   Sparkles,
   PanelLeft,
-  Search,
   BrainCog,
   FileText,
   MessageSquare,
@@ -30,7 +29,9 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  joinNotice,
   request,
+  RequestPending,
   SessionExpired,
   type AchievementRate,
   type CompetencyRecommendations,
@@ -117,6 +118,7 @@ export type PasteScreenProps = {
   startMethod: StartMethod | null;
   role: string;
   downward: boolean;
+  sentTo: string;
   text: string;
   maxLength: number;
   busy: boolean;
@@ -136,7 +138,15 @@ export type ClassifyHandoffProps = {
   busy: boolean;
   disabled: boolean;
   achievementRates?: Record<string, AchievementRate | null>;
+  pendingAnalysis: string[];
+  pendingWorks?: string[];
+  conflictIds: string[];
+  analyzing: string;
+  onAnalyze: (slot: string) => void;
   onAssignImport: (importId: string, slot: ImportSlot) => void;
+  leadIds: string[];
+  canGroup: boolean;
+  onGroupImport: (importId: string, slot: ImportSlot) => void;
   onMergeImports: (keepId: string, absorbId: string) => void;
   onProceedToChat: (targetKey?: string) => void;
   onBackToPaste: () => void;
@@ -429,6 +439,7 @@ function PasteScreen({
   startMethod,
   role,
   downward,
+  sentTo,
   text,
   maxLength,
   busy,
@@ -550,12 +561,20 @@ function PasteScreen({
             </div>
             <ul>
               <li>
-                계좌·연락처·이메일·식별번호 등 민감정보 패턴이 감지되면 정리
-                전에 막고, 해당 부분을 지운 뒤 다시 입력하도록 안내합니다.
+                직급 앞에 적은 이름과 전화번호는 빼고 정리하고, 몇 개를 뺐는지
+                알립니다.
               </li>
               <li>
-                실제 직원·거래처 정보는 넣지 말고 가상 사례만 입력하세요. 외부
-                모델로 전송하지 않습니다.
+                이메일·사번·주민번호·계좌, 연봉·과거 평가 결과, 대외비
+                단가·금액·계약이 있으면 정리 전에 막고, 해당 부분을 지운 뒤 다시
+                입력하도록 안내합니다.
+              </li>
+              <li>
+                모두 찾아내지는 못합니다. 실제 직원·거래처 정보는 넣지 말고 가상
+                사례만 입력하세요.{" "}
+                {sentTo
+                  ? `${sentTo}에 전송됩니다.`
+                  : "외부 모델로 전송하지 않습니다."}
               </li>
             </ul>
           </section>
@@ -581,6 +600,34 @@ function PasteScreen({
     </section>
   );
 }
+function AnalysisStatus({
+  conflict,
+  running,
+  disabled,
+  onAnalyze,
+}: {
+  conflict: boolean;
+  running: boolean;
+  disabled: boolean;
+  onAnalyze: () => void;
+}) {
+  return (
+    <p className="amber" role="status">
+      {running ? (
+        "AI가 이 업무를 분석하고 있습니다."
+      ) : (
+        <>
+          {conflict
+            ? "수치가 서로 맞지 않습니다. 대화에서 맞는 값을 알려 주세요."
+            : "아직 AI가 분석하지 않은 업무입니다."}{" "}
+          <button type="button" disabled={disabled} onClick={onAnalyze}>
+            AI 분석 다시 시도
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
 function ClassifyHandoff({
   imports,
   role,
@@ -588,7 +635,15 @@ function ClassifyHandoff({
   busy,
   disabled,
   achievementRates,
+  pendingAnalysis,
+  pendingWorks,
+  conflictIds,
+  analyzing,
+  onAnalyze,
+  leadIds,
+  canGroup,
   onAssignImport,
+  onGroupImport,
   onMergeImports,
   onProceedToChat,
   onBackToPaste,
@@ -596,9 +651,15 @@ function ClassifyHandoff({
   const [mergeFrom, setMergeFrom] = useState(""),
     [mergeTarget, setMergeTarget] = useState("");
   const locked = busy || disabled;
-  // 성과 1 → 성과 2 순서로 배정된 업무 (서버가 슬롯당 1건만 유지합니다)
+  const worksIn = (slot: ImportSlot) =>
+    imports.filter((item) => item.slot === slot);
+  // 성과 1 → 성과 2 순서로 배정된 업무. 묶은 업무는 대표 업무 뒤에 둡니다.
+  const isLead = (item: ImportItem) => leadIds.includes(item.id);
+  // achievement_rates는 대표 업무의 값이라 묶은 업무에는 쓰지 않습니다.
+  const ratesFor = (item: ImportItem) =>
+    isLead(item) ? achievementRates : undefined;
   const assigned = PERFORMANCE_SLOTS.flatMap((slot) =>
-    imports.filter((item) => item.slot === slot).slice(0, 1),
+    worksIn(slot).sort((a, b) => Number(isLead(b)) - Number(isLead(a))),
   );
   const unusedCount = imports.filter(
     (item) => item.slot === UNUSED_IMPORT_SLOT,
@@ -610,12 +671,13 @@ function ClassifyHandoff({
   const confirmedTotal = assigned.reduce(
     (sum, item) =>
       sum +
-      classifyFacts(item, achievementRates).filter(
+      classifyFacts(item, ratesFor(item)).filter(
         (fact) => fact.status === "확인됨",
       ).length,
     0,
   );
   const nextTarget =
+    assigned.find((item) => conflictIds.includes(item.id))?.slot ??
     assigned.find((item) => item.expected_questions > 0)?.slot ??
     assigned[0]?.slot ??
     "성과 1";
@@ -646,8 +708,17 @@ function ClassifyHandoff({
       <div className="classifyWorkspace">
         <ol className="classifyCards" aria-label="업무별 분류 결과">
           {imports.map((item) => {
-            const facts = classifyFacts(item, achievementRates);
+            const facts = classifyFacts(item, ratesFor(item));
             const inSlot = item.slot !== UNUSED_IMPORT_SLOT;
+            const grouped = inSlot && !isLead(item);
+            const groupSlots = canGroup
+              ? PERFORMANCE_SLOTS.filter(
+                  (slot) =>
+                    slot !== item.slot &&
+                    worksIn(slot).length > 0 &&
+                    worksIn(slot).length < MAX_GROUPED_WORKS,
+                )
+              : [];
             const others = imports.filter((other) => other.id !== item.id);
             const mergeChoice = others.some((o) => o.id === mergeTarget)
               ? mergeTarget
@@ -664,16 +735,35 @@ function ClassifyHandoff({
                   {item.is_shortfall && (
                     <span className="shortfallBadge">목표 미달</span>
                   )}
-                  <span
-                    className={
-                      item.expected_questions > 0
-                        ? "questionBadge"
-                        : "remainingBadge done"
-                    }
-                  >
-                    질문 {item.expected_questions}개
-                  </span>
+                  {grouped && (
+                    <span className="remainingBadge done">함께 묶음</span>
+                  )}
+                  {!conflictIds.includes(item.id) && (
+                    <span
+                      className={
+                        item.expected_questions > 0
+                          ? "questionBadge"
+                          : "remainingBadge done"
+                      }
+                    >
+                      질문 {item.expected_questions}개
+                    </span>
+                  )}
                 </div>
+                {(pendingWorks?.includes(item.id) ??
+                  pendingAnalysis.includes(item.slot)) && (
+                  <AnalysisStatus
+                    conflict={conflictIds.includes(item.id)}
+                    running={analyzing === item.slot}
+                    disabled={locked}
+                    onAnalyze={() => onAnalyze(item.slot)}
+                  />
+                )}
+                {grouped && conflictIds.includes(item.id) && (
+                  <p className="groupNote" role="note">
+                    대화는 대표 업무에만 적힙니다. 먼저 대표로 바꿔 주세요.
+                  </p>
+                )}
                 <div
                   className="slotPicker"
                   role="group"
@@ -726,9 +816,11 @@ function ClassifyHandoff({
                 <div className="classifyCardActions">
                   <button
                     type="button"
-                    disabled={locked || !inSlot}
+                    disabled={locked || !inSlot || grouped}
                     title={
-                      inSlot
+                      grouped
+                        ? "대화는 대표 업무에만 적힙니다. 대표로 바꾼 뒤 수정하세요."
+                        : inSlot
                         ? "대화 화면에서 사실을 보완하거나 고칩니다."
                         : "성과 슬롯에 배정한 뒤 수정할 수 있습니다."
                     }
@@ -747,12 +839,31 @@ function ClassifyHandoff({
                   >
                     다른 업무와 합치기
                   </button>
+                  {groupSlots.map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onGroupImport(item.id, slot)}
+                    >
+                      {slot}에 함께 묶기
+                    </button>
+                  ))}
+                  {grouped && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onAssignImport(item.id, item.slot)}
+                    >
+                      대표로 바꾸기
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={locked || !inSlot}
                     onClick={() => onAssignImport(item.id, UNUSED_IMPORT_SLOT)}
                   >
-                    사용 안 함
+                    {grouped ? "묶음에서 빼기" : "사용 안 함"}
                   </button>
                 </div>
                 {mergeFrom === item.id && others.length > 0 && (
@@ -787,7 +898,9 @@ function ClassifyHandoff({
                     <p>
                       선택한 업무의 사실과 원문이 이 카드로 합쳐지고, 선택한
                       카드는 목록에서 빠집니다. 이 카드가 사용 안 함이면 합친
-                      업무가 선택한 업무의 성과 슬롯을 이어받습니다.
+                      업무가 선택한 업무의 성과 슬롯을 이어받습니다. 연결 목표가 서로
+                      다르면 비우니 합친 뒤 다시 적어 주세요. 다른 업무와 함께
+                      묶은 업무는 목표가 같아야 합칠 수 있습니다.
                     </p>
                   </div>
                 )}
@@ -802,8 +915,10 @@ function ClassifyHandoff({
               <div key={slot}>
                 <dt>{slot}</dt>
                 <dd>
-                  {imports.find((item) => item.slot === slot)?.title ??
-                    "비어 있음"}
+                  {assigned
+                    .filter((item) => item.slot === slot)
+                    .map((item) => item.title)
+                    .join(", ") || "비어 있음"}
                 </dd>
               </div>
             ))}
@@ -815,6 +930,8 @@ function ClassifyHandoff({
           <p className="slotRule">
             성과 슬롯은 최대 2개입니다. 이미 배정된 슬롯을 고르면 기존 업무는
             '사용 안 함'으로 바뀝니다.
+            {canGroup &&
+              ` 목표가 같은 업무는 한 성과에 ${MAX_GROUPED_WORKS}건까지 함께 묶을 수 있고, 질문은 대표 업무에 대해서만 합니다.`}
           </p>
           <dl className="summaryCounts">
             <div>
@@ -848,6 +965,8 @@ function ClassifyHandoff({
 }
 const UNUSED_IMPORT_SLOT: ImportSlot = "사용 안 함";
 const PERFORMANCE_SLOTS: readonly ImportSlot[] = ["성과 1", "성과 2"];
+// 서버 WORKS_MAX와 같은 값입니다(#242).
+const MAX_GROUPED_WORKS = 3;
 const IMPORT_SLOT_OPTIONS: readonly ImportSlot[] = [
   ...PERFORMANCE_SLOTS,
   UNUSED_IMPORT_SLOT,
@@ -1047,6 +1166,8 @@ const answerChips: Record<string, readonly { label: string; text: string }[]> =
         text: "사전 준비 확인표를 적용하겠습니다.",
       },
     ],
+    // 기여 질문(#242)에는 행동·결과를 적는 기본 칩이 맞지 않아 칩을 두지 않습니다.
+    기여: [],
     default: [
       {
         label: "직접 수행한 행동 적기",
@@ -1384,10 +1505,119 @@ function ShortfallAside({
     </>
   );
 }
+// goal 요청의 source(#242). 서버 OFF_GOAL과 같은 값입니다.
+const OFF_GOAL = "목표 외 업무";
+type WorkFieldProps = {
+  label: string;
+  value: string;
+  maxLength: number;
+  placeholder: string;
+  disabled: boolean;
+  onSubmit: (text: string) => Promise<unknown>;
+};
+// 비우고 반영하면 지웁니다. 서버 값이 바뀌면 key로 다시 마운트합니다.
+function WorkField({
+  label,
+  value,
+  maxLength,
+  placeholder,
+  disabled,
+  onSubmit,
+}: WorkFieldProps) {
+  const [text, setText] = useState(value);
+  return (
+    <>
+      <b>{label}</b>
+      <textarea
+        aria-label={label}
+        maxLength={maxLength}
+        rows={2}
+        value={text}
+        disabled={disabled}
+        placeholder={placeholder}
+        onChange={(ev) => setText(ev.target.value)}
+      />
+      <div className="actions">
+        <button
+          type="button"
+          disabled={disabled || text.trim() === value}
+          onClick={async () => {
+            // 뺀 결과가 저장된 값과 같으면 칸이 새로 그려지지 않아 직접 되돌립니다.
+            if (await onSubmit(text.trim())) setText(value);
+          }}
+        >
+          {label} 반영
+        </button>
+      </div>
+    </>
+  );
+}
+type GoalContributionProps = {
+  experience: Experience;
+  disabled: boolean;
+  onGoal: (name: string, offGoal: boolean) => Promise<unknown>;
+  onContribution: (text: string) => Promise<unknown>;
+};
+// 업무에 연결한 목표와 기여(#242). 둘 다 선택 항목이라 접어 둡니다.
+function GoalContribution({
+  experience,
+  disabled,
+  onGoal,
+  onContribution,
+}: GoalContributionProps) {
+  const goal = experience.goal_name ?? "";
+  const offGoal = Boolean(experience.off_goal);
+  const contribution = experience.contribution ?? "";
+  let summary = "연결한 목표 없음";
+  if (offGoal) summary = OFF_GOAL;
+  else if (goal) summary = `연결 목표 · ${goal}`;
+  return (
+    <details className="firstOpinion">
+      <summary>
+        <FileText aria-hidden="true" />
+        <span>연결 목표와 기여 · 선택</span>
+        <small>{summary}</small>
+        <ChevronDown className="chevron" />
+      </summary>
+      <div className="firstOpinionBody">
+        <p>
+          연결 목표는 참고로만 쓰고 초안에 옮기지 않습니다. 기여는 초안 끝에 덧붙입니다. 가상 내용만 입력하세요.
+        </p>
+        <WorkField
+          key={`goal:${goal}`}
+          label="연결 목표"
+          value={goal}
+          maxLength={100}
+          placeholder="이 업무와 연결된 연초 목표의 이름"
+          disabled={disabled || offGoal}
+          onSubmit={(text) => onGoal(text, false)}
+        />
+        <label>
+          <input
+            type="checkbox"
+            checked={offGoal}
+            disabled={disabled}
+            onChange={(ev) => onGoal("", ev.target.checked)}
+          />
+          연초 목표에 없던 업무예요
+        </label>
+        <WorkField
+          key={`contribution:${contribution}`}
+          label="기여"
+          value={contribution}
+          maxLength={3000}
+          placeholder="이 일이 팀이나 조직에 준 도움 가운데 확인한 내용"
+          disabled={disabled}
+          onSubmit={onContribution}
+        />
+      </div>
+    </details>
+  );
+}
 type FirstOpinionProps = {
   reference: string;
   disabled: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string) => Promise<unknown>;
 };
 // 하향 2차에서 1차 의견은 참고 자료(review.reference)로만 받고 초안 근거로 쓰지 않습니다.
 // 기본은 접힌 상태이며, 서버 값이 바뀌면 key로 다시 마운트해 입력창을 맞춥니다.
@@ -1421,7 +1651,9 @@ function FirstOpinion({ reference, disabled, onSubmit }: FirstOpinionProps) {
             type="button"
             className="primary"
             disabled={disabled || !trimmed || trimmed === reference}
-            onClick={() => onSubmit(text.trim())}
+            onClick={async () => {
+              if (await onSubmit(text.trim())) setText(reference);
+            }}
           >
             1차 의견 반영
           </button>
@@ -1702,8 +1934,8 @@ function App() {
     [notice, msg] = useState(""),
     [expired, setExpired] = useState(false),
     [busy, lock] = useState(false),
+    [analyzing, setAnalyzing] = useState(""),
     [pasteText, setPasteText] = useState(""),
-    [query, search] = useState(""),
     [closed, toggle] = useState(window.innerWidth < 900),
     [done, finish] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -1714,20 +1946,31 @@ function App() {
     sidebar.current?.scrollTo(0, 0);
   }, [key, mode]);
   useEffect(() => {
-    request()
-      .then((d) => {
-        set(d);
-        if (hasWork(d)) {
-          const started = Object.values(d.review.entries).some(
-            (item) =>
-              item.turns.length > 0 || item.status !== "EDITING" || item.edited,
-          );
-          modeTo(d.imports?.length && !started ? "classify" : "chat");
-        }
-      })
-      .catch((err) =>
-        msg(err.message || "서버에 연결할 수 없습니다. 새로고침하세요."),
-      );
+    let timer: number | undefined;
+    function open() {
+      request()
+        .then((d) => {
+          msg("");
+          set(d);
+          if (hasWork(d)) {
+            const started = Object.values(d.review.entries).some(
+              (item) =>
+                // 분석 중 충돌 안내는 사용자가 쓴 대화가 아닙니다.
+                item.turns.some((turn) => turn.message !== "업무 분석") ||
+                item.status !== "EDITING" ||
+                item.edited,
+            );
+            modeTo(d.imports?.length && !started ? "classify" : "chat");
+          }
+        })
+        .catch((err) => {
+          msg(err.message || "서버에 연결할 수 없습니다. 새로고침하세요.");
+          // 처리 중에 새로고침했습니다. 요청이 끝날 때까지 다시 엽니다.
+          if (err instanceof RequestPending) timer = window.setTimeout(open, 2000);
+        });
+    }
+    open();
+    return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
     const article = end.current?.previousElementSibling;
@@ -1758,6 +2001,7 @@ function App() {
   const matching = mode === "match" && plan !== null;
   const role = data.review.user?.role ?? "팀원";
   const importItems = data.imports ?? [];
+  const pendingAnalysis = data.pending_analysis ?? [];
   const knownImportIds = new Set(importItems.map((item) => item.id));
   const lead = role === "직책자";
   const evaluationStage: EvaluationStage =
@@ -1779,7 +2023,11 @@ function App() {
   const progress = reviewProgress(entries);
   const sourceOf = (k: string) =>
     performances.find(
-      (p) => entries[p].source && entries[p].source === entries[k].source,
+      (p) =>
+        entries[k].source &&
+        [entries[p].source, ...(entries[p].extras ?? [])].includes(
+          entries[k].source,
+        ),
     );
   const linked = (k: string) => active.filter((s) => sourceOf(s) === k);
   const complete = keys.every(
@@ -1869,18 +2117,78 @@ function App() {
   function proceedToChat(targetKey = "성과 1") {
     go(targetKey in entries ? targetKey : "성과 1", "chat");
   }
+  async function analyzeTasks(
+    slots: string[],
+    from: Data | null = data ?? null,
+    removed?: string,
+  ) {
+    if (!slots.length || !from) return;
+    const failures: string[] = [];
+    // 묶은 업무는 하나씩 분석합니다. 운영 API가 아직 pending_works를 주지 않으면 대표 업무만 분석합니다.
+    const tasks = slots.flatMap((slot) => {
+      const { source, extras = [] } = from.review.entries[slot];
+      const ids = [source, ...extras].filter((id) =>
+        from.pending_works?.includes(id),
+      );
+      return (ids.length ? ids : [""]).map((id) => ({ slot, id }));
+    });
+    lock(true);
+    for (const { slot, id } of tasks) {
+      setAnalyzing(slot);
+      try {
+        set(
+          await request("POST", {
+            key: slot,
+            op: "analyze",
+            text: "",
+            source: id,
+          }),
+        );
+        finish(false);
+      } catch (err) {
+        failures.push(`${slot}: ${(err as Error).message}`);
+        if (err instanceof SessionExpired) {
+          setExpired(true);
+          break;
+        }
+      }
+    }
+    setAnalyzing("");
+    lock(false);
+    if (failures.length) msg(joinNotice(removed, ...failures));
+  }
+  async function analyzeChanged(d: Data, id: string) {
+    const slot = d.imports.find((item) => item.id === id)?.slot;
+    if (slot && d.pending_analysis?.includes(slot)) await analyzeTasks([slot], d);
+  }
+  function retryAnalysis(slot: string) {
+    msg("");
+    void analyzeTasks([slot]);
+  }
   async function assignImport(importId: string, slot: ImportSlot) {
     const item = importItems.find((i) => i.id === importId);
-    if (!item || item.slot === slot) return;
-    const occupant =
+    if (!item) return;
+    if (item.slot === slot) {
+      // 묶은 업무를 같은 성과에 다시 배정하면 대표가 됩니다.
+      if (slot === UNUSED_IMPORT_SLOT || entries[slot].source === importId)
+        return;
+      const d = await act("assign", "", importId, slot);
+      if (d) msg(`'${item.title}' 업무를 ${slot}의 대표로 바꿨습니다.`);
+      return;
+    }
+    const occupantTitles =
       slot === UNUSED_IMPORT_SLOT
-        ? undefined
-        : importItems.find((i) => i.slot === slot && i.id !== importId);
+        ? ""
+        : importItems
+            .filter((i) => i.slot === slot)
+            .map((i) => i.title)
+            .join("', '");
+    const emptied = importItems.filter((i) => i.slot === item.slot).length < 2;
     // 같은 성과 슬롯 중복 경고: 서버는 기존 업무를 '사용 안 함'으로 밀어냅니다.
     if (
-      occupant &&
+      occupantTitles &&
       !confirm(
-        `${slot}에는 이미 '${occupant.title}' 업무가 배정돼 있습니다. 성과 슬롯은 최대 2개라 계속하면 '${occupant.title}' 업무는 '사용 안 함'으로 바뀝니다. 계속할까요?`,
+        `${slot}에는 이미 '${occupantTitles}' 업무가 배정돼 있습니다. 성과 슬롯은 최대 2개라 계속하면 '${occupantTitles}' 업무는 '사용 안 함'으로 바뀝니다. 계속할까요?`,
       )
     )
       return;
@@ -1891,12 +2199,38 @@ function App() {
         slot === UNUSED_IMPORT_SLOT
           ? `'${item.title}' 업무를 사용 안 함으로 바꿨습니다.`
           : `'${item.title}' 업무를 ${slot}에 배정하고 이 업무만 다시 정리했습니다.`,
-        occupant && `'${occupant.title}' 업무는 사용 안 함으로 옮겼습니다.`,
-        item.slot !== UNUSED_IMPORT_SLOT && `${item.slot} 슬롯은 비었습니다.`,
+        occupantTitles && `'${occupantTitles}' 업무는 사용 안 함으로 옮겼습니다.`,
+        item.slot !== UNUSED_IMPORT_SLOT &&
+          emptied &&
+          `${item.slot} 슬롯은 비었습니다.`,
       ]
         .filter(Boolean)
         .join(" "),
     );
+    await analyzeChanged(d, importId);
+  }
+  async function groupImport(importId: string, slot: ImportSlot) {
+    const item = importItems.find((i) => i.id === importId);
+    if (!item) return;
+    const emptied =
+      item.slot !== UNUSED_IMPORT_SLOT &&
+      importItems.filter((i) => i.slot === item.slot).length < 2;
+    const left = emptied ? entries[item.slot] : undefined;
+    if (
+      left &&
+      (left.edited || left.grade || left.status !== "EDITING") &&
+      !confirm(
+        `'${item.title}' 업무를 옮기면 ${item.slot}의 문안과 등급이 지워집니다. 계속할까요?`,
+      )
+    )
+      return;
+    const d = await act("group", "", importId, slot);
+    if (!d) return;
+    msg(
+      `'${item.title}' 업무를 ${slot}에 함께 묶었습니다.` +
+        (emptied ? ` ${item.slot} 슬롯은 비었습니다.` : ""),
+    );
+    await analyzeChanged(d, importId);
   }
   async function mergeImports(keepId: string, absorbId: string) {
     const keep = importItems.find((i) => i.id === keepId);
@@ -1909,10 +2243,11 @@ function App() {
     )
       return;
     const d = await act("merge", absorbId, keepId, "성과 1");
-    if (d)
-      msg(
-        `'${keep.title}' 업무에 '${absorb.title}' 내용을 합치고 합친 업무만 다시 정리했습니다.`,
-      );
+    if (!d) return;
+    msg(
+      `'${keep.title}' 업무에 '${absorb.title}' 내용을 합치고 합친 업무만 다시 정리했습니다.`,
+    );
+    await analyzeChanged(d, keepId);
   }
   async function importMemo() {
     if (busy || submittingRef.current || writingPaused) return;
@@ -1920,6 +2255,8 @@ function App() {
     submittingRef.current = true;
     lock(true);
     msg("");
+    let unanalyzed: string[] = [];
+    let imported: Data | null = null;
     try {
       const d = await request("POST", {
         key: "성과 1",
@@ -1934,13 +2271,19 @@ function App() {
         choose("성과 1");
         write(d.review.entries["성과 1"].body);
         modeTo("classify");
+        msg(joinNotice(d.notice));
+        unanalyzed = d.pending_analysis ?? [];
+        imported = d;
       } else {
         const reply = d.review.entries["성과 1"].turns.at(-1)?.reply;
         msg(
-          reply ||
-            (downward
-              ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."
-              : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."),
+          joinNotice(
+            d.notice,
+            reply ||
+              (downward
+                ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."
+                : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."),
+          ),
         );
       }
     } catch (err) {
@@ -1950,6 +2293,7 @@ function App() {
       submittingRef.current = false;
       lock(false);
     }
+    await analyzeTasks(unanalyzed, imported, imported?.notice);
   }
   async function act(
     op: string,
@@ -1976,7 +2320,6 @@ function App() {
         setPasteText("");
         setStartMethod(null);
         go("성과 1", "home");
-        search("");
         toggle(window.innerWidth < 900);
       } else if (op === "revise") {
         go(k, "edit");
@@ -2000,9 +2343,16 @@ function App() {
         else go(k, "final");
         msg(k + " 확정을 완료했습니다.");
       } else if (home || (op === "link" && k !== key)) go(k);
+      if (d.notice) msg(d.notice);
       return d;
     } catch (err) {
       if (err instanceof SessionExpired) setExpired(true);
+      if (op === "chat") {
+        // 기다리는 동안 다른 항목으로 옮겼어도 보낸 항목에서 다시 보낼 수 있게 합니다.
+        // 예시 버튼은 입력창을 거치지 않으므로 보낸 글이 아니라 쓰던 글을 되돌립니다.
+        go(k);
+        type(input);
+      }
       msg((err as Error).message);
     } finally {
       lock(false);
@@ -2029,7 +2379,13 @@ function App() {
   async function submitReference(text: string) {
     const d = await act("reference", text);
     if (d)
-      msg(text ? "1차 의견을 참고 자료로 넣었습니다." : "1차 의견을 지웠습니다.");
+      msg(
+        joinNotice(
+          d.notice,
+          text ? "1차 의견을 참고 자료로 넣었습니다." : "1차 의견을 지웠습니다.",
+        ),
+      );
+    return d;
   }
   async function copy(t: string) {
     try {
@@ -2145,7 +2501,22 @@ function App() {
     isShortfall && e.turns.length === 0 && remaining > 0 && pendingShortfallGap
       ? shortfallSteps.find((s) => s.gap === pendingShortfallGap)
       : undefined;
-  const currentGap = latestAsked || pendingShortfallGap;
+  // 메모에 결과만 없던 업무는 서버와 같은 결과 질문으로 시작합니다(#262). 답한 뒤에도 물은 질문을 그대로 둡니다.
+  const resultFirst =
+    performances.includes(key) &&
+    !isShortfall &&
+    entrySources.action === "memo" &&
+    entrySources.result !== "memo";
+  const startResultStep = resultFirst && e.turns.length === 0 && remaining > 0;
+  const resultQuestions = {
+    member: "그 뒤 어떤 변화가 있었나요?",
+    lead: "본인의 조치 뒤 팀 업무에서 실제로 확인한 변화는 무엇인가요?",
+    downward:
+      "그 결과를 어떻게 확인하셨나요? 확인한 변화나 산출물을 적어 주세요.",
+  };
+  const currentGap = startResultStep
+    ? "결과"
+    : latestAsked || pendingShortfallGap;
   // 하향 단계는 피평가자 관찰 문체 칩을 씁니다(#114). 셀프 칩은 그대로입니다.
   const chipSet = downward ? downwardAnswerChips : answerChips;
   const chips = chipSet[currentGap] ?? chipSet.default;
@@ -2161,6 +2532,10 @@ function App() {
       ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
       : matching
         ? "추천대로 연결하거나 역량별로 직접 고르세요. 근거 없음 역량은 새 경험을 입력합니다."
+      : x?.conflict
+        ? "수치가 서로 맞지 않습니다. 아래 입력창에 맞는 값을 적어 먼저 정정하세요."
+      : e.extras?.some((id) => experiences[id]?.conflict)
+        ? "함께 묶은 업무에 서로 맞지 않는 수치가 있습니다. 그 업무를 대표로 바꿔 먼저 정정하세요."
       : ready
         ? matchPending
           ? "성과를 모두 확정했습니다. '역량 연결 추천 보기'에서 역량별 경험을 연결하세요."
@@ -2332,14 +2707,6 @@ function App() {
         </button>
         {startScreen ? (
           <>
-            <label className="search">
-              <Search />
-              <input
-                placeholder="리뷰 검색"
-                value={query}
-                onChange={(ev) => search(ev.target.value)}
-              />
-            </label>
             {evaluationStages.map((option) => (
               <Fragment key={option}>
                 <h5>{stageTitle(option)} 작성 이력</h5>
@@ -2347,7 +2714,7 @@ function App() {
                   className="blank"
                   data-current={option === evaluationStage ? "true" : "false"}
                 >
-                  {query ? "검색 결과가 없습니다." : historyStatus(option)}
+                  {historyStatus(option)}
                 </div>
               </Fragment>
             ))}
@@ -2443,7 +2810,7 @@ function App() {
             {mockBadgeLabel}
           </span>
           <small className="footerMeta">{questionStage} · 작성 역할 {role}</small>
-          {data.provider === "gemini" && (
+          {data.provider !== "mock" && (
             <details>
               <summary>세션 API 사용량</summary>시도 {data.usage.attempts}회 ·
               누적 {data.usage.elapsed_ms}ms
@@ -2539,10 +2906,10 @@ function App() {
             않습니다.
           </div>
         )}
-        {data.provider === "gemini" && (
+        {data.provider !== "mock" && (
           <div className="provider">
-            {data.model} · {data.level} · Gemini로 전송됩니다. 가상 사례만
-            입력하세요.
+            {data.model} · {data.level} · {data.provider_name || data.provider}에
+            전송됩니다. 가상 사례만 입력하세요.
           </div>
         )}
         {busy && (
@@ -2611,6 +2978,11 @@ function App() {
             startMethod={startMethod}
             role={role}
             downward={downward}
+            sentTo={
+              data.provider === "mock"
+                ? ""
+                : data.provider_name || data.provider
+            }
             text={pasteText}
             maxLength={PASTE_MAX_LENGTH}
             busy={busy}
@@ -2630,7 +3002,17 @@ function App() {
             busy={busy}
             disabled={writingPaused}
             achievementRates={data.achievement_rates}
+            pendingAnalysis={pendingAnalysis}
+            pendingWorks={data.pending_works}
+            conflictIds={importItems
+              .filter((item) => experiences[item.id]?.conflict)
+              .map((item) => item.id)}
+            analyzing={analyzing}
+            onAnalyze={retryAnalysis}
+            leadIds={performances.map((k) => entries[k].source)}
+            canGroup={performances.every((k) => entries[k].extras !== undefined)}
             onAssignImport={assignImport}
+            onGroupImport={groupImport}
             onMergeImports={mergeImports}
             onProceedToChat={proceedToChat}
             onBackToPaste={backToPaste}
@@ -2762,6 +3144,7 @@ function App() {
               </div>
               <textarea
                 aria-label="최종 코멘트 편집"
+                disabled={busy}
                 value={edit}
                 onChange={(ev) => write(ev.target.value)}
               />
@@ -2782,7 +3165,32 @@ function App() {
                 key={reference}
                 reference={reference}
                 disabled={writingPaused}
-                onSubmit={(text) => void submitReference(text)}
+                onSubmit={submitReference}
+              />
+            )}
+            {Boolean(e.extras?.length) && (
+              <p className="groupNote" role="note">
+                이 성과에 업무 {(e.extras?.length ?? 0) + 1}건을 함께 묶었습니다.
+                질문은 대표 업무에 대해서만 합니다. 연결 목표는 묶은 업무에 모두
+                적용하고, 기여는 대표 업무에 덧붙입니다.{" "}
+                <button
+                  type="button"
+                  disabled={writingPaused}
+                  onClick={() => modeTo("classify")}
+                >
+                  묶은 업무 바꾸기
+                </button>
+              </p>
+            )}
+            {/* 운영 API가 아직 goal_name을 주지 않으면 보여 주지 않습니다. */}
+            {performances.includes(key) && x?.goal_name !== undefined && (
+              <GoalContribution
+                experience={x}
+                disabled={writingPaused}
+                onGoal={(name, offGoal) =>
+                  act("goal", name, offGoal ? OFF_GOAL : "")
+                }
+                onContribution={(text) => act("contribution", text)}
               />
             )}
             {isShortfall && rateInfo && (
@@ -2814,20 +3222,24 @@ function App() {
                     ? downward
                       ? startShortfallStep.downwardQuestion
                       : startShortfallStep.question
-                    : key === overall
-                      ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
-                      : skill
-                        ? (downward ? "피평가자가 " : "") +
-                          key +
-                          objectParticle(key) +
-                          " 보여 준 사례를 선택하거나 직접 입력해 주세요."
-                        : downward
-                          ? "평가 기간에 관찰한 피평가자의 업무 사례를 들려주세요. 피평가자가 어떤 상황에서 무엇을 했나요?"
-                          : lead
-                            ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
-                            : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
+                    : resultFirst
+                      ? resultQuestions[
+                          downward ? "downward" : lead ? "lead" : "member"
+                        ]
+                      : key === overall
+                        ? "확인한 성과와 역량을 업무별로 한 번씩 요약합니다."
+                        : skill
+                          ? (downward ? "피평가자가 " : "") +
+                            key +
+                            objectParticle(key) +
+                            " 보여 준 사례를 선택하거나 직접 입력해 주세요."
+                          : downward
+                            ? "평가 기간에 관찰한 피평가자의 업무 사례를 들려주세요. 피평가자가 어떤 상황에서 무엇을 했나요?"
+                            : lead
+                              ? "팀 운영에서 직접 내린 판단이나 취한 조치는 무엇이었나요? 팀이 한 일과 나누어 적어 주세요."
+                              : "직접 맡은 업무와 경험을 들려주세요. 어떤 상황에서 무엇을 하셨나요?"}
                 </p>
-                {startShortfallStep && (
+                {(startShortfallStep || startResultStep) && (
                   <div
                     className="actions chipRow"
                     aria-label="답변 보기 및 건너뛰기"
@@ -2866,9 +3278,6 @@ function App() {
                 {Object.entries(recommendations).map(([p, list]) => (
                   <button key={p} onClick={() => act("link", "", p)}>
                     {p} 경험으로 작성 {list.includes(key) ? "· 추천" : ""}
-                    {data.reasons?.[p]?.[key] && (
-                      <small>{data.reasons[p][key]}</small>
-                    )}
                   </button>
                 ))}
                 <button
@@ -3086,6 +3495,14 @@ function App() {
               {drafting ? draftHeading : ready ? "확정 근거" : "수집 정보"}
               <em className="right">{drafting ? status(e) : questionStage}</em>
             </strong>
+            {pendingAnalysis.includes(key) && (
+              <AnalysisStatus
+                conflict={Boolean(x?.conflict)}
+                running={analyzing === key}
+                disabled={writingPaused}
+                onAnalyze={() => retryAnalysis(key)}
+              />
+            )}
             {drafting && key === overall && scope?.partial && (
               <p className="amber" role="status">
                 임시 요약입니다. 미반영 항목을 확정한 뒤 종합을 다시 만들면 모든
@@ -3253,7 +3670,10 @@ function App() {
                               </span>
                             ) : (
                               <small className="checkStatus">
-                                {optional
+                                {optional ||
+                                (isShortfall &&
+                                  !skill &&
+                                  (field === "action" || field === "result"))
                                   ? "해당 시 입력"
                                   : x
                                     ? "추가 확인 필요"

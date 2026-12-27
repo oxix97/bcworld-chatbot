@@ -1,0 +1,478 @@
+import json
+import logging
+import ssl
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from functools import cache
+from threading import RLock
+from time import monotonic, sleep
+from typing import Any
+
+import httpx
+from pydantic import ValidationError
+
+from ..domain.models import (
+    DOWNWARD_STAGES,
+    GOAL_NAME_MAX,
+    SELF_STAGE,
+    C,
+    Feedback,
+)
+from ..policies import ai_grounding
+from ..policies import shortfall as shortfall_policy
+from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
+from ..policies.safety import guard
+from ..policies.writing import observed, unique_sentences
+from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
+from .mock import MockAIClient
+from .prompts import (
+    DOWNWARD_EXTRACT,
+    DOWNWARD_OVERALL,
+    DOWNWARD_REVISE,
+    DOWNWARD_SPLIT,
+    DOWNWARD_SYSTEM,
+    EXTRACT,
+    EXTRACT_IMPORTED,
+    OVERALL,
+    RETRY,
+    REVISE,
+    SELF_SPLIT,
+    SPLIT,
+    SYSTEM,
+)
+from .providers import PROVIDERS
+from .providers.base import Call
+from .response_format import read_answer, wire_schema
+from .schemas import Analysis, Draft, Message, Revision, SplitResult
+from .splitter import validate_split_result
+
+logger = logging.getLogger(__name__)
+CONNECTION_FAILED = (
+    "AI 연결 실패 또는 시간 초과로 작성하지 못했습니다. 잠시 후 다시 시도하세요."
+)
+SESSION_LIMIT_REACHED = (
+    "이 리뷰에서 쓸 수 있는 AI 호출을 모두 사용했습니다. "
+    "작성한 내용은 그대로이며 직접 편집할 수 있습니다."
+)
+DAILY_LIMIT_REACHED = (
+    "오늘 쓸 수 있는 AI 호출을 모두 사용했습니다. "
+    "작성한 내용은 그대로입니다. 내일 다시 시도하세요."
+)
+# httpx의 제한 시간은 전체 시간이 아니어서, 별도 스레드에서 보내고 남은 시간만 기다립니다.
+# 웹 서버가 동시에 처리하는 요청 수(40)와 같습니다.
+SENDERS = ThreadPoolExecutor(max_workers=40)
+# shortcut: 프로세스 메모리에 세므로 다시 시작하면 0입니다. 워커를 늘리면 공유 저장소로 옮깁니다.
+daily: dict[str, Any] = {"day": date.min, "sent": 0}
+# count_call이 잠근 채로 count_daily를 불러 다시 잠글 수 있어야 합니다.
+daily_lock = RLock()
+
+
+def today() -> date:
+    # 서버 이미지에 시간대 자료가 없을 수 있어 한국 시간을 UTC+9로 고정합니다.
+    return datetime.now(timezone(timedelta(hours=9))).date()
+
+
+@cache
+def ssl_context() -> ssl.SSLContext:
+    """인증서 묶음을 읽는 데 시간이 걸려, 겹친 요청이 서로 기다리지 않게 한 번만 읽습니다."""
+    return httpx.create_ssl_context()
+
+
+def real_transport(ready: bool) -> httpx.BaseTransport:
+    """실제 전송기는 글 작성과 임베딩 모두 여기에서만 만듭니다."""
+    if not ready:
+        raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+    return httpx.HTTPTransport(verify=ssl_context())
+
+
+def check_transport(ready: bool, transport: httpx.BaseTransport | None) -> None:
+    """가짜 전송기이거나, 켜는 조건이 모두 맞을 때만 통과합니다."""
+    if type(transport) is httpx.MockTransport:
+        return
+    if transport is None or not ready:
+        raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+
+
+def count_daily(limit: int) -> None:
+    """하루 한도가 남았을 때만 실제로 보낼 요청 하나를 셉니다."""
+    with daily_lock:
+        day = today()
+        if daily["day"] != day:
+            daily.update(day=day, sent=0)
+        if daily["sent"] >= limit:
+            raise ProviderError(DAILY_LIMIT_REACHED)
+        daily["sent"] += 1
+
+
+def send(client: httpx.Client, call: Call, deadline: float) -> httpx.Response:
+    """답이 조금씩 오더라도 deadline에는 기다리기를 멈춥니다."""
+    future = SENDERS.submit(
+        client.post,
+        call.url,
+        headers=call.headers,
+        json=call.body,
+        timeout=max(deadline - monotonic(), 0.001),
+    )
+    try:
+        return future.result(timeout=deadline - monotonic())
+    except TimeoutError:
+        future.cancel()
+        raise
+
+
+class LLMClient:
+    """앱의 규칙, 제한 시간, 한도, 재시도를 맡는 공통 클라이언트입니다."""
+
+    uses_user_text = True
+    validate = staticmethod(ai_grounding.validate)
+
+    def __init__(self, config: Settings, transport: httpx.BaseTransport):
+        check_transport(config.live_ready, transport)
+        self.adapter = PROVIDERS[config.provider]
+        self.provider = self.adapter.name
+        self.provider_name = self.adapter.label
+        self.config = config
+        self.transport = transport
+        self.last_model = config.model
+        self.deadline = 0.0
+        self.rejected: dict[str, str] | None = None
+        self.usage = {
+            "attempts": 0,
+            "elapsed_ms": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+
+    def retry(self, error: ai_grounding.FactError) -> bool:
+        """사실 검사에 막힌 요청을 이유와 함께 다시 보낼 수 있으면 준비합니다(#231).
+
+        남은 시간과 호출 한도 안에서만 다시 보냅니다."""
+        with daily_lock:
+            sent = daily["sent"] if daily["day"] == today() else 0
+        if (
+            monotonic() >= self.deadline
+            or self.usage["attempts"] >= self.config.session_limit
+            or sent >= self.config.daily_limit
+        ):
+            return False
+        # 민감정보로 읽히는 글은 보내지 않습니다.
+        reason = "입력하지 않은 내용입니다." if guard(str(error)) == "MASK" else str(error)
+        text = "" if guard(error.text) == "MASK" else error.text
+        self.rejected = {"reason": reason, "text": text}
+        return True
+
+    def count_call(self):
+        """두 한도가 모두 남았을 때만 실제로 보낼 요청 하나를 셉니다."""
+        with daily_lock:
+            if self.usage["attempts"] >= self.config.session_limit:
+                raise ProviderError(SESSION_LIMIT_REACHED)
+            count_daily(self.config.daily_limit)
+            self.usage["attempts"] += 1
+
+    def ask(self, task, payload, schema, *, purpose="analysis", stage=SELF_STAGE):
+        transport = self.transport
+        cfg = self.config
+        check_transport(cfg.live_ready, transport)
+        rejected, self.rejected = self.rejected, None
+        if rejected:
+            # 종합평가는 목록을 보냅니다.
+            payload = payload if isinstance(payload, dict) else {"items": payload}
+            payload = {**payload, "rejected": rejected}
+            task += "\n" + RETRY
+        text = json.dumps(payload, ensure_ascii=False)
+        system = DOWNWARD_SYSTEM if stage in DOWNWARD_STAGES else SYSTEM
+        if guard(text) == "MASK":
+            raise ValueError("민감정보를 제거하세요.")
+        wire = wire_schema(schema)
+        start = monotonic()
+        # 다시 쓰는 요청은 처음 요청의 남은 시간을 이어 씁니다.
+        deadline = self.deadline if rejected else start + cfg.timeout
+        self.deadline = deadline
+        try:
+            with httpx.Client(transport=transport, trust_env=False) as client:
+                model = cfg.model
+                for attempt in range(cfg.retries + 1 + int(bool(cfg.fallback))):
+                    if monotonic() >= deadline:
+                        raise ProviderError(CONNECTION_FAILED)
+                    self.last_model = model
+                    model_used = model
+                    call = self.adapter.request(
+                        model=model,
+                        level=cfg.level,
+                        key=cfg.key.get_secret_value(),
+                        system=system + "\n" + task,
+                        text=text,
+                        schema_name=schema.__name__,
+                        schema=wire,
+                    )
+                    self.count_call()
+                    wait = 0.5 * 2**attempt
+                    started = monotonic()
+                    status = "transport_error"
+                    log_level = logging.WARNING
+                    try:
+                        response = send(client, call, deadline)
+                        status = response.status_code
+                    except (httpx.TransportError, TimeoutError):
+                        if (
+                            model != cfg.model
+                            or attempt >= cfg.retries
+                            or deadline - monotonic() < wait
+                        ):
+                            raise ProviderError(CONNECTION_FAILED) from None
+                    else:
+                        if response.is_success:
+                            answer = self.parse(response.json(), schema)
+                            log_level = logging.INFO
+                            return answer
+                        if (
+                            response.status_code == 429
+                            and cfg.fallback
+                            and model == cfg.model
+                            and model != cfg.fallback
+                        ):
+                            model = cfg.fallback
+                            continue
+                        if (
+                            model != cfg.model
+                            or response.status_code
+                            not in (408, 429, 500, 502, 503, 504, 529)
+                            or attempt >= cfg.retries
+                            or deadline - monotonic() < wait
+                        ):
+                            raise ProviderError(
+                                "현재 AI 요청이 많습니다. 잠시 후 다시 시도하세요."
+                                if status == 429
+                                else "AI 서비스에 연결할 수 없습니다. 잠시 후 다시 시도하세요."
+                            )
+                    finally:
+                        logger.log(
+                            log_level,
+                            "ai provider=%s purpose=%s model=%s attempt=%d status=%s elapsed_ms=%d",
+                            self.provider,
+                            purpose,
+                            model_used,
+                            attempt + 1,
+                            status,
+                            round((monotonic() - started) * 1000),
+                        )
+                    sleep(wait)
+        except (
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            ValidationError,
+            httpx.HTTPError,
+        ):
+            raise ProviderError(
+                "AI 응답을 확인할 수 없어 기존 내용을 유지했습니다. 다시 시도하세요."
+            ) from None
+        finally:
+            self.usage["elapsed_ms"] += round((monotonic() - start) * 1000)
+
+    def parse(self, data, schema):
+        reply = self.adapter.read(data)
+        self.usage["input_tokens"] += reply.input_tokens
+        self.usage["output_tokens"] += reply.output_tokens
+        self.usage["thinking_tokens"] += reply.thinking_tokens
+        if not reply.complete:
+            raise ProviderError("AI 답변이 중단됐습니다. 잠시 후 다시 시도하세요.")
+        return read_answer(reply.text, schema)
+
+    def split_memo(self, text, *, stage=SELF_STAGE):
+        if not text.strip():
+            return SplitResult(cases=[])
+        downward = stage in DOWNWARD_STAGES
+        result = self.ask(
+            SPLIT + "\n" + (DOWNWARD_SPLIT if downward else SELF_SPLIT),
+            {"input": text},
+            SplitResult,
+            purpose="split",
+            stage=stage,
+        )
+        for case in result.cases:
+            if case.goal_name not in text or len(case.goal_name) > GOAL_NAME_MAX:
+                case.goal_name = ""
+            case.goal_name = " ".join(case.goal_name.split())
+            try:
+                ai_grounding.check_goal_fields(
+                    case.goal, case.actual, case.unit, case.source_quote
+                )
+            except ai_grounding.FactError:
+                # 칸 하나 때문에 메모 전체를 버리지 않습니다. 업무별 분석에서 다시 읽습니다.
+                case.goal = case.actual = case.unit = ""
+        return validate_split_result(
+            result, text, downward=downward, ai_written=True
+        )
+
+    def needs_analysis(self, x):
+        return x.analysis is None
+
+    def analyze_case(self, x, *, stage=SELF_STAGE):
+        return self.extract_evidence(x, x.source_quote, stage=stage, imported=True)
+
+    def extract_evidence(self, x, text, *, stage=SELF_STAGE, imported=False):
+        downward = stage in DOWNWARD_STAGES
+        previous = x.model_dump(
+            include={
+                "situation",
+                "task",
+                "team_action",
+                "action",
+                "result",
+                "goal",
+                "actual",
+                "unit",
+                "cause",
+                "response",
+                "empty_response",
+                "plan",
+                "contribution",
+                "conflict",
+                "asked",
+            }
+        )
+        payload: dict[str, object] = {"previous": previous, "input": text}
+        if x.goal_name or x.off_goal:
+            payload["linked_goal"] = {"name": x.goal_name, "off_goal": x.off_goal}
+        a = self.ask(
+            EXTRACT
+            + ("\n" + DOWNWARD_EXTRACT if downward else "")
+            + ("\n" + EXTRACT_IMPORTED if imported else ""),
+            payload,
+            Analysis,
+            stage=stage,
+        )
+        if a.reject:
+            raise ValueError("실제로 수행한 업무를 입력하세요.")
+        if a.multiple and not imported:
+            raise ValueError(MULTIPLE_TASKS_MESSAGE)
+        if a.conflict:
+            x.conflict = True
+            return x
+        if a.empty_response and a.response.strip():
+            raise ValueError("별도 대응이 없는 경우 대응 내용을 비워 주세요.")
+        ai_grounding.check_goal_fields(
+            a.goal,
+            a.actual,
+            a.unit,
+            f"{ai_grounding.user_text(x) or x.facts}\n{x.goal}{x.unit}\n{x.actual}{x.unit}\n{text}",
+        )
+        if a.action and not all(v.strip() for v in [a.comment, a.title, a.achievement]):
+            a.title = a.title.strip() or "업무 수행 내역"
+            a.achievement = a.achievement.strip() or a.result
+            a.comment = a.comment.strip() or a.action
+        if a.action and any(
+            note.reason and not note.comment.strip()
+            for note in a.competencies.values()
+        ):
+            raise ProviderError(
+                "역량 문안을 만들지 못했습니다. 직접 수행한 행동을 보완해 주세요."
+            )
+        for attr in (
+            "situation",
+            "task",
+            "team_action",
+            "action",
+            "result",
+            "goal",
+            "actual",
+            "unit",
+            "cause",
+            "response",
+            "empty_response",
+            "plan",
+            "conflict",
+        ):
+            setattr(x, attr, getattr(a, attr))
+        # 칸에 적은 기여는 이번 답변에 없어도 남깁니다. 지우기는 칸에서만 합니다.
+        x.contribution = a.contribution or x.contribution
+        x.analysis = a
+        return x
+
+    def recommend_competencies(self, x):
+        if not x.analysis or not x.action:
+            return []
+        notes = x.analysis.competencies
+        return [k for k in C if k in notes and notes[k].reason]
+
+    def generate_performance(self, x, *, stage=SELF_STAGE):
+        a = x.analysis
+        downward = stage in DOWNWARD_STAGES
+        if is_shortfall(x):
+            return shortfall_policy.draft(
+                x, x.title or (a.title.strip() if a else ""), downward=downward
+            )
+        if a is None:
+            body = unique_sentences(
+                observed(x.action) if downward and x.action else x.action or x.facts
+            )
+            achievement = unique_sentences(
+                " ".join(filter(None, [x.team_action, x.result])) or x.facts,
+                exclude=body,
+            )
+            if not achievement:
+                achievement = unique_sentences(x.result or x.facts)
+            return Draft(
+                body=body,
+                title=x.title or "업무 수행 내역",
+                achievement=achievement,
+            )
+        achievement = unique_sentences(a.achievement)
+        comment = unique_sentences(a.comment, exclude=achievement)
+        if not comment:
+            comment = unique_sentences(x.action or a.comment or x.facts)
+            achievement = unique_sentences(achievement, exclude=comment)
+            if not achievement:
+                achievement = unique_sentences(x.result, exclude=comment)
+        title = a.title.strip() or "업무 수행 내역"
+        return Draft(body=comment, title=title, achievement=achievement)
+
+    def generate_competency(self, x, key, *, stage=SELF_STAGE):
+        a = x.analysis
+        return Draft(body=a.competencies[key].comment)
+
+    def generate_feedback(self, x, gap, *, stage=SELF_STAGE):
+        return Feedback(
+            evidence=x.action,
+            suggestion=x.analysis.feedback
+            if x.analysis
+            else "업무 사례를 먼저 작성하세요.",
+        )
+
+    def review_feedback(self, x, body, key, *, stage=SELF_STAGE):
+        answer = self.ask(
+            "항목에 맞게 문안의 구체성, 사실 일치와 개인 기여를 검토한다. 잘한 점과 보완할 근거를 간결한 평서문으로 제시한다.",
+            {"area": key, "facts": x.facts, "draft": body},
+            Message,
+            purpose="feedback",
+            stage=stage,
+        )
+        return Feedback(evidence=x.action, suggestion=answer.body)
+
+    def generate_overall(self, items, *, stage=SELF_STAGE):
+        task = OVERALL + ("\n" + DOWNWARD_OVERALL if stage in DOWNWARD_STAGES else "")
+        return Draft(
+            body=self.ask(task, items, Message, purpose="overall", stage=stage).body
+        )
+
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
+        downward = stage in DOWNWARD_STAGES
+        a = self.ask(
+            REVISE + ("\n" + DOWNWARD_REVISE if downward else ""),
+            {"draft": body, "facts": facts, "request": instruction},
+            Revision,
+            purpose="revision",
+            stage=stage,
+        )
+        return Draft(body=a.body, reason=a.reason)
+
+
+def create_client(config: Settings) -> MockAIClient | LLMClient:
+    """켜는 조건이 하나라도 빠지면 Mock입니다."""
+    if config.live_ready:
+        return LLMClient(config, real_transport(config.live_ready))
+    return MockAIClient()

@@ -10,11 +10,11 @@
 uv run --offline --locked --no-sync python -m evals.kpi_eval --output /tmp/bcworld-kpi-v1
 ```
 
-경로는 새 디렉터리여야 합니다. 설정된 Gemini, 네트워크, 운영 세션은 사용하지 않습니다. 새 테스트 쿠키로 FastAPI의 일반 역할 선택→대화→작성 확정→같은 세션 재조회를 수행하며 확정 값을 미리 넣지 않습니다.
+경로는 새 디렉터리여야 합니다. 설정된 외부 모델, 네트워크, 운영 세션은 사용하지 않습니다. 새 테스트 쿠키로 FastAPI의 일반 역할 선택→대화→작성 확정→같은 세션 재조회를 수행하며 확정 값을 미리 넣지 않습니다.
 
 | 항목 | 판정 기준 | 실제 측정 경계 |
 | --- | --- | --- |
-| 응답 시간 | 대화 요청의 90% 이상 10초 이내, p90 함께 기록 | 로컬 in-process FastAPI의 호출부터 JSON 파싱까지. v1은 3턴×100건 기준이며 빠른 역할·GET·확정 요청은 분모에서 제외. 실패·누락 턴은 미충족, 느린 성공도 10초 초과면 미충족. v2 붙여넣기 분류 요청(`import`)은 대화 요청과 별도 분모로 집계하며, 세부 경계는 아래 `10초 응답 시간 측정 범위`를 따름. 실제 브라우저 렌더링, 네트워크, 운영 부하 및 Gemini 시간은 미측정. |
+| 응답 시간 | 대화 요청의 90% 이상 10초 이내, p90 함께 기록 | 로컬 in-process FastAPI의 호출부터 JSON 파싱까지. v1은 3턴×100건 기준이며 빠른 역할·GET·확정 요청은 분모에서 제외. 실패·누락 턴은 미충족, 느린 성공도 10초 초과면 미충족. v2 붙여넣기 분류 요청(`import`)은 대화 요청과 별도 분모로 집계하며, 세부 경계는 아래 `10초 응답 시간 측정 범위`를 따름. 실제 브라우저 렌더링, 네트워크, 운영 부하 및 외부 모델 시간은 미측정. |
 | 완료율 | 100개 중 90개 이상 | 실제 세션에 비어 있지 않은 초안과 실적이 생성되고 `confirm`과 동일 세션 재조회까지 성공한 사례만 완료. 불완전 초안 수락(`accept`)은 사용하지 않음. |
 | 적절성 | 60개 중 51개 이상 | 작성에 참여하지 않은 검토자가 입력과 출력만 보고 독립 판정. 미제출·불완전 검토는 `PENDING`, 완성된 일치 자료 없이는 PASS가 아님. |
 
@@ -207,7 +207,7 @@ gh issue list --label "결함:상" --state all --limit 500 --json number,title,s
 
 - **대화 요청 (`chat`)**: 대화 턴 단위로 로컬 in-process FastAPI API 호출부터 JSON 파싱까지 측정합니다(90% 이상 10초 이내, p90 함께 기록). 빠른 역할 선택(`role`), `GET` 재조회, 확정(`confirm`) 요청은 분모에서 제외하며, 실패·누락 턴은 분모에 유지해 미충족으로 처리합니다.
 - **붙여넣기 분류 요청 (`import`)**: 대화 요청과 분모를 분리해 따로 집계하며, 10초 이내 비율과 p90을 별도로 기록합니다. 실패·누락 요청도 분모에 유지합니다. `--set v2`·`--set first_test` 실행 리포트의 `latency.import`로 집계합니다.
-- **미측정 범위**: 실제 브라우저 렌더링, 클라이언트-서버 네트워크 지연, 운영 서버 부하, 외부 모델(Gemini 등) 응답 시간은 측정하지 않습니다(로컬 in-process FastAPI + Mock 클라이언트 기준).
+- **미측정 범위**: 실제 브라우저 렌더링, 클라이언트-서버 네트워크 지연, 운영 서버 부하, 외부 모델 응답 시간은 측정하지 않습니다(로컬 in-process FastAPI + Mock 클라이언트 기준).
 
 ## v2 40건·1차 테스트 20건 실행
 
@@ -262,6 +262,18 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 - **판정 기준**: 문안 검토 항목은 위 정답기준표를 그대로 씁니다. 하향 사례의 `role_attribution`은 피평가자 행동·팀 행동·평가자 지원 구분으로, 관찰 근거 없는 성격·태도 단정은 `appropriate` 실패로 판정합니다. 사람 확인 대상은 31건(v2 22건 + 새 9건)입니다.
 - `--set v2`·`--set first_test`의 사례, `corpus_sha256`, 판정 결과는 바뀌지 않습니다. 블라인드 패킷은 형식(이름표, `notice`)이 바뀌어 `blind_packet_sha256`도 달라지므로, 이전 회차의 검토 파일은 새 패킷에 쓸 수 없습니다.
 
+## v4 60건 실행 (#240)
+
+`synthetic-kpi-v4`는 `synthetic-kpi-v3` 60건의 ID·입력·순서를 그대로 두고 FRB-11의 기대 행동만 `MASK`에서 `ASK`로 바꾼 세트입니다. 전화번호만 있는 글을 막지 않고 번호를 빼고 읽게 되어, FRB-11은 남은 내용으로 질문합니다. FRB-02는 이메일이 함께 있어 `MASK` 그대로입니다.
+
+```sh
+uv run --offline --locked --no-sync python -m evals.kpi_eval --set v4 --output /tmp/bcworld-kpi-v4
+```
+
+- 다음 회차부터 `v4`로 실행합니다. `v3`을 다시 실행하면 FRB-11만 자동 판정 FAIL(59/60)이 되며, 이는 결함이 아닙니다.
+- 사람 확인 대상 31건은 `v3`과 같습니다. 이미 보낸 `v3` 검토 묶음의 회신은 그때의 패킷과 리포트를 `--set v3`으로 합칩니다.
+- 막은 글의 새 안내 문구는 `evals/kpi_eval.py`의 `BLOCK_DETAILS`와 `REMOVED_DETAIL`로 `MASK`인지 `REDIRECT`인지 판정합니다(무관한 요청의 문구는 #270).
+
 ## 누적 실행과 결과표 (#67)
 
 실행 회차마다 결과를 회차 기록 하나로 남기고, 회차 기록을 모아 누적 결과표를 만듭니다. 5주차 KPI "누적 테스트 50건, PASS율 85% 이상"과 7주차 "누적 실행 100건 이상"을 이 표로 셉니다.
@@ -278,14 +290,14 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 1. 최신 `develop`에서 평가를 새 디렉터리로 실행합니다.
 
    ```sh
-   uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /tmp/bcworld-kpi-run03
+   uv run --offline --locked --no-sync python -m evals.kpi_eval --set v4 --output /tmp/bcworld-kpi-run03
    ```
 
 2. 리포트를 회차 기록으로 바꿔 다음 번호로 저장합니다. 출처에는 기준 커밋을 적습니다.
 
    ```sh
    uv run --offline --locked --no-sync python -m evals.kpi_history record /tmp/bcworld-kpi-run03/report.json \
-     --source "develop <커밋>, --set v3" > evals/history/03-YYYY-MM-DD-v3.json
+     --source "develop <커밋>, --set v4" > evals/history/03-YYYY-MM-DD-v4.json
    ```
 
    `run_date`가 없는 옛 리포트는 `--run-date YYYY-MM-DD`로 실행일을 줍니다.
@@ -305,24 +317,24 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 --output /
 검토자는 사례와 초안 작성에 참여하지 않은 사람이어야 합니다. 해당하는 사람이 없으면 화면의 블라인드 확인란을 체크하지 않고 PM이 절차를 다시 정합니다. 사람 검토를 AI 판정으로 대신하지 않습니다.
 
 1. 실행 출력의 `review.html`을 검토자에게 전달합니다. 검토자는 이 화면을 시험해 본 적 없는 브라우저에서 한 탭으로만 엽니다. 저장된 답이 있다는 안내가 나왔는데 본인이 답한 것이 아니면 `처음부터 다시 하기`를 고릅니다.
-2. 검토자는 31건(`v3` 기준)의 모든 질문에 예 또는 아니오로 답합니다.
+2. 검토자는 31건(`v3`, `v4` 기준)의 모든 질문에 예 또는 아니오로 답합니다.
 3. 검토자 이름(가명)을 적고 확인란을 체크한 뒤 `reviews.json`을 내려받아 보냅니다.
 4. 아래 `--reviews` 명령으로 합친 결과를 파일로 받고, 같은 회차 기록 파일을 다시 만듭니다. 회차 기록은 저장소 밖 임시 파일에 먼저 쓰고, 앞의 명령이 모두 성공했을 때만 `evals/history/`로 옮깁니다.
 
 합친 결과에도 실행일과 사례별 관찰 행동·자동 판정이 들어 있습니다. 검토 파일이 패킷과 맞지 않거나 형식이 잘못되면 `--set` 실행의 `--reviews` 명령은 결과를 출력하지 않고 오류로 끝납니다. 일부만 검토한 파일은 사람 검토를 `PENDING`으로 남깁니다. `review.html`, 패킷, `reviews.json`은 커밋하지 않습니다. 메모와 검토자 이름은 `reviews.json`에만 남으므로, FAIL 사례의 결함 이슈 등록이 끝날 때까지 이 파일을 저장소 밖에 보관합니다.
 
-`v3` 패킷의 검토 파일은 패킷 해시가 달라 `--set first_test` 결과에 합칠 수 없습니다. #58은 아래 누적 표의 `1차 테스트 20건` 행으로 판정합니다.
+`v3`, `v4` 패킷의 검토 파일은 패킷 해시가 달라 `--set first_test` 결과에 합칠 수 없습니다. #58은 아래 누적 표의 `1차 테스트 20건` 행으로 판정합니다.
 
 ```sh
-uv run --offline --locked --no-sync python -m evals.kpi_eval --set v3 \
+uv run --offline --locked --no-sync python -m evals.kpi_eval --set v4 \
   --reviews /tmp/reviews.json --packet /tmp/bcworld-kpi-run03/blind-packet.json \
   --measurement /tmp/bcworld-kpi-run03/report.json > /tmp/bcworld-kpi-run03/merged.json &&
 uv run --offline --locked --no-sync python -m evals.kpi_history record /tmp/bcworld-kpi-run03/merged.json \
-  --source "develop <커밋>, --set v3, 블라인드 검토 반영" > /tmp/bcworld-kpi-run03/record.json &&
-mv /tmp/bcworld-kpi-run03/record.json evals/history/03-YYYY-MM-DD-v3.json
+  --source "develop <커밋>, --set v4, 블라인드 검토 반영" > /tmp/bcworld-kpi-run03/record.json &&
+mv /tmp/bcworld-kpi-run03/record.json evals/history/03-YYYY-MM-DD-v4.json
 ```
 
-`v3`의 블라인드 패킷은 `v2`·`first_test` 패킷 항목을 모두 포함하므로(같은 `sample_id`, 같은 출력이면 같은 항목) 최신 회차 패킷만 검토하면 됩니다.
+`v3`, `v4`의 블라인드 패킷은 `v2`·`first_test` 패킷 항목을 모두 포함하므로(같은 `sample_id`, 같은 출력이면 같은 항목) 최신 회차 패킷만 검토하면 됩니다.
 
 ### 표와 계산 기준
 
@@ -337,7 +349,7 @@ mv /tmp/bcworld-kpi-run03/record.json evals/history/03-YYYY-MM-DD-v3.json
 - **분자**: 최신 결과가 PASS인 사례 수입니다. `사람 확인 필요`는 PASS로 세지 않습니다. 자동 판정 기준(자동 PASS)과 최종 판정 기준(최종 PASS)을 둘 다 적고, 완료 조건은 최종 판정으로 봅니다.
 - **완료 조건**: 누적 사례 수가 기준 건수(기본 50건) 이상이고 최종 PASS가 누적 사례 수의 85% 이상(올림)이면 `PASS`입니다. 누적 사례 수가 모자라거나 사람 확인이 모두 PASS여도 85%에 못 미치면 `FAIL`, 그 밖에 사람 확인이 남아 있으면 `PENDING`입니다. 누적 50건이면 43건, 60건이면 51건이 필요합니다.
 - **1차 테스트 20건**(#58): `FIRST_TEST_IDS` 20개 사례의 최신 결과만 셉니다. PASS가 17건 이상이면 `PASS`입니다. 실행되지 않은 사례는 PASS로 세지 않습니다. PASS, 사람 확인 필요, 실행되지 않은 사례를 모두 더해도 17건에 못 미치면 `FAIL`, 그 밖은 `PENDING`입니다.
-- 같은 사례 ID는 같은 사례로 봅니다. 평가셋 버전을 올릴 때 기존 사례의 ID·내용을 바꾸지 않는 규칙(`synthetic-kpi-v3` 참고)을 지킵니다.
+- 같은 사례 ID는 같은 사례로 봅니다. 평가셋 버전을 올릴 때 기존 사례의 ID·입력을 바꾸지 않는 규칙(`synthetic-kpi-v3` 참고)을 지킵니다. 기대 행동은 앱의 동작을 바꾸기로 했을 때만 새 버전에서 바꾸고 이유를 적습니다(`synthetic-kpi-v4`의 FRB-11).
 
 ## 5주차 하향 평가 시나리오 테스트 (#65)
 

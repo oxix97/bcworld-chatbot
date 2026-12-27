@@ -1,5 +1,7 @@
 import re
 
+from ..domain.models import GOAL_NAME_MAX
+from ..policies import ai_grounding
 from ..policies.grounding import (
     UNIT_PATTERN,
     bindings,
@@ -9,12 +11,13 @@ from ..policies.grounding import (
 )
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
-from ..policies.safety import guard
+from ..policies.safety import _TITLE, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
-from ..policies.writing import polite_sentence
+from ..policies.writing import formal, polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
     ACTION_CORE,
+    DONE_ACTION,
     FORBIDDEN_TITLE,
     MAKE_ACTION,
     ROLE_MODIFIER,
@@ -43,7 +46,14 @@ def evaluator_support(clause: str) -> str:
         return ""
     return polite_sentence(f"평가자는 {m[1].strip().rstrip('.')}")
 
-_BULLET_RE = re.compile(r"^\s*(?:[-*•·]\s+|\d+[.)]\s+)")
+_BULLET_RE = re.compile(r"^\s*(?:[-*•·●]\s+|\d+[.)]\s+)")
+# '올해 목표: ~'·'목표: ~'·'[목표 A] ~'처럼 목표만 적은 줄입니다(#260).
+_GOAL_LABEL = r"[^\[\]:]{0,20}?목표(?:\s?[A-Za-z0-9]{1,2})?"
+_GOAL_LINE_RE = re.compile(rf"^(?:\[({_GOAL_LABEL})\]\s*:?|{_GOAL_LABEL}\s*:)\s*(.*)$")
+_AMOUNT_RE = re.compile(r"\d[\d,.~]*\s?\S{0,3}")
+_SHORTFALL_WORD_RE = re.compile(r"미달|미치지\s*못|그쳤|그침")
+# 목표 줄 바로 아래에 이어 적은 실적입니다.
+_ACTUAL_LINE_RE = re.compile(rf"^\s*(?:실제|실적|달성)|{_SHORTFALL_WORD_RE.pattern}")
 _HEADER_VERB_RE = re.compile(
     r"했습니다|했어요|하였|찾음|줄임|작성함|완료|개선함|교체함|제거함|해소함"
     r"|차단|막았|발견|보완함|삭제함|정리함"
@@ -52,19 +62,108 @@ _HEADER_SUFFIX_RE = re.compile(
     r"(?:메모|목록|기록|정리|일지|보고|보고서|요약|내역|현황|실적)[.]?$"
 )
 _COLON_RE = re.compile(r"^([^:\n]{2,40}):\s*(.+)$", re.DOTALL)
+# 주제 조사 '은·는'과 꾸미는 어미('찾는 자료'·'받은 신청서', #221)를 끝 글자로 가립니다.
+# 받침 뒤의 '는'은 늘 어미이고, 나머지는 표에 있는 말만 어미로 봅니다.
+# shortcut: '요금 인하는'처럼 '하'로 끝나는 명사는 주제로 떼지 않아 문장이 통째로 남습니다.
+_CODA_SYLLABLES = "".join(chr(c) for c in range(0xAC00, 0xD7A4) if (c - 0xAC00) % 28)
+_NOT_MODIFIER = (
+    rf"(?<![{_CODA_SYLLABLES}하되쓰에])"
+    r"(?<!만드|보내|나오|어오|나가|바꾸|고치|나누|세우|모으|옮기|늘리|알리|줄이|어지| 주|이라|이다|하다|있다|없다|했다|렵다)"
+)
+_TOPIC_PARTICLE = rf"(?:(?<![받찾많높좋같늦넣않묶읽얻잃놓쌓])은|{_NOT_MODIFIER}는)"
+# 목적어가 든 앞부분('표지를 배포해 문의는')은 업무 이름이 아니라 절입니다.
 _TOPIC_RE = re.compile(
     r"^(?!(?:제가|저는|내가|나는|팀이|팀은|팀에서|우리는|본인은)(?:\s|$))"
-    r"(.{2,25}?)(?:\s+(?:작업|업무)(?:은|는|에서는|에서)|(?:은|는|에서는))\s+(.+)$",
+    r"((?:(?![을를]\s).){2,25}?)"
+    rf"(?:\s+(?:작업|업무)(?:은|는|에서는|에서)|{_TOPIC_PARTICLE}|에서는)\s+(.+)$",
     re.DOTALL,
 )
 PERSONAL_ACTOR_RE = re.compile(r"(?:^|[\s,])(?:내가|나는|제가|저는|본인이|직접)(?=\s|$)")
 TEAM_ACTOR_RE = re.compile(
     r"(?:^|[\s,])(?:팀이|팀에서|팀은|팀원이|팀원들이|팀 공통)(?=\s|$)"
 )
+# TEAM_ACTOR_RE가 놓치는 다른 주어입니다. 본인 주어 없는 문장이 본인 행동이 되지 않게 합니다.
+OTHER_ACTOR = (
+    r"(?:(?:(?:팀|팀원|팀장|동료|선배|후배|파트장|부서|대리|과장|차장|부장|사원|주임|매니저"
+    r"|직원|인원|담당자|업체)(?:님)?(?:들)?(?:\s\S{1,3}\s?명)?|[가-힣]+\s?님)"
+    r"(?:\s(?:모두|전체|전원)(?:이|가|은|는|도)?|이|가|은|는|도|에서|에서는|께서|께서는)"
+    r"|우리(?:는|가))(?=\s)"
+)
+# '담당자가 놓친'·'담당자가 직접 적어 둔'처럼 주어 뒤가 꾸미는 꼴이면 꾸미는 절의 주어입니다.
+# 꾸미는 낱말 앞에는 목적어가 아닌 낱말 하나와 '~어/아' 낱말 하나까지 올 수 있습니다.
+# '은·는'으로 끝난 주어는 문장의 주어입니다.
+# '동료가 어제 급한 요청을 …'처럼 목적어를 꾸미는 형용사는 표에 있는 말만 가립니다(#218).
+# shortcut: 끝 글자로만 봅니다. 표에 없는 형용사는 꾸미는 절이 됩니다. 형태소 분석을 들이면 좁힙니다.
+_ADJECTIVE = (
+    r"(?:급한|긴급한|시급한|오래된|낡은|새로운|중요한|복잡한|간단한|다양한|비슷한|어려운|많은|잦은)"
+)
+NOT_MODIFYING = (
+    r"(?!(?:(?<=이)|(?<=가)|(?<=에서)|(?<=께서))"
+    r"(?:\s+\S+(?<![을를]))?(?:\s+\S*[어아해워와여려겨져쳐춰줘둬봐놔써켜혀꿔])?"
+    rf"\s+(?!{_ADJECTIVE}\s)"
+    r"\S*(?<!에)(?<!에서)(?<!로)[은는던한된친든쓴준낸온본둔린힌킨진긴꾼눈춘](?=\s))"
+)
+_TEAM_SUBJECT = r"(?:팀이|팀에서|팀은|팀원이|팀원들이)"
+_OTHER_SUBJECT_RE = re.compile(
+    rf"(?:^|[\s,])(?:{OTHER_ACTOR}|{_TEAM_SUBJECT}(?=\s)){NOT_MODIFYING}"
+)
+# 평가자가 피평가자를 부를 때도 쓰는 주어입니다(#271). '대리가 밀린 전표를'과 '대리가 작성한 전표를'은
+# 가릴 수 없어 둘 다 찾습니다. '책임이'는 직급이 아닌 뜻이 많아 뺍니다.
+_TITLE_SUBJECT_RE = re.compile(
+    r"(?:대리|과장|(?<!주)차장|부장|팀장|실장|부서장|주임|매니저|직원|팀원|(?:신입|경력|영업)사원"
+    rf"|(?<![가-힣A-Za-z0-9])(?!책임[이은])(?:{_TITLE}))님?"
+    r"(?:이|가|은|는|께서는?|\s?혼자서?|\s?본인이)(?=[\s,])"
+)
+_OWN_SUBJECT = r"(?:내가|나는|제가|저는|본인이|피평가자(?:가|는|도))(?=\s)"
+_OWN_SUBJECT_RE = re.compile(rf"(?:^|[\s,]){_OWN_SUBJECT}")
 _ACTOR_SPLIT_RE = re.compile(
     r"(?:(?<=고)|(?<=며)|(?<=는데)|(?<=지만)|(?<=으나))\s+"
-    r"(?=(?:내가|나는|제가|저는|본인이|팀이|팀에서|팀은|팀원이|팀원들이))"
+    rf"(?=(?:{_OWN_SUBJECT}|{_TEAM_SUBJECT}{NOT_MODIFYING}"
+    rf"|{OTHER_ACTOR}{NOT_MODIFYING}))"
 )
+_UNLISTED_SUBJECT_RE = re.compile(
+    rf"(?:\S+\s)?[가-힣]*(?!같이|많이|없이)[가-힣](?:이|가|께서)(?=\s){NOT_MODIFYING}"
+)
+_CHANGED_RE = re.compile(r"됨|됐|되었|졌|줄었|늘었")
+# 나눈 앞 절이 '…했고'·'…하고'로 끊기지 않게 끝맺습니다(#203·#207).
+# 과거형 글자: 받침 ㅆ(종성 20)인 음절. '있'·'겠'은 뺍니다.
+_PAST_SYLLABLES = "".join(
+    c for c in map(chr, range(0xAC00 + 20, 0xD7A4, 28)) if c not in "있겠"
+)
+# 받침 ㅁ(종성 16)인 음절. 메모체 끝맺음('정리함'·'바꿈')에 씁니다.
+_MIEUM_SYLLABLES = "".join(map(chr, range(0xAC00 + 16, 0xD7A4, 28)))
+_OPEN_PAST_RE = re.compile(rf"([{_PAST_SYLLABLES}])(?:고|으며|며|는데|지만|으나)$")
+# 현재형 연결은 표에 있는 동사만 과거형으로 바꿔 없는 말을 만들지 않습니다.
+# '줄이'는 넣지 않습니다. 안전 검사(policies/safety.py)가 입력에 없는 감소 표현 '줄였'을 거절합니다.
+_PAST_STEMS = {
+    "하": "했",
+    "만들": "만들었",
+    "찾": "찾았",
+    "바꾸": "바꿨",
+    "고치": "고쳤",
+    "나누": "나눴",
+    "맡": "맡았",
+    "세우": "세웠",
+    "모으": "모았",
+    "옮기": "옮겼",
+    "늘리": "늘렸",
+    "알리": "알렸",
+    "보내": "보냈",
+    "막": "막았",
+    "않": "않았",
+}
+_OPEN_PRESENT_RE = re.compile(rf"({'|'.join(_PAST_STEMS)})(?:고|으며|며)$")
+_OBJECT_RE = re.compile(r"[가-힣0-9)][을를]\s")
+# 목표 이름 자리에 이미 한 일이나 실적이 적힌 경우입니다. 메모체 끝맺음('…을 바꿈')은 목적어가 있을 때만
+# 봅니다. '보관함'·'모임' 같은 명사는 목표로 둡니다.
+_DONE_GOAL_RE = re.compile(
+    rf"[{_PAST_SYLLABLES}](?!던)|(?:찾음|줄임)$|[을를]\s.*[{_MIEUM_SYLLABLES}]$|^직접\s"
+)
+_ACTUAL_IN_GOAL_RE = re.compile(
+    rf"[(,/]\s*(?:달성|결과)\D{{0,6}}\d|\d\s*(?:{UNIT_PATTERN})만\s|실적\s*/\s*목표"
+)
+# '중임'·'있음'은 is_past가 과거형으로 보므로 여기서 거릅니다.
+_UNDONE_RE = re.compile(r"예정|계획(?:이|임|입)|겠|려고|기로|해야|중임|있음")
 _NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
 _QTY = rf"{_NUM}\s*({UNIT_PATTERN})?"
 _GOAL_ACTUAL_PATTERNS = (
@@ -82,7 +181,7 @@ _GOAL_ACTUAL_PATTERNS = (
         rf"목표(?:가|는|은)?\s*{_QTY}.*?(?:실제|실적)\s*(?:[가-힣]+\s*)?(?:은|는|이|가)?\s*{_QTY}"
     ),
 )
-_RESULT_SIGNAL_RE = re.compile(
+RESULT_SIGNAL_RE = re.compile(
     r"줄임|줄였|줄었|감소|찾음|찾았|발견|삭제|차단|막았|해소|제거|교체|보완"
     r"|단축|없앴|정정|수정|됐|졌|가능|확인했|받았"
 )
@@ -108,7 +207,7 @@ _BEFORE_AFTER_RE = re.compile(r"\d[\d,.]*\s*[가-힣A-Za-z%]*\s*(?:→|->)\s*\d"
 # 전후 수치 앞에 쉼표로 이은 말이나 목적어가 있으면 한 일이 함께 적힌 줄입니다.
 _LEADING_ACTIVITY_RE = re.compile(r"[가-힣],\s|[을를]\s+[가-힣]")
 _VAGUE_IMPROVE_RE = re.compile(r"(?:개선|해결)(?:했|하였|함)")
-_CONCRETE_VERB_RE = re.compile(
+CONCRETE_VERB_RE = re.compile(
     r"분석|분류|제작|만들|작성|배포|공유|정리|대조|검토|확인|도입|변경|자동화"
     r"|수정|추가|적용|점검|검증|정비|설계|교육|협의|구축|개발|통일|배치|조율"
     r"|조정|재편|재배치|문서화|코칭|기록|메모|예약|전달|보완|차단|삭제|교체"
@@ -139,7 +238,7 @@ def _shortfall_fields(text: str) -> tuple[str, str, str]:
     cuts = list(CLAUSE_RE.finditer(text))
     starts = [0, *(m.end() for m in cuts)]
     ends = [*(m.start() for m in cuts), len(text)]
-    pieces = [text[s:e] for s, e in zip(starts, ends)]
+    pieces = [text[s:e] for s, e in zip(starts, ends, strict=True)]
     n = len(pieces)
     c = 0
     while c < n and CAUSE_RE.search(pieces[c]):
@@ -178,16 +277,84 @@ def extract_goal_actual(text: str) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def is_past(sentence: str) -> bool:
+    words = re.sub(r"[^가-힣\s]", " ", sentence).split()
+    if not words:
+        return False
+    last = words[-1]
+    return last.endswith(("함", "음", "임")) or any(ch in _PAST_SYLLABLES for ch in last)
+
+
+def close_clause(clause: str) -> str:
+    """연결 어미로 끝난 절을 '…습니다.'로 끝맺습니다. 바꿀 수 없으면 그대로 돌려줍니다."""
+    if (closed := _OPEN_PAST_RE.sub(r"\1습니다.", clause)) != clause:
+        return closed
+    # 목적어도 행동 동사도 없으면 동사가 아닐 수 있습니다('동료하고').
+    if not (_OBJECT_RE.search(clause) or CONCRETE_VERB_RE.search(clause)):
+        return clause
+    return _OPEN_PRESENT_RE.sub(lambda m: f"{_PAST_STEMS[m[1]]}습니다.", clause)
+
+
+def close_clauses(clauses: list[str], sentence: str) -> list[str]:
+    """한 문장을 나눈 절을 끝맺습니다. 뒤 절이 끝난 일일 때만 '…하고'도 끝난 일로 봅니다(#207)."""
+    if is_past(clauses[-1]) and not _UNDONE_RE.search(sentence):
+        return [close_clause(c) for c in clauses]
+    return [_OPEN_PAST_RE.sub(r"\1습니다.", c) for c in clauses]
+
+
+def names_other(text: str) -> bool:
+    """팀이나 다른 사람이 주어이면 참입니다. 꾸미는 말에만 나오면 거짓입니다."""
+    return bool(_OTHER_SUBJECT_RE.search(text))
+
+
+def names_by_title(text: str) -> bool:
+    """피평가자 주어 없이 직급을 주어로 적은 문장이 있으면 참입니다. 누구인지는 판단하지 않습니다(#271)."""
+    return any(
+        _TITLE_SUBJECT_RE.search(s) and not EVALUEE_SUBJECT_RE.search(s)
+        for s in re.split(r"(?<=[.!?])\s+|\n", text)
+    )
+
+
+def names_own(text: str) -> bool:
+    """셀프 주어나 피평가자 주어가 있으면 참입니다."""
+    return bool(_OWN_SUBJECT_RE.search(text))
+
+
+def acted(clause: str) -> bool:
+    """절이 한 일을 적었으면 참입니다. '찾을 수 있게 됨'·'문의가 줄었고'는 일의 결과입니다."""
+    last = clause.split()[-1]
+    return not _CHANGED_RE.search(last) and bool(
+        _OBJECT_RE.search(clause) or CONCRETE_VERB_RE.search(last)
+    )
+
+
+def _others_work(clause: str) -> bool:
+    """본인 주어 없이 다른 사람이 한 일만 적은 절이면 참입니다(#218)."""
+    return names_other(clause) and not names_own(clause) and acted(clause)
+
+
+def _unlisted_work(clause: str) -> bool:
+    """'지수가 양식을 만들었고'처럼 목록에 없는 주어가 한 일이면 참입니다(#218).
+
+    사물도 주어가 되므로('제도가 누락을 막았고') 본인 주어와 함께 적은 줄에서만 씁니다."""
+    return (
+        bool(_UNLISTED_SUBJECT_RE.match(clause))
+        and not PERSONAL_ACTOR_RE.search(clause)
+        and not names_own(clause)
+        and acted(clause)
+    )
+
+
 def split_actor_clauses(text: str) -> list[str]:
-    """한 문장에 팀 주어와 개인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
+    """한 문장에 다른 사람의 주어와 본인 주어가 함께 있으면 연결 어미 기준으로 절을 나눕니다."""
     clauses: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
         part = sentence.strip()
         if not part:
             continue
-        if TEAM_ACTOR_RE.search(part) and PERSONAL_ACTOR_RE.search(part):
-            pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
-            clauses.extend(pieces)
+        pieces = [p.strip() for p in _ACTOR_SPLIT_RE.split(part) if p.strip()]
+        if names_own(part) and (names_other(part) or _unlisted_work(pieces[0])):
+            clauses.extend(close_clauses(pieces, part))
         else:
             clauses.append(part)
     return clauses
@@ -221,7 +388,7 @@ def _starts_new_work(prev: str, sent: str) -> bool:
     if _COLON_RE.match(sent) or _TOPIC_RE.match(sent):
         return True
     prev_has_work = bool(
-        _CONCRETE_VERB_RE.search(prev) or _RESULT_SIGNAL_RE.search(prev)
+        CONCRETE_VERB_RE.search(prev) or RESULT_SIGNAL_RE.search(prev)
     )
     if not prev_has_work:
         return False
@@ -246,31 +413,88 @@ def _split_line_sentences(line: str) -> list[str]:
     return blocks
 
 
-def _segment_blocks(text: str) -> list[str]:
-    cleaned = text.replace("\r\n", "\n").strip()
-    if not cleaned:
-        return []
-    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
-    if not lines:
-        return []
-    if _is_header(lines[0], len(lines)):
-        lines = lines[1:]
-    if not lines:
-        return []
+def _is_done(text: str) -> bool:
+    """이미 한 일을 적은 글이면 참입니다. 끝의 괄호와 문장 부호는 빼고 봅니다."""
+    core = re.sub(r"(?:\s*\([^()]*\)|[.!?\s])+$", "", text)
+    return bool(names_own(core) or _DONE_GOAL_RE.search(core)) or formal(core) != core
 
-    if any(_BULLET_RE.match(line) for line in lines):
-        blocks: list[str] = []
-        for line in lines:
-            if _BULLET_RE.match(line) or not blocks:
-                blocks.append(line)
+
+def _split_goal_line(line: str) -> tuple[str | None, str]:
+    """줄을 (목표 이름, 뒤에 이어 쓴 업무)로 나눕니다. 목표 줄이 아니면 (None, 줄)입니다(#260).
+
+    실적이나 이미 한 일이 함께 적힌 줄은 업무가 사라지지 않게 목표 줄로 보지 않습니다."""
+    goal_line, *rest = re.split(r"(?<=[^\d\s][.!?])\s+", _BULLET_RE.sub("", line))
+    if not (match := _GOAL_LINE_RE.match(goal_line)):
+        return None, line
+    name = match[2].strip("*. ")
+    plain = re.sub(r"[\[\]:~]", " ", line)
+    _, colon, detail = name.partition(": ")
+    if (
+        extract_goal_actual(plain) != ("", "", "")
+        or _SHORTFALL_WORD_RE.search(plain)
+        or _ACTUAL_IN_GOAL_RE.search(goal_line)
+        or _is_done(name)
+        # '[목표 A] 업무명: 내용'은 업무 앞에 목표 꼬리표를 붙인 줄입니다.
+        or (colon and not _AMOUNT_RE.fullmatch(detail))
+    ):
+        return None, line
+    if _AMOUNT_RE.fullmatch(name):
+        # '모집 목표: 50명'은 무엇의 수인지 알 수 있게 줄 전체를 이름으로 씁니다.
+        name = goal_line.rstrip(". ")
+    # '…한다. 연말까지 100명을 뽑는다.'처럼 이어 쓴 목표 문장입니다.
+    while rest and re.search(r"다[.!]?$", rest[0]) and not _is_done(rest[0]):
+        name = f"{name}. {rest.pop(0).rstrip('.! ')}"
+    return name[:GOAL_NAME_MAX].strip(), " ".join(rest)
+
+
+def _segment_blocks(text: str) -> list[tuple[str, str]]:
+    """메모를 (업무 글, 연결 목표) 목록으로 나눕니다.
+
+    목표 줄은 다음 목표 줄까지 그 아래 업무에 적용하고, 업무 아래 들여 쓴 목표 줄은 그 업무에만 적용합니다."""
+    raws = [raw for raw in text.splitlines() if raw.strip()]
+    lines: list[tuple[str, str | None, int]] = []
+    for raw in raws:
+        goal, work = _split_goal_line(raw.strip())
+        lines.append((work, goal, len(raw) - len(raw.lstrip())))
+    works = [work for work, _, _ in lines if work]
+    # 메모의 첫 줄이면 목표 줄까지, 목표 줄 아래면 업무만 세어 한 줄뿐인 업무를 머리말로 지우지 않습니다.
+    total = len(lines) if lines and lines[0][1] is None else len(works)
+    header = works[0] if works and _is_header(works[0], total) else ""
+    bulleted = any(_BULLET_RE.match(work) for work in works)
+
+    blocks: list[tuple[str, str]] = []
+    current = ""
+    # 바로 위 업무의 들여쓰기입니다. 이어 붙일 업무가 없으면(처음, 새 목표 줄 뒤) None입니다.
+    work_indent: int | None = None
+    for i, (work, goal, indent) in enumerate(lines):
+        below = raws[i + 1] if i + 1 < len(raws) else ""
+        if (
+            goal is not None
+            and bulleted
+            and work_indent is not None
+            and not _BULLET_RE.match(raws[i])
+            and not _BULLET_RE.match(below)
+            and _ACTUAL_LINE_RE.search(below)
+        ):
+            # 업무에 이어 적은 '목표: 50명' 바로 아래에 실적이 있으면 미달을 읽을 수 있게 업무 글에 둡니다.
+            goal, work = None, raws[i].strip()
+        if goal is not None:
+            if work_indent is not None and indent > work_indent and not work:
+                blocks[-1] = blocks[-1][0], goal
             else:
-                blocks[-1] = f"{blocks[-1]}\n{line}"
-        return [b for b in blocks if not _is_non_work(b)]
-
-    blocks = []
-    for line in lines:
-        blocks.extend(_split_line_sentences(line))
-    return [b for b in blocks if not _is_non_work(b)]
+                current, work_indent = goal, None
+        if not work:
+            continue
+        if work == header:
+            header = ""
+        elif bulleted and work_indent is not None and not _BULLET_RE.match(work):
+            block, linked = blocks[-1]
+            blocks[-1] = f"{block}\n{work}", linked
+        else:
+            parts = [work] if bulleted else _split_line_sentences(work)
+            blocks.extend((part, current) for part in parts)
+            work_indent = indent
+    return [(block, goal) for block, goal in blocks if not _is_non_work(block)]
 
 
 # 주제형(_TOPIC_RE) 앞부분을 제목으로 쓰지 않는 경우(#130): 피평가자 주어('피평가자는 ~'·'피평가자가 맡은 ~')로
@@ -282,8 +506,17 @@ _TOPIC_MODIFIER_END_RE = re.compile(rf"(?:^|\s){ROLE_MODIFIER_WORDS}$")
 def _plain_topic(match: re.Match) -> bool:
     head = match.group(1).strip()
     cut = match.string[match.start(1) : match.end(1) + 1]
+    # 다른 주어와 본인 주어가 섞인 줄은 주어가 든 앞부분을 주제로 떼지 않습니다(#211).
+    topic = match.string[: match.start(2)]
+    sentence = re.split(r"(?<=[.!?])\s+", match.string)[0]
+    mixed = names_own(match.string) and (
+        names_other(match.string) or _unlisted_work(_ACTOR_SPLIT_RE.split(sentence)[0])
+    )
     return not (
-        _TOPIC_ACTOR_RE.match(head)
+        (mixed and (names_other(topic) or names_own(topic)))
+        # '동료는 양식을 바꿨습니다'에서 '동료'를 떼면 남은 말이 본인 행동이 됩니다(#218).
+        or (names_other(topic) and _others_work(sentence))
+        or _TOPIC_ACTOR_RE.match(head)
         or ROLE_MODIFIER.match(head)
         or _TOPIC_MODIFIER_END_RE.search(cut)
     )
@@ -301,7 +534,7 @@ def memo_title(body: str) -> str:
     if "목표" in first and extract_goal_actual(first) != ("", "", ""):
         target = clean_title_target(first.split("목표", 1)[0])
         candidate = fit_title(re.sub(r"\s*(?:완료|달성)$", "", target), "")
-    elif m := ACTION_CORE.search(first):
+    elif m := ACTION_CORE.search(first) or DONE_ACTION.search(first):
         candidate = fit_title(clean_title_target(m[1]), m[2])
     elif "팀이 만든" not in first and (m := MAKE_ACTION.search(first)):
         candidate = fit_title(clean_title_target(m[1]), "작성")
@@ -310,7 +543,7 @@ def memo_title(body: str) -> str:
     return candidate
 
 
-def _split_action_and_result(clause: str) -> tuple[str, str]:
+def split_action_and_result(clause: str) -> tuple[str, str]:
     """결과 신호가 있는 마지막 연결 어미에서 행동 절과 결과 절을 나눕니다.
 
     행동 절은 연결 어미를 과거 정중형으로 바꿔 문장으로 끝맺습니다('제가 목록을 대조해 차이를 찾았습니다'
@@ -319,11 +552,15 @@ def _split_action_and_result(clause: str) -> tuple[str, str]:
     split_points = list(_CONNECTIVE_SPLIT_RE.finditer(clause))
     for match in reversed(split_points):
         right = clause[match.end() :].strip()
-        if right and _RESULT_SIGNAL_RE.search(right):
+        if right and RESULT_SIGNAL_RE.search(right):
             left = clause[: match.start()].strip()
             if left:
                 return f"{left}{_CONNECTIVE_PAST[match[1]]}.", right
     return clause.strip(), ""
+
+
+# '추가 정비가 필요합니다'는 행동 동사 낱말이 있어도 한 일이 아닙니다(#222).
+_NEED_RE = re.compile(r"필요(?:합니다|했습니다|하다|함)?[.]?$")
 
 
 def _continues_result(clause: str) -> bool:
@@ -334,7 +571,7 @@ def _continues_result(clause: str) -> bool:
     return not (
         PERSONAL_ACTOR_RE.search(clause)
         or EVALUEE_SUBJECT_RE.search(clause)
-        or _CONCRETE_VERB_RE.search(clause)
+        or (CONCRETE_VERB_RE.search(clause) and not _NEED_RE.search(clause))
     )
 
 
@@ -371,7 +608,7 @@ def _only_before_after(clause: str) -> bool:
     """행위자도 행동도 적지 않고 전후 수치 변화만 적은 절이면 참입니다(#156)."""
     match = _BEFORE_AFTER_RE.search(clause)
     return (
-        bool(match)
+        match is not None
         and _continues_result(clause)
         and not _LEADING_ACTIVITY_RE.search(clause[: match.start()])
     )
@@ -424,19 +661,26 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     result_parts: list[str] = []
     shortfall_texts: list[str] = []
 
+    # 본인 주어와 섞인 줄은 다른 사람 절을 모두 팀 행동으로 옮깁니다(#211). 다른 사람만 나오는 줄은 한 일을
+    # 적은 절만 옮깁니다(#218). 목표 미달 사례는 원인·대응일 수 있어 그대로 둡니다.
+    has_own = names_own(content)
     after_result = False
     for clause in clauses:
         follows_result, after_result = after_result, False
         if downward and (support := evaluator_support(clause)):
             team_parts.append(support)
             continue
-        has_team =bool(TEAM_ACTOR_RE.search(clause))
         has_personal = bool(PERSONAL_ACTOR_RE.search(clause))
-        if has_team and not has_personal:
+        if (
+            (TEAM_ACTOR_RE.search(clause) and not has_personal)
+            or (has_own and names_other(clause) and not names_own(clause))
+            or (has_own and _unlisted_work(clause))
+            or (not shortfall and _others_work(clause))
+        ):
             team_parts.append(clause)
             continue
 
-        if _VAGUE_IMPROVE_RE.search(clause) and not _CONCRETE_VERB_RE.search(clause):
+        if _VAGUE_IMPROVE_RE.search(clause) and not CONCRETE_VERB_RE.search(clause):
             if not situation:
                 situation = clause
             continue
@@ -445,7 +689,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             _TASK_ROLE_RE.search(clause)
             and "담당자" not in clause
             and extract_goal_actual(clause) == ("", "", "")
-            and not _CONCRETE_VERB_RE.search(clause.replace("담당", ""))
+            and not CONCRETE_VERB_RE.search(clause.replace("담당", ""))
         ):
             task_parts.append(clause)
             continue
@@ -459,7 +703,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
                 extract_goal_actual(prefix) != ("", "", "") or "미달" in prefix
             )
             if prefix_has_shortfall and (
-                _CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
+                CONCRETE_VERB_RE.search(rest) or _CONNECTIVE_SPLIT_RE.search(rest)
             ):
                 if not shortfall:
                     result_parts.append(prefix)
@@ -471,7 +715,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             # 목표·실적 절과 행위자·행동 동사 없는 원인·계획 문장은 본인 행동·결과가 아닙니다(#151·#152).
             # 원인·계획 문장은 위 shortfall_texts로 원인·대응·계획 칸에만 들어갑니다.
             continue
-        act, res = _split_action_and_result(working)
+        act, res = split_action_and_result(working)
         if not res and not shortfall and _only_before_after(act):
             # 뒤 문장의 활동까지 결과로 잇지 않도록 after_result는 켜지 않습니다.
             result_parts.append(act)
@@ -480,8 +724,8 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
             or (
                 action_parts
                 and not has_personal
-                and _RESULT_SIGNAL_RE.search(act)
-                and not _CONCRETE_VERB_RE.search(_RESULT_SIGNAL_RE.sub("", act))
+                and RESULT_SIGNAL_RE.search(act)
+                and not CONCRETE_VERB_RE.search(RESULT_SIGNAL_RE.sub("", act))
             )
         ):
             result_parts.append(act)
@@ -507,7 +751,9 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     )
     if is_shortfall(case):
         for text in shortfall_texts:
-            for field, value in zip(("cause", "response", "plan"), _shortfall_fields(text)):
+            for field, value in zip(
+                ("cause", "response", "plan"), _shortfall_fields(text), strict=True
+            ):
                 if value and not getattr(case, field):
                     setattr(case, field, value)
     return case
@@ -521,7 +767,11 @@ def split_memo_text(text: str, *, downward: bool = False) -> SplitResult:
     if not blocks:
         return SplitResult(cases=[], reject=False)
     return SplitResult(
-        cases=[_parse_case(block, downward) for block in blocks], reject=False
+        cases=[
+            _parse_case(block, downward).model_copy(update={"goal_name": goal})
+            for block, goal in blocks
+        ],
+        reject=False,
     )
 
 
@@ -576,28 +826,6 @@ def _check_quantity_grounding(
                 raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
-def validate_quantity_grounding(
-    goal: str,
-    actual: str,
-    unit_val: str,
-    source_text: str,
-) -> None:
-    """분리된 목표·실적·단위가 원문 수치 근거와 안전 정책을 지키는지 검증합니다."""
-    for val in (goal, actual, unit_val):
-        if val and guard(val):
-            raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
-    allowed_bindings, allowed_periods = bindings(source_text)
-    allowed_numbers = {num for num, _, _ in allowed_bindings}
-    _check_quantity_grounding(
-        goal,
-        actual,
-        unit_val,
-        source_text,
-        allowed_numbers,
-        allowed_periods,
-    )
-
-
 def _check_field_grounding(
     value: str,
     allowed_bindings: set[tuple[str, str, frozenset[str]]],
@@ -620,11 +848,16 @@ def _check_field_grounding(
 
 
 def validate_split_result(
-    result: SplitResult, source_text: str, *, downward: bool = False
+    result: SplitResult,
+    source_text: str,
+    *,
+    downward: bool = False,
+    ai_written: bool = False,
 ) -> SplitResult:
     """분할 추출 결과가 원문 메모의 사실·수치·주체·안전 정책을 지키는지 검증합니다.
 
-    downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139)."""
+    downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
+    ai_written=True면 바꿔 쓴 문장을 받는 AI용 사실 검사를 씁니다(#230)."""
     if result.reject:
         raise ValueError("실제로 수행한 업무를 입력하세요.")
 
@@ -646,12 +879,18 @@ def validate_split_result(
             case.response,
             case.plan,
             case.source_quote,
+            case.goal_name,
         )
         for val in fields:
             if val and guard(val):
                 raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
 
-        non_quote_text = " ".join(
+        if "팀이 만든" in case.source_quote and re.search(
+            r"확인표를?\s*(?:만들|제작)", case.action
+        ):
+            raise ValueError("제작 주체를 확인하세요.")
+
+        written = [
             part
             for part in (
                 case.title,
@@ -665,7 +904,16 @@ def validate_split_result(
                 case.plan,
             )
             if part
-        )
+        ]
+        if ai_written:
+            for part in written:
+                ai_grounding.check_facts(part, case.source_quote, downward=downward)
+            ai_grounding.check_goal_fields(
+                case.goal, case.actual, case.unit, case.source_quote
+            )
+            continue
+
+        non_quote_text = " ".join(written)
         if re.search(r"감소|줄었|줄어들|줄어든|줄였", non_quote_text) and not (
             _OBSERVED_REDUCTION_RE.search(case.source_quote)
         ):
@@ -674,11 +922,6 @@ def validate_split_result(
         for claim in _FORBIDDEN_CLAIMS:
             if claim in non_quote_text and claim not in case.source_quote:
                 raise ValueError("근거를 먼저 확인하세요.")
-
-        if "팀이 만든" in case.source_quote and re.search(
-            r"확인표를?\s*(?:만들|제작)", case.action
-        ):
-            raise ValueError("제작 주체를 확인하세요.")
 
         allowed_bindings: set[tuple[str, str, frozenset[str]]] = set()
         allowed_periods: set[str] = set()

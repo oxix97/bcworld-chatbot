@@ -1,4 +1,5 @@
 {
+  "notice": "",
   "role_change_allowed": true,
   "stage": "셀프 평가",
   "review": {
@@ -166,10 +167,10 @@
     "reference": ""
   },
   "provider": "mock",
+  "provider_name": "Mock",
   "model": "화면 미리보기",
   "level": null,
   "usage": {},
-  "reasons": {},
   "count": 0,
   "criteria": {
     "version": "예시 v2 · 공식 확인 전",
@@ -220,6 +221,8 @@
     "Integrity": null
   },
   "imports": [],
+  "pending_analysis": [],
+  "pending_works": [],
   "draft_segments": {
     "성과 1": null,
     "성과 2": null,

@@ -6,7 +6,8 @@ from pathlib import Path
 
 from evals.provenance import SPLITS, approved_dataset
 from evals.scorer import score
-from review_chatbot.ai.config import EXTERNAL_MODEL_BLOCKED, Settings, create_client
+from review_chatbot.ai.config import EXTERNAL_MODEL_BLOCKED, Settings
+from review_chatbot.ai.llm import create_client
 from review_chatbot.ai.prompts import VERSION
 from review_chatbot.domain.models import C, Experience, O, P
 from review_chatbot.policies.safety import guard

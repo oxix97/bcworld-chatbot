@@ -16,9 +16,6 @@ web/dist/
 .coverage.*
 htmlcov/
 
-# Streamlit credentials
-.streamlit/secrets.toml
-
 # Logs and OS files
 *.log
 .DS_Store
@@ -37,7 +34,6 @@ outputs/
 /private/
 /deploy/
 /scripts/
-/.streamlit/
 /compose.yaml
 /requirements.md
 /today.md
@@ -57,8 +53,9 @@ outputs/
 !/docs/testing-strategy.md
 !/docs/evaluation.md
 !/docs/kpi-validation.md
-!/docs/gemini.md
+!/docs/external-ai.md
 !/docs/tech-debt.md
 !/docs/interview-questionnaire.md
 !/docs/core-features-spec.md
 !/docs/user-guide.md
+!/docs/api.md

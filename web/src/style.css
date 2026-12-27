@@ -83,7 +83,6 @@ main {
 header,
 .brand,
 .bot,
-.search,
 .actions,
 form,
 .note,
@@ -181,7 +180,6 @@ select {
   color: inherit;
 }
 button,
-.search,
 .row,
 article,
 form,
@@ -214,10 +212,6 @@ button:disabled {
 .primary:hover {
   background: #273858;
 }
-.search {
-  margin-top: 16px;
-  color: #475569;
-}
 input,
 textarea {
   border: 0;
@@ -227,8 +221,7 @@ textarea {
   resize: none;
   outline: none;
 }
-form:focus-within,
-.search:focus-within {
+form:focus-within {
   border-color: var(--blue);
 }
 .blank {
@@ -468,6 +461,7 @@ header button {
   gap: 16px;
 }
 .compare article {
+  white-space: pre-line;
   min-height: 158px;
 }
 .suggest {
@@ -617,6 +611,11 @@ hr {
     position: sticky;
     bottom: 0;
     background: white;
+  }
+  .alert {
+    position: sticky;
+    top: 0;
+    z-index: 2;
   }
   main,
   section {
@@ -965,6 +964,15 @@ nav .entry > span {
   border-radius: 7px;
   padding: 7px 10px;
   background: white;
+}
+.firstOpinionBody label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.firstOpinionBody input[type="checkbox"] {
+  flex: none;
+  width: auto;
 }
 .modeBadge {
   display: inline-flex;
@@ -1689,6 +1697,11 @@ nav .entry > span {
   margin: 0;
   font-weight: 600;
   text-align: right;
+}
+.groupNote {
+  margin: 0 0 10px;
+  color: #475569;
+  font-size: 12px;
 }
 .slotRule {
   margin: 0;

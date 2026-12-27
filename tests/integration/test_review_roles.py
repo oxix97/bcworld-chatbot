@@ -3,7 +3,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from streamlit.testing.v1 import AppTest
 
 from review_chatbot.api import app
 
@@ -58,20 +57,6 @@ def test_grade_is_work_and_cannot_be_erased_by_role_change():
         assert after["review"]["id"] == before["review"]["id"]
         assert after["review"]["entries"][KEY]["grade"] == "D"
         assert after["review"]["user"]["role"] == "팀원"
-
-
-def test_streamlit_changes_prompt_on_selected_role():
-    test = AppTest.from_file("../../app.py", default_timeout=10).run()
-    role = next((r for r in test.radio if r.label == "작성 역할"), None)
-    assert role is not None, "작성 시작 화면에 역할 선택이 필요합니다"
-    role.set_value("직책자").run()
-    next(b for b in test.button if b.label == "셀프 평가 시작하기").click().run()
-    test.chat_input[0].set_value("팀원 배치와 일정 리스크가 있었습니다.").run()
-    assert not test.exception
-    review = test.session_state["review"]
-    assert review.user.role == "직책자"
-    assert "리스크" in review.entries[KEY].turns[-1].reply
-    assert not review.entries[KEY].body
 
 
 def test_leadership_draft_uses_only_explicit_personal_action():

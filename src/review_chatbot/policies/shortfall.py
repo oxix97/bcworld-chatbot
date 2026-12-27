@@ -1,7 +1,7 @@
 """목표 미달 사례 초안의 구간(목표·실적 → 원인 → 대응 → 계획) 구성과 라벨."""
 
 import re
-from typing import TypedDict
+from typing import TypedDict, cast
 
 from ..ai.schemas import Draft
 from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
@@ -45,7 +45,7 @@ _PAST_TO_NOUN = (
     ("았습니다", "음"),
     ("었습니다", "음"),
 )
-_BULLET = re.compile(r"^(?:[-*•·]|\d+[.)])\s+")
+_BULLET = re.compile(r"^(?:[-*•·●]|\d+[.)])\s+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _TRAILING_QTY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%p|[가-힣A-Za-z%]*)\s*$")
 _TRAILING_JOSA = re.compile(r"(?:의|에서|에|은|는|이|가|을|를|:|,|\s)+$")
@@ -64,6 +64,8 @@ _POLITE_ENDINGS = (
 )
 _RIEUL_STEMS = {"들", "열", "늘", "걸", "놀", "알", "밀", "풀"}
 _PLAN_PAST = re.compile(r"했(?:습니다|어요)?\.$")
+# formal은 '받음'을 '받았습니다'로 끝맺으므로 계획의 메모체는 먼저 바꿉니다(#261).
+_PLAN_MEMO = re.compile(r"(?:(찾|받|맡|막)음|없앰)\.?$")
 _WILL_END = re.compile(r"겠습니다\.$")
 
 
@@ -104,7 +106,7 @@ def polite(sentence: str) -> str:
 
 def plan_sentence(sentence: str) -> str:
     """아직 하지 않은 계획을 완료형이 아닌 '~하겠습니다.'로 씁니다."""
-    text = polite(sentence)
+    text = polite(_PLAN_MEMO.sub(lambda m: f"{m[1] or '없애'}겠습니다.", sentence.strip()))
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 
@@ -149,7 +151,7 @@ def goal_actual_sentence(x) -> str:
     """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
     if not is_shortfall(x):
         return ""
-    _, _, unit = shortfall_values(x)
+    _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
     head = subject(x)
     prefix = f"{head} " if head else ""
     return (

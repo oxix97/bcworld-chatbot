@@ -1,0 +1,20 @@
+# 개발용 검색 DB입니다. 내 컴퓨터에서만 접속할 수 있습니다. 운영에는 쓰지 않습니다(#232).
+name: bcworldchatbot-dev
+services:
+  rag-db:
+    image: pgvector/pgvector:0.8.7-pg16
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag-dev-only
+      POSTGRES_DB: rag
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - rag-dev-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rag"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+volumes:
+  rag-dev-data:

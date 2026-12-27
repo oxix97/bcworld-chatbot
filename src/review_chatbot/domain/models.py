@@ -9,22 +9,27 @@ from ..ai.schemas import Analysis
 from .enums import Action, EvidenceSource, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
-criteria = json.loads((DATA / "competencies.json").read_text())
-GRADES = json.loads((DATA / "grades.json").read_text())
+criteria = json.loads((DATA / "competencies.json").read_text(encoding="utf-8"))
+GRADES = json.loads((DATA / "grades.json").read_text(encoding="utf-8"))
 P = ["성과 1", "성과 2"]
 C = list(criteria["active"])
 O = "종합평가"
 LEAD_ROLE = "직책자"
 WRITING_ROLES = ("팀원", LEAD_ROLE)
 Stage = Literal["셀프 평가", "하향 1차", "하향 2차"]
-STAGES: tuple[str, ...] = get_args(Stage)
+STAGES: tuple[Stage, ...] = get_args(Stage)
 SELF_STAGE = STAGES[0]
 SECOND_STAGE = STAGES[2]
-DOWNWARD_STAGES: tuple[str, ...] = STAGES[1:]
+DOWNWARD_STAGES: tuple[Stage, ...] = STAGES[1:]
 UNUSED_SLOT = "사용 안 함"
 IMPORT_SLOTS = (*P, UNUSED_SLOT)
 # link_all 요청의 key입니다. 특정 항목이 아니라 활성 역량 전체를 대상으로 합니다(#39).
 ALL_COMPETENCIES = "역량 전체"
+# goal 요청의 source입니다. 연초 목표에 없던 업무라는 표시입니다(#242).
+OFF_GOAL = "목표 외 업무"
+GOAL_NAME_MAX = 100
+# 한 성과에 묶을 수 있는 업무 수입니다(대표 업무 포함, #242).
+WORKS_MAX = 3
 
 
 def grade_label(key: str, code: str | None, *, fallback: str = "미선택") -> str:
@@ -60,12 +65,22 @@ class Experience(Model):
     response: str = ""
     empty_response: bool = False
     plan: str = ""
+    # 연결 목표의 이름입니다. 목표 수치는 goal에 둡니다. 이름은 문안의 근거로 쓰지 않습니다(#242).
+    goal_name: str = ""
+    off_goal: bool = False
+    contribution: str = ""
     source_quote: str = ""
     asked: list[str] = Field(default_factory=list, max_length=3)
     revision: int = 0
     conflict: bool = False
     evidence_sources: dict[str, EvidenceSource] = Field(default_factory=dict)
     analysis: Analysis | None = Field(default=None, exclude=True)
+    # AI가 쓴 글과 대조할 사용자의 글입니다. unread는 받았지만 초안에 반영하지 못한 답입니다.
+    # 응답과 로그에 넣지 않습니다(#231).
+    said: list[str] = Field(default_factory=list, exclude=True)
+    unread: list[str] = Field(default_factory=list, exclude=True)
+    # Mock이 읽은 본인의 맡은 업무 문장입니다. 값은 목표 미달 문장의 업무 이름으로 쓰는지입니다(#268).
+    duties: dict[str, bool] = Field(default_factory=dict, exclude=True)
 
     @property
     def facts(self):
@@ -110,6 +125,8 @@ class Entry(Model):
 
 
 class Performance(Entry):
+    # 같은 목표로 함께 묶은 업무 ID입니다. 대표 업무는 source에 둡니다(#242).
+    extras: list[str] = []
     title: str = ""
     achievement: str = ""
 
@@ -122,21 +139,25 @@ class Overall(Entry):
     sources: list[str] = []
 
 
+def _empty_entries() -> dict[str, Performance | Competency | Overall]:
+    return {
+        **{k: Performance() for k in P},
+        **{k: Competency() for k in C},
+        O: Overall(),
+    }
+
+
 class Review(Model):
     id: str = Field(default_factory=lambda: uuid4().hex)
     user: UserContext = Field(
         default_factory=lambda: UserContext.model_validate_json(
-            (DATA / "user.json").read_text()
+            (DATA / "user.json").read_text(encoding="utf-8")
         )
     )
     experiences: dict[str, Experience] = {}
     import_ids: list[str] = Field(default_factory=list)
     entries: dict[str, Performance | Competency | Overall] = Field(
-        default_factory=lambda: {
-            **{k: Performance() for k in P},
-            **{k: Competency() for k in C},
-            O: Overall(),
-        }
+        default_factory=_empty_entries
     )
     # 하향 2차에서 참고 자료로만 받는 1차 의견입니다(시연에서는 가상 입력).
     # 근거 사례(experiences)가 아니므로 생성 문안의 근거로 쓰지 않습니다.

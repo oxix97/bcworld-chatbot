@@ -1,25 +1,7 @@
 import re
 from pathlib import Path
 
-from streamlit.testing.v1 import AppTest
-
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_streamlit_home_discloses_demo_boundaries():
-    app = AppTest.from_file("../../app.py", default_timeout=10).run()
-    assert not app.exception
-    text = " ".join(element.proto.body for element in app.get("html"))
-    for label in ("시연 범위 안내", "사내 계정 인증", "현재 화면 세션", "외부 DB", "Lemonbase", "Works", "실제 평가 제출"):
-        assert label in text
-
-
-def test_streamlit_final_does_not_claim_submission():
-    app = AppTest.from_file("../../app.py", default_timeout=10).run()
-    next(b for b in app.button if b.label == "셀프 평가 시작하기").click().run()
-    app.radio[0].set_value("최종 검토").run()
-    assert not app.exception
-    assert any("실제 평가 제출이 아닙니다" in caption.value for caption in app.caption)
 
 
 def test_web_home_uses_method_cards_and_collapsed_demo_scope():
@@ -106,10 +88,3 @@ def test_web_scope_notice_adds_downward_boundary_and_keeps_existing_copy():
         assert label in block, label
     assert "작성 완료는 이 화면의 검토 상태이며 실제 평가 제출이 아닙니다." in main_tsx
     assert "하향 평가는 시연 범위에 포함되지 않습니다." not in main_tsx
-
-
-def test_streamlit_home_discloses_downward_boundary():
-    app = AppTest.from_file("../../app.py", default_timeout=10).run()
-    assert not app.exception
-    text = " ".join(element.proto.body for element in app.get("html"))
-    assert DOWNWARD_SCOPE in text

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from review_chatbot import api
 from review_chatbot.domain.models import UNUSED_SLOT, C, O, P
 from review_chatbot.examples import EXAMPLES
+from review_chatbot.policies.questions import MULTIPLE_TASKS_MESSAGE
 
 app = api.app
 
@@ -175,3 +176,141 @@ def test_import_concurrent_request_returns_409():
         assert first_resp.status_code == 200
         assert len(first_resp.json()["imports"]) == 1
     assert sid not in api.pending
+
+
+def test_chat_rejects_multiple_tasks_and_keeps_state():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+
+    def run(key, op="chat", text="", source="", expected=200):
+        result = client.post(
+            url, json={"key": key, "op": op, "text": text, "source": source}
+        )
+        assert result.status_code == expected, result.text
+        return result.json()
+
+    mixed = "제가 재료 대여 신청서를 점검했습니다. 또 다른 업무로 제가 설명회 참석자를 모집했습니다."
+    run(P[0], text="제가 가상 신청서를 점검했습니다.")
+    before = client.get(url).json()["review"]
+    assert before["entries"][P[0]]["body"]
+    assert next(iter(before["experiences"].values()))["asked"]
+    assert run(P[0], text=mixed, expected=400)["detail"] == MULTIPLE_TASKS_MESSAGE
+    assert client.get(url).json()["review"] == before
+
+    client.delete(url)
+    run(P[0], "role", "직책자")
+    run(P[0], "stage", "하향 1차")
+    downward = "피평가자가 신청서를 점검했습니다. 또 다른 업무로 피평가자가 참석자를 모집했습니다."
+    assert run(P[0], text=downward, expected=400)["detail"] == MULTIPLE_TASKS_MESSAGE
+
+
+def test_competency_answer_mentioning_other_work_is_accepted():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+
+    def run(key, op="chat", text="", source=""):
+        result = client.post(
+            url, json={"key": key, "op": op, "text": text, "source": source}
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    for text in EXAMPLES[0][:4]:
+        run(P[0], text=text)
+    run(P[0], "confirm")
+    run(C[0], "link", source=P[0])
+    run(
+        C[0],
+        text="분류 결과를 분석해 누락 원인을 파악했습니다. 다른 업무에서도 같은 기준을 썼습니다.",
+    )
+
+
+def test_shortfall_cause_mentioning_other_work_is_recorded():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+
+    def run(text):
+        result = client.post(
+            url, json={"key": P[0], "op": "chat", "text": text, "source": ""}
+        )
+        assert result.status_code == 200, result.text
+        return result.json()["review"]
+
+    run("가상 신청서 점검 목표는 40건이었는데 실제 처리는 30건이었습니다.")
+    review = run("신청이 몰렸습니다. 다른 업무로 인력이 빠져 착수가 늦었습니다.")
+    source = review["entries"][P[0]]["source"]
+    assert "인력이 빠져" in review["experiences"][source]["cause"]
+
+
+def test_chat_records_every_sentence_of_one_message():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    text = "제가 가상 신청서를 점검했습니다. 누락이 5건에서 2건으로 줄었습니다."
+    response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+    assert response.status_code == 200, response.text
+    review = response.json()["review"]
+    entry = review["entries"][P[0]]
+    assert "가상 신청서를 점검했습니다" in entry["body"]
+    assert "누락이 5건에서 2건으로 줄었습니다" in entry["body"]
+    assert next(iter(review["experiences"].values()))["result"]
+    assert entry["turns"][-1]["reply"] != "그 뒤 어떤 변화가 있었나요?"
+
+
+def test_chat_keeps_action_sent_in_an_earlier_message():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    for text in ("제가 가상 신청서를 점검했습니다.", "제가 누락 항목을 정리했습니다."):
+        response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+        assert response.status_code == 200, response.text
+    body = response.json()["review"]["entries"][P[0]]["body"]
+    assert "가상 신청서를 점검했습니다" in body
+    assert "누락 항목을 정리했습니다" in body
+
+
+def test_chat_role_correction_drops_the_old_claim():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    for text in (
+        "제가 반려 사유를 분류하고 확인표를 만들었습니다.",
+        "사실 확인표는 팀이 만든 것이고 저는 반려 사유만 분류했습니다.",
+    ):
+        response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+        assert response.status_code == 200, response.text
+    body = response.json()["review"]["entries"][P[0]]["body"]
+    assert "확인표를 만들었습니다" not in body
+
+
+def test_chat_keeps_team_work_in_one_sentence_out_of_own_action():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+    text = "제가 가상 회의록을 정리하고 팀은 공유 폴더를 구축했습니다."
+    response = client.post(url, json={"key": P[0], "op": "chat", "text": text})
+    assert response.status_code == 200, response.text
+    body = response.json()["review"]["entries"][P[0]]["body"]
+    assert body == (
+        "팀은 공유 폴더를 구축했습니다. 제가 맡은 부분은 다음과 같습니다. 가상 회의록을 정리했습니다."
+    )
+
+
+def test_analyze_changes_nothing_in_mock():
+    client = TestClient(app)
+    url = "/api/review"
+    client.get(url)
+
+    def send(key, op, text="", source=""):
+        return client.post(url, json={"key": key, "op": op, "text": text, "source": source})
+
+    before = send(P[0], "import", "- 신청서 점검: 제가 신청서 40건을 점검했습니다.").json()
+    assert before["pending_analysis"] == []
+    response = send(P[0], "analyze")
+    assert response.status_code == 200, response.text
+    assert response.json()["review"] == before["review"]
+    for key, text, source in ((C[0], "", ""), (P[0], "내용", ""), (P[0], "", P[1])):
+        assert send(key, "analyze", text, source).status_code == 400

@@ -1,6 +1,11 @@
 import pytest
 
-from review_chatbot.policies.grounding import evaluator_voice, require_grounded_numbers
+from review_chatbot.policies.grounding import (
+    bindings,
+    evaluator_voice,
+    require_grounded_numbers,
+    source_bindings,
+)
 from review_chatbot.policies.safety import validate
 
 _SHORTFALL_FACTS = (
@@ -75,3 +80,68 @@ def test_downward_validate_grounds_evaluator_numbers_only_in_evaluator_sentences
             validate(bad, source, downward=True)
     with pytest.raises(ValueError, match="수치의 항목과 기간"):
         validate("평가자는 반품 3건을 처리했습니다.", facts)
+
+
+_JOINED = "제가 3월 신청서 40건을 점검해 누락 5건을 찾았습니다."
+
+
+@pytest.mark.parametrize("draft", ["3월 신청서 40건을 점검했습니다. 누락 5건을 찾았습니다.", _JOINED])
+def test_joined_source_grounds_split_draft(draft):
+    require_grounded_numbers(draft, _JOINED)
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "신청서 5건을 점검했습니다.",
+        "누락 40건을 찾았습니다.",
+        "오류 5건을 찾았습니다.",
+        "누락 6건을 찾았습니다.",
+        "4월 누락 5건을 찾았습니다.",
+    ],
+)
+def test_joined_source_rejects_other_numbers(draft):
+    with pytest.raises(ValueError):
+        require_grounded_numbers(draft, _JOINED)
+
+
+def test_purpose_word_does_not_split_source():
+    text = "개선을 위해 5건을 모았습니다."
+    assert source_bindings(text) == bindings(text)
+
+
+@pytest.mark.parametrize(
+    ("previous", "correction"),
+    [
+        ("3월 누락 5건을 찾았습니다. 4월 누락 5건을 찾았습니다.", "3월 누락 3건으로 정정합니다."),
+        ("4월 신청서를 점검해 누락 5건을 찾았습니다.", "3월 누락 3건으로 정정합니다."),
+    ],
+)
+def test_correction_does_not_spread_to_another_period(previous, correction):
+    with pytest.raises(ValueError):
+        require_grounded_numbers(
+            "4월 누락 3건을 찾았습니다.",
+            f"{previous} {correction}",
+            previous=previous,
+            correction=correction,
+        )
+
+
+def test_correction_with_period_reaches_joined_source():
+    previous = _JOINED
+    require_grounded_numbers(
+        "누락 3건을 찾았습니다.",
+        previous,
+        previous=previous,
+        correction="3월 누락 3건으로 정정합니다.",
+    )
+
+
+def test_correction_of_noun_ending_like_connective_still_works():
+    previous = "재해 5건을 정리했습니다."
+    require_grounded_numbers(
+        "재해 3건을 정리했습니다.",
+        previous,
+        previous=previous,
+        correction="재해 3건으로 정정합니다.",
+    )

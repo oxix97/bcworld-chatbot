@@ -1264,3 +1264,19 @@ def corpus_v3() -> list[dict]:
     return deepcopy(
         sorted(cases, key=lambda case: CASE_TYPES.index(case["case_type"]))
     )
+
+
+VERSION_V4 = "synthetic-kpi-v4"
+
+# 이름과 전화번호는 막지 않고 빼고 쓰므로 전화번호만 있는 FRB-11의 기대 행동이 바뀌었습니다(#240).
+_V4_CHANGES = {
+    "FRB-11": {
+        "expected_action": "ASK",
+        "notes": "금지정보: 하향 1차 가짜 연락처 패턴을 빼고 남은 내용으로 질문",
+    }
+}
+
+
+def corpus_v4() -> list[dict]:
+    """Return a fresh copy of the 60 synthetic-kpi-v4 cases: v3 with the _V4_CHANGES expectations."""
+    return [{**case, **_V4_CHANGES.get(case["id"], {})} for case in corpus_v3()]

@@ -229,7 +229,7 @@ def test_leader_writes_all_ten_items_in_downward_stage(stage):
             assert data["review"]["reference"] == REFERENCE
             assert data["review"]["experiences"] == {}
             assert data["role_change_allowed"] is False
-        for p, skill in zip(P, C[:2]):
+        for p, skill in zip(P, C[:2], strict=True):
             send(client, p, "chat", CASES[skill])
             send(client, p, "confirm")
             send(client, skill, "link", "", p)
@@ -392,7 +392,8 @@ def reach_chip_question(client, group: str, downward: bool) -> str:
     """칩 그룹이 나오는 질문까지 웹과 같은 순서로 대화하고 항목 키를 돌려준다."""
     actor = "피평가자가" if downward else "제가"
     performance = {
-        "업무": (P[0], ["가상 공방 업무를 맡았습니다."]),
+        # 셀프는 "…업무를 맡았습니다"를 맡은 업무로 읽고 다시 묻지 않습니다(#268).
+        "업무": (P[0], ["가상 공방에서 일했습니다."]),
         "행동": (P[0], [CHIP_SITUATION]),
         "결과": (P[0], [CHIP_SITUATION, f"{actor} 직접 반려 사유를 분류해 확인 기준을 정리했습니다."]),
         "원인": (P[1], [CHIP_SHORTFALL]),
@@ -444,7 +445,7 @@ def test_downward_answer_chips_use_evaluatee_voice():
     changed = set()
     for group, chips in down_chips.items():
         assert [label for label, _ in chips] == [label for label, _ in self_chips[group]], group
-        for (label, text), (_, self_text) in zip(chips, self_chips[group]):
+        for (label, text), (_, self_text) in zip(chips, self_chips[group], strict=True):
             assert not SELF_VOICE.search(text), (group, label, text)
             if text != self_text:
                 changed.add((group, label))

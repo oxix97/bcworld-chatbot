@@ -35,6 +35,9 @@ export type Experience = {
   response?: string;
   empty_response?: boolean;
   plan?: string;
+  goal_name?: string;
+  off_goal?: boolean;
+  contribution?: string;
   asked: string[];
   conflict: boolean;
   evidence_sources: Record<string, EvidenceSource>;
@@ -51,6 +54,8 @@ export type Entry = {
   turns: { message: string; reply: string; action: string }[];
   title?: string;
   achievement?: string;
+  // 성과에 함께 묶은 업무 ID입니다. 대표 업무는 source에 있습니다.
+  extras?: string[];
 };
 export type DraftSegmentLabel = "목표·실적" | "원인" | "대응" | "계획";
 export type DraftSegment = {
@@ -105,7 +110,8 @@ export type Data = {
     experiences: Record<string, Experience>;
     reference?: string;
   };
-  provider: "mock" | "gemini";
+  provider: string;
+  provider_name?: string;
   model: string;
   level: string | null;
   usage: {
@@ -115,7 +121,6 @@ export type Data = {
     output_tokens?: number;
     thinking_tokens?: number;
   };
-  reasons: Record<string, Record<string, string>>;
   count: number;
   criteria: { active: Record<string, string>; inactive: string[] };
   examples: Record<string, string[]>;
@@ -125,10 +130,19 @@ export type Data = {
   remaining_questions: Record<string, number>;
   achievement_rates: Record<string, AchievementRate | null>;
   imports: ImportItem[];
+  // AI 분석이 남은 성과입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  pending_analysis?: string[];
+  // 분석이 남은 업무 ID입니다. 묶은 업무는 하나씩 분석합니다.
+  pending_works?: string[];
   draft_segments: Record<string, DraftSegment[] | null>;
   overall_scope: OverallScope | null;
+  // 이번 요청에서 빼고 읽은 것을 알리는 안내입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  notice?: string;
 };
+export const joinNotice = (...parts: (string | undefined)[]) =>
+  parts.filter(Boolean).join(" ");
 export class SessionExpired extends Error {}
+export class RequestPending extends Error {}
 
 export async function request(method = "GET", body?: object): Promise<Data> {
   if (import.meta.env.MODE === "preview") {
@@ -163,8 +177,11 @@ export async function request(method = "GET", body?: object): Promise<Data> {
     !res.ok &&
     typeof data?.detail === "string" &&
     /[가-힣]/.test(data.detail)
-  )
+  ) {
+    if (method === "GET" && res.status === 409)
+      throw new RequestPending(data.detail);
     throw Error(data.detail);
+  }
   if (res.status === 422) throw Error("입력 형식과 길이를 확인하세요.");
   if (!res.ok || !data?.review?.entries)
     throw Error(
