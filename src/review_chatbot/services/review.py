@@ -1559,7 +1559,10 @@ class ReviewService:
         ):
             e.quality = "PARTIAL"
         e.title = f"{drafts[0][2].title} 외 {len(works) - 1}건"
-        e.achievement = "\n".join(f"{h}: {d.achievement}" for h, _, d in drafts)
+        # 실적이 없는 업무는 제목만 있는 줄이 남지 않게 뺍니다(#279).
+        e.achievement = "\n".join(
+            f"{h}: {d.achievement}" for h, _, d in drafts if d.achievement
+        )
         self.offer(e, "\n\n".join(f"{h}\n{d.body}" for h, _, d in drafts))
 
     def _performance_draft(self, x: Experience) -> Draft:
