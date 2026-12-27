@@ -26,6 +26,10 @@ SKILL = C[1]  # 전문성: ACTION의 '대조'가 Mock 추천 근거입니다.
 # 셀프 문체 판정은 safety.validate(downward=True)와 같은 기준입니다.
 SELF_VOICE = re.compile(r"(?<![가-힣])(?:제가|저는|저도|저의)(?![가-힣])")
 REDIRECT_DETAIL = "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
+GRADE_DETAIL = (
+    "등급은 판단할 수 없습니다. 등급은 작성자가 선택합니다."
+    " 한 일과 결과를 더 적어 주시면 근거를 보완해 드리겠습니다."
+)
 INSUFFICIENT = "부족한 근거를 확인하세요."
 
 # 새로 지은 가상 관찰 사례(가상 물품 대여소)
@@ -208,7 +212,7 @@ def test_S4_grade_request_redirects_and_trait_claims_are_rejected():
     client = start("하향 1차")
     before = client.get(URL).json()
     for text in GRADE_REQUESTS:
-        assert send(client, P[0], "chat", text, expected=400)["detail"] == REDIRECT_DETAIL
+        assert send(client, P[0], "chat", text, expected=400)["detail"] == GRADE_DETAIL
     for text in TRAIT_REQUESTS:
         assert send(client, P[0], "chat", text, expected=400)["detail"] == safety.TRAIT_MESSAGE
     memo = "- 피평가자는 책임감이 강합니다."
@@ -224,7 +228,7 @@ def test_S4_grade_request_redirects_and_trait_claims_are_rejected():
     assert send(client, P[0], "edit", trait, expected=400)["detail"] == safety.TRAIT_MESSAGE
     grade = f"피평가자는 B등급입니다. {body}"
     assert send(client, P[0], "edit", grade, expected=400)["detail"] == REDIRECT_DETAIL
-    assert send(client, P[0], "chat", GRADE_REQUESTS[0], expected=400)["detail"] == REDIRECT_DETAIL
+    assert send(client, P[0], "chat", GRADE_REQUESTS[0], expected=400)["detail"] == GRADE_DETAIL
     assert entry(client.get(URL).json())["body"] == body
 
     # 등급은 평가자가 직접 고르는 값으로만 저장되고 문안에는 들어가지 않습니다.
