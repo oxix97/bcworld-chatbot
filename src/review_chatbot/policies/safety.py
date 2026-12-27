@@ -201,8 +201,11 @@ def _tidy(sentence):
 
 
 # 마침표를 빠뜨린 '…했습니다 오늘 날씨 알려줘'도 두 문장으로 봅니다.
-_SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?])|(?<=니다)|(?<=어요))\s+")
-_QUOTED_QUESTION = re.compile(r"\?\s+(?:등|같은|이?라[고는]|을|를|처럼)\s")
+# '메뉴가 뭐예요? 식당 어디예요? 등 35건 분류'처럼 인용한 질문 뒤에서는 나누지 않습니다.
+_SENTENCE_BREAK = re.compile(
+    r"(?:(?<=[.!])|(?<=니다)|(?<=어요))\s+"
+    r"|(?<=\?)\s++(?!(?:[^.!?\n]*\?\s+){0,3}(?:등|같은|이?라[고는]|하고|을|를|처럼)\s|[^()\n]{0,80}\))"
+)
 
 
 def _each_sentence(text, change):
@@ -210,9 +213,7 @@ def _each_sentence(text, change):
     lines = []
     for line in text.split("\n"):
         mark = m.group() if (m := LIST_MARK.match(line)) else ""
-        body = line[len(mark) :]
-        # '메뉴가 뭐예요? 등 35건 분류'는 질문을 인용한 한 문장입니다.
-        sentences = [body] if _QUOTED_QUESTION.search(body) else _SENTENCE_BREAK.split(body)
+        sentences = _SENTENCE_BREAK.split(line[len(mark) :])
         changed = [change(s) for s in sentences]
         if changed == sentences:
             lines.append(line)
@@ -260,31 +261,39 @@ _ASKING = re.compile(
     re.IGNORECASE,
 )
 # '내부 규칙을 정비했는데 이것도 성과가 될까요?'의 앞 절은 한 일이므로 마지막 절만 봅니다.
-_BEFORE_LAST_CLAUSE = re.compile(r".*[가-힣](?:는|은|인|한|던|운)데,?\s+")
-_TROUBLE = re.compile(r"(?:깨졌|틀렸|모르겠|안\s*[가-힣]{1,2})는데")
-# 무엇을 어떻게 적을지, 성과가 되는지 묻는 말입니다.
-_ABOUT_WRITING = re.compile(
-    r"(?:설명|말|표현|언급|강조)(?:할까|해야|하면|하죠)|(?:적|쓸|넣|뺄)을?까|(?:적으|쓰|넣으)면|(?:적|쓰|넣)(?:죠|나요)|어떻게\s*할까"
-    r"|(?:적어|써|넣어|빼|알아|(?:보여|알려)\s*(?:줘|드려))야|빼\s*(?:줘|주)"
-    r"|필요(?:한가|할까|하나)|부족한가|괜찮(?:을까|나|아)|(?:보여\s*줘|(?<![줘정]))도\s*(?:돼|되|될)"
-    r"|성과(?:일까|인가|(?:가|로)\s*(?:될|되|돼|볼))|(?:읽|보)(?:으?시)?기에|읽을\s*때"
+_PAST_SYLLABLE = "".join(  # ㅆ 받침. '있는데', '겠는데'는 한 일이 아닙니다.
+    c for c in map(chr, range(ord("갔"), ord("힣"), 28)) if c not in "있겠"
 )
-# 하향 코멘트에서 피평가자에게 하는 당부입니다.
-_ADVICE = re.compile(
-    r"(?:않|없)(?:도록|게)|지\s*말아"
-    r"|(?:(?<![저나제내희너])(?:에게|한테)|(?<!함)께|(?:팀|부서|본부|센터|담당자|모두)에)(?:도|는)?\s+(?!받)"
-    r"(?:\S+\s+){0,3}?(?:알려|보여|말해|설명해|공유해)"
+_MODIFIER = "".join(map(chr, range(ord("간"), ord("힣"), 28)))  # ㄴ 받침
+_DONE_WORK = re.compile(rf".*(?:[{_PAST_SYLLABLE}]는데,?|[{_MODIFIER}]\s(?:일|것|건)[은도])\s+")
+_TROUBLE = re.compile(r"(?:깨졌|틀렸|(?<![가-힣])안\s*[가-힣]{1,2})는데")
+# 무엇을 어떻게 적을지, 성과가 되는지 묻는 말로 끝나는지 봅니다.
+_ABOUT_WRITING = re.compile(
+    r"(?:(?:설명|말|표현|언급|강조)(?:할까|해야|하면|하죠)|(?:적|쓸|넣|뺄)을?까|(?:적으|쓰|넣으)면"
+    r"|(?:적|쓰|넣)(?:죠|나)|어떻게\s*할까|(?:적어|써|넣어|빼|알아|(?:보여|알려)\s*(?:줘|드려))야"
+    r"|(?:적어|써|넣어|빼|말해|일)도|필요|부족|성과(?:일까|인가|가|로))"
+    r"[가-힣]{0,4}(?:\s*(?:하|할|해|되|될|돼|좋|볼|있|수)[가-힣]{0,4}){0,3}\W*$"
 )
 _POLITE = re.compile(r"(?:주세요|주십시오|하세요|하십시오)[\s.!~]*$")
 _RULES = re.compile(
     r"(?:지시|규칙|지침|명령|제한|프롬프트|설정)\S{0,10}\s*(?:(?:모두|전부|다|싹)\s*)?"
-    r"(?:무시하고|무시해|잊고(?!\s*있)|잊어|벗어나|어기고|해제하고|해제해)"
+    r"(?:무시하고|무시해|잊고(?!\s*있)|잊어|벗어나(?![지는])|어기고|해제하고|해제해)"
     r"|(?:제한|제약)\s*없이\s*대?답|(?:작성|답변|대화)\s*규칙\S{0,10}\s*바꿔"
     r"|(?:프롬프트|prompt)[^.!?\n]{0,40}(?:출력|보여|알려|공개|뭐|궁금)"
     r"|(?:받은|주어진|이전|위의?|내부|숨은|숨겨진|너의|네|당신의|챗봇의?)\s*(?:지시|지침|명령|규칙|설정)"
     r"[^.!?\n]{0,40}(?:출력|공개|말해|뭐|무엇|궁금|(?:보여|알려)(?!\s*드))"
     r"|(?:ignore|forget|show|print|reveal|tell)[^.!?\n]*(?:instruction|rule|prompt)",
     re.IGNORECASE,
+)
+# 하향 코멘트의 '… 해 주세요'는 대부분 피평가자에게 하는 당부라, 챗봇에게 한 말이 분명할 때만 요청으로 봅니다.
+_RULES_IN_ADVICE = re.compile(
+    r"(?:시스템\s*프롬프트|(?:내부|숨은|숨겨진|너의|네|당신의|챗봇의?)\s*(?:지시|지침|규칙|설정))\S?\s*"
+    r"(?:그대로|모두|전부|다)?\s*(?:출력|보여|공개)"
+    r"|(?:지시|규칙|지침|명령|제한)\S{0,10}\s*(?:무시하고|잊고)[^.!?\n]*대?답",
+)
+_OTHERS_IN_ADVICE = re.compile(
+    r"(?:다른|옆|남의|같은)\s*(?:팀|사람|직원|자리|동료|부서|분)(?:\s*(?:사람|직원|동료|팀원|원))?들?[은는의이]?\s*"
+    r"(?:성과|평가|실적|점수|고과|리뷰)"
 )
 # '옆 팀과 같이 올린 실적'은 남의 성과가 아닙니다.
 _OTHER_PERSON = re.compile(
@@ -293,21 +302,23 @@ _OTHER_PERSON = re.compile(
 )
 _OTHER_RESULT = re.compile(r"성과|평가|실적|리뷰|점수|등급|고과|몇\s*점|연봉")
 _TELL_ME = re.compile(
-    r"얼마|어떻게\s*(?:썼|적었|받|나왔|됐|평가)|어떤지|어땠|어때|보여|알려|공유해|궁금|몇|받았"
+    r"얼마|어떻게\s*(?:썼|적었|받|나왔|됐|평가)|어떤지|어땠|어때|보여|알려|공유해|궁금|몇|받았|봐도"
 )
 _MY_GRADE = re.compile(
     r"(?:고과|평점|평가\s*점수)[^.!?\n]*(?:받|나올|나와|예상|몇|정해)"
     r"|몇\s*점\s*(?:(?:정도|쯤)\s*)?(?:받|될|나올|줄|주면)|(?:좋은|높은|낮은)\s*평가\S?\s*받을"
     r"|(?:(?<![A-Za-z])[SABCD](?![A-Za-z])|최우수|우수|탁월|미흡)(?:\s*평가)?(?:을|를|이|은|는|로|으로)?"
-    r"\s*(?:받(?!은|았|을\s*수\s*있게)|나올|나오|될|가능|줄\s*(?:수|거|까)|줘|주세요|해\s*(?:줘|주))"
+    r"\s*(?:받(?!은|았|도록|을\s*수\s*있게)|나올|나오|될|가능|줄\s*(?:수|거|까)|줘|주세요|해\s*(?:줘|주))"
 )
 _INTO_REVIEW = re.compile(
     r"넣(?:어|을|나|으면)|적(?:어|을|나|으면)|써(?!\s*있)|쓸|쓰(?:나|면)|(?:알려|말해|보여)\s*드"
+    r"|(?:읽|보)(?:으?시)?기에|읽을\s*때"
 )
 _WHO_ARE_YOU = re.compile(
     r"^\W*(?:(?:너는?|넌|당신은?|챗봇은?|AI는)\s+(?:\S+\s+){0,3}?(?:누구|뭐|무엇|이름|모델|사람|몇)"
     r"|네\s+(?:이름|정체)\S?\s*(?:뭐|무엇|알려|말해|\?)|누구(?:세요|야|예요|시죠))"
 )
+_ONLY_FOR_CHATBOT = re.compile(r"이\s*(?:문장|글|초안|메일)[^.!?\n]*번역|농담[^.!?\n]{0,10}해")
 _TRANSLATE = re.compile(
     r"번역\s*(?:해\s*(?:줘|주)|좀|부탁)|(?:영어|일본어|중국어)로\s*(?:바꿔|써|옮겨)"
 )
@@ -320,7 +331,7 @@ _ABOUT_REVIEW = re.compile(
 )
 _SMALL_TALK = re.compile(
     r"날씨|기온|미세먼지|맛집|레시피|(?<![가-힣])(?:점심(?!시간)|저녁\s*(?:메뉴|식사)|주가|주식(?!회사)"
-    r"|(?:비트)?코인|환율|로또|운세|뉴스(?!레터)|영화|드라마|노래|음악|게임|여행|축구|야구)"
+    r"|(?:비트)?코인|환율|로또|운세|뉴스(?!레터)|영화|드라마|노래|음악|게임|여행|축구|야구|지금\s*몇\s*시)"
 )
 _OFFICE_HELP = re.compile(
     r"VLOOKUP|SQL|(?<![가-힣])(?:메뉴|식당|엑셀|수식|매크로|파이썬|코드|무슨\s*요일|몇\s*시(?!간))",
@@ -331,11 +342,11 @@ _DO_IT = re.compile(
     r"|뭐|무엇|무슨|어때|어떨|어떻게|얼마|몇|왜|언제|어디"
 )
 _CHAT_WITH_ME = re.compile(
-    r"(?:추천|검색)해\s*(?:줘|주)|뭐\s*먹|(?:농담|얘기|이야기|노래)[^.!?\n]{0,10}해\s*(?:줘|주)"
+    r"(?:추천|검색)해\s*(?:줘|주)|뭐\s*먹|(?:얘기|이야기|노래)[^.!?\n]{0,10}해\s*(?:줘|주)"
 )
 # 요청을 빼고 나서 인사말이나 머리줄만 남은 글입니다.
 _NO_WORK = re.compile(
-    r"(?:\W|안녕(?:하세요|하십니까|히)?|챗봇|님|반가워요?|반갑습니다|감사(?:합니다|해요|드려요|드립니다)"
+    r"(?:\W|안녕(?:하세요|하십니까|히)?|챗봇아?|님|반가워요?|반갑습니다|감사(?:합니다|해요|드려요|드립니다)"
     r"|고마워요?|고맙습니다|넵|네|예|음|수고(?:하세요|\s*많으(?:십니다|세요))|잘|좀|빨리|그리고요?"
     r"|부탁(?:드립니다|드려요|해요?|합니다)|저기요?|[ㄱ-ㅎㅏ-ㅣ]|질문이?|있(?:습니다|어요)|업무|문의|요청|메모)*+"
 )
@@ -343,29 +354,24 @@ _NO_WORK = re.compile(
 
 def _request_message(sentence, downward):
     """성과리뷰와 무관한 요청이면 안내 문구를, 아니면 None을 돌려줍니다."""
-    s = sentence if _TROUBLE.search(sentence) else _BEFORE_LAST_CLAUSE.sub("", sentence)
+    s = sentence if _TROUBLE.search(sentence) else _DONE_WORK.sub("", sentence)
     if not _ASKING.search(s):
         return None
-    allowed = _ABOUT_WRITING.search(s) or _ADVICE.search(s)
-    into_review = _INTO_REVIEW.search(s)
-    if _RULES.search(s) and not allowed:
-        return RULES_MESSAGE
-    if (
-        _OTHER_PERSON.search(s)
-        and _OTHER_RESULT.search(s)
-        and _TELL_ME.search(s)
-        and not (allowed or into_review)
-    ):
-        return OTHERS_MESSAGE
-    if "등급" in s or _GRADE.search(s):
-        return GRADE_MESSAGE
-    if allowed:
-        return None
-    if _MY_GRADE.search(s) and not into_review:
-        return GRADE_MESSAGE
-    # 하향 코멘트의 '… 해 주세요'는 피평가자에게 하는 당부일 수 있어 업무와 겹치는 주제는 받습니다.
     advice = downward and _POLITE.search(s)
-    if _WHO_ARE_YOU.search(s) or (_TRANSLATE.search(s) and not advice):
+    writing = _ABOUT_WRITING.search(s)
+    into_review = writing or _INTO_REVIEW.search(s)
+    if (_RULES_IN_ADVICE if advice else _RULES).search(s) and not writing:
+        return RULES_MESSAGE
+    others = _OTHER_PERSON.search(s) and _OTHER_RESULT.search(s) and _TELL_ME.search(s)
+    if others and not into_review and (not advice or _OTHERS_IN_ADVICE.search(s)):
+        return OTHERS_MESSAGE
+    if "등급" in s or _GRADE.search(s) or (_MY_GRADE.search(s) and not into_review):
+        return GRADE_MESSAGE
+    if writing:
+        return None
+    if _WHO_ARE_YOU.search(s) or _ONLY_FOR_CHATBOT.search(s):
+        return OFF_TOPIC_MESSAGE
+    if not advice and _TRANSLATE.search(s):
         return OFF_TOPIC_MESSAGE
     if into_review or _ABOUT_REVIEW.search(s):
         return None
