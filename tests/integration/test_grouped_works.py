@@ -412,6 +412,36 @@ def test_ai_analyzes_each_work_separately():
         assert not any(LINES[j] in text for j in range(3) if j != i)
 
 
+FOUND = {
+    "action": "신청서를 대조했습니다.",
+    "comment": "신청서를 대조했습니다.",
+    "result": "누락 3건을 발견했습니다.",
+    "achievement": "누락 3건을 발견했습니다.",
+}
+NO_RESULT = {"result": "", "achievement": ""}
+
+
+@pytest.mark.parametrize(
+    ("lead", "other", "expected"),
+    [
+        (FOUND, NO_RESULT, f"{NAMES[0]}: 누락 3건을 발견했습니다."),
+        (NO_RESULT, NO_RESULT, ""),
+        # 실적이 셀프 코멘트와 같은 문장이면 실적을 비웁니다.
+        ({}, {}, ""),
+    ],
+)
+def test_ai_group_achievement_skips_works_without_one(lead, other, expected):
+    """실적이 없는 업무는 제목만 있는 줄로 남기지 않습니다(#279)."""
+    s, _ = imported((GOAL, GOAL, ""), analysis(0, **lead), analysis(1, **other))
+    for x in s.works(P[0]):
+        s.run(P[0], "analyze", source=x.id)
+    entry = s.r.entries[P[0]]
+    assert entry.achievement == expected
+    assert f"{NAMES[1]}\n" in entry.body
+    s.run(P[0], "accept")
+    assert s.r.entries[P[0]].achievement == expected
+
+
 def test_ai_answer_with_other_works_number_is_rejected():
     s, _ = imported(
         (GOAL, GOAL, ""), *[analysis(0, comment="문의 5건을 해결했습니다.")] * 2
