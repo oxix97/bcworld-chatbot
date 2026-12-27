@@ -674,3 +674,56 @@ def test_clause_with_an_object_is_not_cut_as_a_topic():
 def test_sentence_with_a_modifier_stays_with_the_previous_work():
     memo = "점검 서식을 제안했습니다. 바로 쓸 수 있는 자료를 만들어 점검이 빨라졌습니다."
     assert len(split_memo_text(memo).cases) == 1
+
+
+CHECKED = "- 신청서 점검: 제가 신청서를 점검함"
+FIXED = "- 안내문 정비: 제가 안내문을 고침"
+
+
+@pytest.mark.parametrize(
+    ("memo", "period"),
+    [
+        (f"가상 종이공방 하반기 업무 기록\n{CHECKED}", "하반기"),
+        (f"2026년 하반기\n\n{CHECKED}", "2026년 하반기"),
+        (f"# 하반기 업무\n{CHECKED}", "하반기"),
+        (f"[하반기 실적]\n{CHECKED}", "하반기"),
+        (f"하반기 업무 기록:\n{CHECKED}", "하반기"),
+        (f"하반기 업무 개요\n{CHECKED}", "하반기"),
+        (f"하반기 실적 모음\n{CHECKED}", "하반기"),
+        (f"하반기 업무 기록\n[점검]\n{CHECKED}", "하반기"),
+        (f"상반기\n{FIXED}\n하반기\n{CHECKED}", "하반기"),
+    ],
+)
+def test_period_in_the_title_above_a_task_is_grounded(memo, period):
+    """AI가 제목 줄의 기간을 업무에 옮겨 적어도 사용자가 적은 기간입니다(#276)."""
+    case = SplitCase(title="신청서 점검", situation=f"{period} 점검", source_quote=CHECKED)
+    result = SplitResult(cases=[case])
+    assert validate_split_result(result, memo, ai_written=True) is result
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        f"가상 종이공방 업무 기록\n{CHECKED}",
+        f"상반기\n{CHECKED}\n하반기\n{FIXED}",
+        f"하반기\n{FIXED}\n상반기\n{CHECKED}",
+        f"- 하반기 안내문을 고침\n{CHECKED}",
+        f"하반기에 안내문을 고칠 예정\n{CHECKED}",
+        f"하반기에 연차를 사용함\n{CHECKED}",
+    ],
+)
+def test_period_from_elsewhere_in_the_memo_is_still_rejected(memo):
+    case = SplitCase(title="신청서 점검", situation="하반기 점검", source_quote=CHECKED)
+    with pytest.raises(ValueError, match="입력하지 않은 기간입니다: 하반기"):
+        validate_split_result(SplitResult(cases=[case]), memo, ai_written=True)
+
+
+def test_repeated_records_use_the_period_of_every_title():
+    memo = f"상반기\n{CHECKED}\n하반기\n{FIXED}"
+    case = SplitCase(
+        title="문서 정비",
+        situation="상반기부터 하반기까지 정비",
+        source_quote=f"{CHECKED}\n{FIXED}",
+    )
+    result = SplitResult(cases=[case])
+    assert validate_split_result(result, memo, ai_written=True) is result
