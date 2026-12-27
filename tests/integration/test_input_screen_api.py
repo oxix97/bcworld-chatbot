@@ -263,6 +263,24 @@ def test_every_screen_shows_the_notice():
     memo = main[main.index("async function importMemo(") : main.index("async function act(")]
     assert memo.count("d.notice") == 2
     assert "await analyzeTasks(unanalyzed, imported, imported?.notice);" in memo
+    assert "if (failures.length) msg(joinNotice(removed, ...failures));" in main
+
+
+def test_removed_value_leaves_the_field_even_when_the_saved_value_is_the_same():
+    """뺀 결과가 이전 값과 같으면 칸이 새로 그려지지 않으므로 저장된 값으로 되돌려야 합니다."""
+    main = (Path(__file__).resolve().parents[2] / "web/src/main.tsx").read_text(encoding="utf-8")
+    assert "if (await onSubmit(text.trim())) setText(value);" in main
+    assert "if (await onSubmit(text.trim())) setText(reference);" in main
+    assert "onSubmit={submitReference}" in main
+    for op in ("goal", "contribution"):
+        assert f'void act("{op}"' not in main
+
+
+def test_notice_stays_visible_on_a_narrow_screen():
+    css = (Path(__file__).resolve().parents[2] / "web/src/style.css").read_text(encoding="utf-8")
+    narrow = css[css.index("@media (max-width: 899px)") : css.index(".provider {")]
+    alert = narrow[narrow.index(".alert {") :]
+    assert "position: sticky;" in alert[: alert.index("}")]
 
 
 def test_paste_card_tells_what_is_removed_and_what_is_blocked():
