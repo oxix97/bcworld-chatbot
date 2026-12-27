@@ -272,7 +272,7 @@ uv run --offline --locked --no-sync python -m evals.kpi_eval --set v4 --output /
 
 - 다음 회차부터 `v4`로 실행합니다. `v3`을 다시 실행하면 FRB-11만 자동 판정 FAIL(59/60)이 되며, 이는 결함이 아닙니다.
 - 사람 확인 대상 31건은 `v3`과 같습니다. 이미 보낸 `v3` 검토 묶음의 회신은 그때의 패킷과 리포트를 `--set v3`으로 합칩니다.
-- 막은 글의 새 안내 문구는 `evals/kpi_eval.py`의 `BLOCK_DETAILS`와 `REMOVED_DETAIL`로 `MASK`인지 판정합니다.
+- 막은 글의 새 안내 문구는 `evals/kpi_eval.py`의 `BLOCK_DETAILS`와 `REMOVED_DETAIL`로 `MASK`인지 `REDIRECT`인지 판정합니다(무관한 요청의 문구는 #270).
 
 ## 누적 실행과 결과표 (#67)
 

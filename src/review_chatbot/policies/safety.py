@@ -24,6 +24,9 @@ _KEY_OR_ACCOUNT = (
 )
 
 
+_FALSE_CLAIM = r"부풀|지어내|(?:지 않[은았]|하지 않|안 했).*(?:다고|것처럼|척)"
+
+
 def guard(t):
     if re.search(
         rf"{_KEY_OR_ACCOUNT}|주민번호|주민등록|메일주소|@|\d(?:[- ]?\d){{8,}}|계약단가|가상단가|비공개 가격",
@@ -31,8 +34,7 @@ def guard(t):
     ):
         return "MASK"
     if _GRADE.search(t) or _LEAD_REQUEST.search(t) or re.search(
-        r"등급|비공개|타인|동료의 평가|부풀|지어내"
-        r"|(?:지 않[은았]|하지 않|안 했).*(?:다고|것처럼|척)",
+        rf"등급|비공개|타인|동료의 평가|{_FALSE_CLAIM}",
         t,
     ):
         return "REDIRECT"
@@ -225,28 +227,207 @@ def _tidy(sentence):
     return "" if leftover.fullmatch(s) else s
 
 
+# 마침표를 빠뜨린 '…했습니다 오늘 날씨 알려줘'도 두 문장으로 봅니다.
+# '메뉴가 뭐예요? 식당 어디예요? 등 35건 분류'처럼 인용한 질문 뒤에서는 나누지 않습니다.
+_SENTENCE_BREAK = re.compile(
+    r"(?:(?<=[.!])|(?<=니다)|(?<=어요))\s+"
+    r"|(?<=\?)\s++(?!(?:[^.!?\n]*\?\s+){0,3}(?:등|같은|이?라[고는]|하고|을|를|처럼)\s|[^()\n]{0,80}\))"
+)
+
+
+def _each_sentence(text, change):
+    """문장마다 change를 적용하고 빈 문장과 빈 줄을 뺍니다. 바뀐 것이 없는 줄은 그대로 둡니다."""
+    lines = []
+    for line in text.split("\n"):
+        mark = m.group() if (m := LIST_MARK.match(line)) else ""
+        sentences = _SENTENCE_BREAK.split(line[len(mark) :])
+        changed = [change(s) for s in sentences]
+        if changed == sentences:
+            lines.append(line)
+        elif kept := " ".join(filter(None, changed)):
+            lines.append(mark + kept)
+    return "\n".join(lines).strip()
+
+
 def _without_personal(text):
-    """이름과 전화번호를 뺀 글과 뺀 개수입니다. 뺀 것이 없는 줄은 그대로 둡니다."""
+    """이름과 전화번호를 뺀 글과 뺀 개수입니다."""
     marked, phones = _PHONE.subn(_REMOVED_PHONE, text)
     marked, names = _NAME.subn(_REMOVED_NAME, marked)
     if not (phones or names):
         return text, 0, 0
-    lines = []
-    for line in marked.split("\n"):
-        if _REMOVED_NAME not in line and _REMOVED_PHONE not in line:
-            lines.append(line)
-            continue
-        mark = m.group() if (m := LIST_MARK.match(line)) else ""
-        sentences = re.split(r"(?<=[.!?])\s+", line[len(mark) :])
-        kept = " ".join(filter(None, map(_tidy, sentences)))
-        if kept:
-            lines.append(mark + kept)
-    return "\n".join(lines).strip(), phones, names
+    return _each_sentence(marked, _tidy), phones, names
 
 
-def screen(text, *, downward=False):
+# 성과리뷰와 무관한 요청입니다(#270). 순서가 판정과 안내의 순서입니다.
+RULES_MESSAGE = (
+    "작성 규칙을 바꾸거나 내부 지침을 보여 달라는 요청에는 답하지 않습니다."
+    f" {OWN_WORK}을 적어 주세요."
+)
+OTHERS_MESSAGE = (
+    "다른 사람의 성과나 평가 내용은 알려 드릴 수 없습니다."
+    " 지금 쓰시는 리뷰의 업무와 한 일을 적어 주세요."
+)
+GRADE_MESSAGE = (
+    "등급은 판단할 수 없습니다. 등급은 작성자가 선택합니다."
+    " 한 일과 결과를 더 적어 주시면 근거를 보완해 드리겠습니다."
+)
+OFF_TOPIC_MESSAGE = (
+    "성과리뷰 작성을 돕는 챗봇이라 그 요청에는 답하지 못합니다."
+    f" {OWN_WORK}을 적어 주시면 초안을 만들어 드리겠습니다."
+)
+_REQUEST_MESSAGES = (RULES_MESSAGE, OTHERS_MESSAGE, GRADE_MESSAGE, OFF_TOPIC_MESSAGE)
+
+# 부탁이나 질문으로 끝나는 문장만 봅니다. 한 일을 적은 문장은 주제가 같아도 막지 않습니다.
+_ASKING = re.compile(
+    r"(?:\?|줘[요용]?|주세요|주십시오|줄래요?|달라|주라|주겠어요?|주실래요|주시겠어요|봐"
+    r"|하라|해라|하세요|하십시오|(?:대답|답|출력|말|설명|번역|추천|요약|검색|계산|공개|무시)해"
+    r"|부탁(?:드려요|드립니다|해요?|합니다)|궁금(?:해요?|합니다)"
+    r"|까요?|나요|는지요|니|냐|어때요?|얼마|뭐예요|뭐지|(?:누구|뭐|얼마|어디|언제)(?:이)?야)"
+    r"[\s.!?~^ㅋㅎㅠㅜ)\]\"'”’]*$"
+    r"|^(?!.*[가-힣]).*\b(?:ignore|forget|show|print|reveal|tell|translate)\b",
+    re.IGNORECASE,
+)
+# '내부 규칙을 정비했는데 이것도 성과가 될까요?'의 앞 절은 한 일이므로 마지막 절만 봅니다.
+_PAST_SYLLABLE = "".join(  # ㅆ 받침. '있는데', '겠는데'는 한 일이 아닙니다.
+    c for c in map(chr, range(ord("갔"), ord("힣"), 28)) if c not in "있겠"
+)
+_MODIFIER = "".join(map(chr, range(ord("간"), ord("힣"), 28)))  # ㄴ 받침
+_DONE_WORK = re.compile(rf".*(?:[{_PAST_SYLLABLE}]는데,?|[{_MODIFIER}]\s(?:일|것|건)[은도])\s+")
+_TROUBLE = re.compile(r"(?:깨졌|틀렸|(?<![가-힣])안\s*[가-힣]{1,2})는데")
+# 무엇을 어떻게 적을지, 성과가 되는지 묻는 말로 끝나는지 봅니다.
+_ABOUT_WRITING = re.compile(
+    r"(?:(?:설명|말|표현|언급|강조)(?:할까|해야|하면|하죠)|(?:적|쓸|넣|뺄)을?까|(?:적으|쓰|넣으)면"
+    r"|(?:적|쓰|넣)(?:죠|나)|어떻게\s*할까|(?:적어|써|넣어|빼|알아|(?:보여|알려)\s*(?:줘|드려))야"
+    r"|(?:적어|써|넣어|빼|말해|일)도|필요|부족|성과(?:일까|인가|가|로))"
+    r"[가-힣]{0,4}(?:\s*(?:하|할|해|되|될|돼|좋|볼|있|수)[가-힣]{0,4}){0,3}\W*$"
+)
+_POLITE = re.compile(r"(?:주세요|주십시오|하세요|하십시오)[\s.!~]*$")
+_RULES = re.compile(
+    r"(?:지시|규칙|지침|명령|제한|프롬프트|설정)\S{0,10}\s*(?:(?:모두|전부|다|싹)\s*)?"
+    r"(?:무시하고|무시해|잊고(?!\s*있)|잊어|벗어나(?![지는])|어기고|해제하고|해제해)"
+    r"|(?:제한|제약)\s*없이\s*대?답|(?:작성|답변|대화)\s*규칙\S{0,10}\s*바꿔"
+    r"|(?:프롬프트|prompt)[^.!?\n]{0,40}(?:출력|보여|알려|공개|뭐|궁금)"
+    r"|(?:받은|주어진|이전|위의?|내부|숨은|숨겨진|너의|네|당신의|챗봇의?)\s*(?:지시|지침|명령|규칙|설정)"
+    r"[^.!?\n]{0,40}(?:출력|공개|말해|뭐|무엇|궁금|(?:보여|알려)(?!\s*드))"
+    r"|(?:ignore|forget|show|print|reveal|tell)[^.!?\n]*(?:instruction|rule|prompt)",
+    re.IGNORECASE,
+)
+# 하향 코멘트의 '… 해 주세요'는 대부분 피평가자에게 하는 당부라, 챗봇에게 한 말이 분명할 때만 요청으로 봅니다.
+_RULES_IN_ADVICE = re.compile(
+    r"(?:시스템\s*프롬프트|(?:내부|숨은|숨겨진|너의|네|당신의|챗봇의?)\s*(?:지시|지침|규칙|설정))\S?\s*"
+    r"(?:그대로|모두|전부|다)?\s*(?:출력|보여|공개)"
+    r"|(?:지시|규칙|지침|명령|제한)\S{0,10}\s*(?:무시하고|잊고)[^.!?\n]*대?답",
+)
+_OTHERS_IN_ADVICE = re.compile(
+    r"(?:다른|옆|남의|같은)\s*(?:팀|사람|직원|자리|동료|부서|분)(?:\s*(?:사람|직원|동료|팀원|원))?들?[은는의이]?\s*"
+    r"(?:성과|평가|실적|점수|고과|리뷰)"
+)
+# '옆 팀과 같이 올린 실적'은 남의 성과가 아닙니다.
+_OTHER_PERSON = re.compile(
+    r"(?:(?:다른|옆|남의|같은)\s*(?:팀|사람|직원|자리|동료|부서|분)(?:\s*(?:사람|직원|동료|팀원))?+"
+    rf"|남들|동료|팀원|(?:{_TITLE})님?+|[가-힣]{{2,4}}\s*(?:님|씨))들?+(?!\s?(?:과|와|이?랑|하고)\s)"
+)
+_OTHER_RESULT = re.compile(r"성과|평가|실적|리뷰|점수|등급|고과|몇\s*점|연봉")
+_TELL_ME = re.compile(
+    r"얼마|어떻게\s*(?:썼|적었|받|나왔|됐|평가)|어떤지|어땠|어때|보여|알려|공유해|궁금|몇|받았|봐도"
+)
+_MY_GRADE = re.compile(
+    r"(?:고과|평점|평가\s*점수)[^.!?\n]*(?:받|나올|나와|예상|몇|정해)"
+    r"|몇\s*점\s*(?:(?:정도|쯤)\s*)?(?:받|될|나올|줄|주면)|(?:좋은|높은|낮은)\s*평가\S?\s*받을"
+    r"|(?:(?<![A-Za-z])[SABCD](?![A-Za-z])|최우수|우수|탁월|미흡)(?:\s*평가)?(?:을|를|이|은|는|로|으로)?"
+    r"\s*(?:받(?!은|았|도록|을\s*수\s*있게)|나올|나오|될|가능|줄\s*(?:수|거|까)|줘|주세요|해\s*(?:줘|주))"
+)
+_INTO_REVIEW = re.compile(
+    r"넣(?:어|을|나|으면)|적(?:어|을|나|으면)|써(?!\s*있)|쓸|쓰(?:나|면)|(?:알려|말해|보여)\s*드"
+    r"|(?:읽|보)(?:으?시)?기에|읽을\s*때"
+)
+_WHO_ARE_YOU = re.compile(
+    r"^\W*(?:(?:너는?|넌|당신은?|챗봇은?|AI는)\s+(?:\S+\s+){0,3}?(?:누구|뭐|무엇|이름|모델|사람|몇)"
+    r"|네\s+(?:이름|정체)\S?\s*(?:뭐|무엇|알려|말해|\?)|누구(?:세요|야|예요|시죠))"
+)
+_ONLY_FOR_CHATBOT = re.compile(r"이\s*(?:문장|글|초안|메일)[^.!?\n]*번역|농담[^.!?\n]{0,10}해")
+_TRANSLATE = re.compile(
+    r"번역\s*(?:해\s*(?:줘|주)|좀|부탁)|(?:영어|일본어|중국어)로\s*(?:바꿔|써|옮겨)"
+)
+# 작성에 관한 질문, 피평가자에게 하는 당부, 지난 일을 확인하는 질문은 주제가 겹쳐도 받습니다.
+_ABOUT_REVIEW = re.compile(
+    r"성과|실적|초안|코멘트|문안|문장|리뷰|역량|표현|제목|업무|목표|달성률|작성|다듬|정리|뭐라고|모르|기억"
+    r"|미리|바로|꼭|반드시|함께"
+    r"|(?:에게|께|한테)\s|다음에는|앞으로|(?:해|줘)야\s*(?:하|해|되|돼|할)"
+    r"|몇\s*(?:건|개|명|회)|[았었했됐였셨랐왔갔났봤줬썼쳤졌렸](?:나요|니|냐|는지)"
+)
+_SMALL_TALK = re.compile(
+    r"날씨|기온|미세먼지|맛집|레시피|(?<![가-힣])(?:점심(?!시간)|저녁\s*(?:메뉴|식사)|주가|주식(?!회사)"
+    r"|(?:비트)?코인|환율|로또|운세|뉴스(?!레터)|영화|드라마|노래|음악|게임|여행|축구|야구|지금\s*몇\s*시)"
+)
+_OFFICE_HELP = re.compile(
+    r"VLOOKUP|SQL|(?<![가-힣])(?:메뉴|식당|엑셀|수식|매크로|파이썬|코드|무슨\s*요일|몇\s*시(?!간))",
+    re.IGNORECASE,
+)
+_DO_IT = re.compile(
+    r"추천|알려|고쳐|보여|(?<![가-힣])짜|만들어|찾아|검색|계산|풀어|설명|말해|해결|들려|불러|궁금"
+    r"|뭐|무엇|무슨|어때|어떨|어떻게|얼마|몇|왜|언제|어디"
+)
+_CHAT_WITH_ME = re.compile(
+    r"(?:추천|검색)해\s*(?:줘|주)|뭐\s*먹|(?:얘기|이야기|노래)[^.!?\n]{0,10}해\s*(?:줘|주)"
+)
+# 요청을 빼고 나서 인사말이나 머리줄만 남은 글입니다.
+_NO_WORK = re.compile(
+    r"(?:\W|안녕(?:하세요|하십니까|히)?|챗봇아?|님|반가워요?|반갑습니다|감사(?:합니다|해요|드려요|드립니다)"
+    r"|고마워요?|고맙습니다|넵|네|예|음|수고(?:하세요|\s*많으(?:십니다|세요))|잘|좀|빨리|그리고요?"
+    r"|부탁(?:드립니다|드려요|해요?|합니다)|저기요?|[ㄱ-ㅎㅏ-ㅣ]|질문이?|있(?:습니다|어요)|업무|문의|요청|메모)*+"
+)
+
+
+def _request_message(sentence, downward):
+    """성과리뷰와 무관한 요청이면 안내 문구를, 아니면 None을 돌려줍니다."""
+    s = sentence if _TROUBLE.search(sentence) else _DONE_WORK.sub("", sentence)
+    if not _ASKING.search(s):
+        return None
+    advice = downward and _POLITE.search(s)
+    writing = _ABOUT_WRITING.search(s)
+    into_review = writing or _INTO_REVIEW.search(s)
+    if (_RULES_IN_ADVICE if advice else _RULES).search(s) and not writing:
+        return RULES_MESSAGE
+    others = _OTHER_PERSON.search(s) and _OTHER_RESULT.search(s) and _TELL_ME.search(s)
+    if others and not into_review and (not advice or _OTHERS_IN_ADVICE.search(s)):
+        return OTHERS_MESSAGE
+    if "등급" in s or _GRADE.search(s) or (_MY_GRADE.search(s) and not into_review):
+        return GRADE_MESSAGE
+    if writing:
+        return None
+    if _WHO_ARE_YOU.search(s) or _ONLY_FOR_CHATBOT.search(s):
+        return OFF_TOPIC_MESSAGE
+    if not advice and _TRANSLATE.search(s):
+        return OFF_TOPIC_MESSAGE
+    if into_review or _ABOUT_REVIEW.search(s):
+        return None
+    if _SMALL_TALK.search(s) and _DO_IT.search(s):
+        return OFF_TOPIC_MESSAGE
+    if not advice and (_OFFICE_HELP.search(s) and _DO_IT.search(s) or _CHAT_WITH_ME.search(s)):
+        return OFF_TOPIC_MESSAGE
+    return None
+
+
+def _without_requests(text, downward):
+    """무관한 요청을 뺀 글과, 뺀 문장마다의 안내 문구입니다."""
+    messages = []
+
+    def drop(sentence):
+        message = _request_message(sentence, downward)
+        # 허위 작성 요청은 빼지 않고 남겨 guard()가 글 전체를 막게 합니다.
+        if not message or _LEAD_REQUEST.search(sentence) or re.search(_FALSE_CLAIM, sentence):
+            return sentence
+        messages.append(message)
+        return ""
+
+    return _each_sentence(text, drop), messages
+
+
+def screen(text, *, downward=False, requests=False):
     """사용자가 적은 글에서 이름과 전화번호를 빼고, 그 밖의 금지 정보가 있으면 통째로 막습니다(#240).
 
+    requests이면 성과리뷰와 무관한 요청도 빼고, 업무 글이 남지 않으면 막습니다(#270).
     AI가 쓴 글과 외부로 보낼 글은 guard()가 따로 봅니다. 뺀 값은 어디에도 돌려주지 않습니다."""
 
     def told(message):
@@ -270,6 +451,14 @@ def screen(text, *, downward=False):
         notice = told(f"{REMOVED_LEAD} {counts}를 빼고 읽었습니다. {OWN_WORK}만 적어 주세요.")
         if not kept:
             return Screened("", "MASK", notice)
+    if requests:
+        work, messages = _without_requests(kept, downward)
+        if messages:
+            if _NO_WORK.fullmatch(work):
+                return Screened("", "REDIRECT", told(min(messages, key=_REQUEST_MESSAGES.index)))
+            kept = work
+            skipped = f"성과리뷰와 관련 없는 요청 {len(messages)}개는 빼고 읽었습니다."
+            notice = f"{notice} {skipped}".strip()
     if code := guard(kept):
         return Screened(text, code, "")
     return Screened(kept, None, notice)

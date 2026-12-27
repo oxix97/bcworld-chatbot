@@ -385,9 +385,15 @@ class ReviewService:
             return
         if op == "revise" and (code := safety.guard(text)):
             return code
+        # 피드백과 표현 수정 요청은 업무 글이 아니라 무관한 요청인지 보지 않습니다.
+        new_work = op == "import" or (
+            op == "chat" and chat_intent(self.r.entries[k], text) == "chat"
+        )
         if op in SCREENED:
             # 여기서부터는 뺀 글만 씁니다. 기록, 초안, 외부 요청에 뺀 값이 남지 않습니다(#240).
-            text, code, self.notice = safety.screen(text, downward=self.downward)
+            text, code, self.notice = safety.screen(
+                text, downward=self.downward, requests=new_work
+            )
             if code:
                 return code
         if (
@@ -397,20 +403,13 @@ class ReviewService:
         ):
             raise ValueError(safety.TRAIT_MESSAGE)
         # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
-        if (
-            self.downward
-            and (
-                op == "import"
-                or (op == "chat" and chat_intent(self.r.entries[k], text) == "chat")
-            )
-            and safety.enters_reference(text, self.r.reference)
-        ):
+        if self.downward and new_work and safety.enters_reference(text, self.r.reference):
             raise ValueError(safety.REFERENCE_MESSAGE)
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         try:
             result = work.change(k, op, text.strip(), source)
         except FactError as error:
-            if op != "chat" or chat_intent(self.r.entries[k], text) != "chat":
+            if op != "chat" or not new_work:
                 raise
             # 사용자의 답은 버리지 않고 초안만 그대로 둡니다(#231).
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
