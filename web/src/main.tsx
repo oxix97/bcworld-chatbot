@@ -1513,7 +1513,7 @@ type WorkFieldProps = {
   maxLength: number;
   placeholder: string;
   disabled: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string) => Promise<unknown>;
 };
 // 비우고 반영하면 지웁니다. 서버 값이 바뀌면 key로 다시 마운트합니다.
 function WorkField({
@@ -1541,7 +1541,10 @@ function WorkField({
         <button
           type="button"
           disabled={disabled || text.trim() === value}
-          onClick={() => onSubmit(text.trim())}
+          onClick={async () => {
+            // 뺀 결과가 저장된 값과 같으면 칸이 새로 그려지지 않아 직접 되돌립니다.
+            if (await onSubmit(text.trim())) setText(value);
+          }}
         >
           {label} 반영
         </button>
@@ -1552,8 +1555,8 @@ function WorkField({
 type GoalContributionProps = {
   experience: Experience;
   disabled: boolean;
-  onGoal: (name: string, offGoal: boolean) => void;
-  onContribution: (text: string) => void;
+  onGoal: (name: string, offGoal: boolean) => Promise<unknown>;
+  onContribution: (text: string) => Promise<unknown>;
 };
 // 업무에 연결한 목표와 기여(#242). 둘 다 선택 항목이라 접어 둡니다.
 function GoalContribution({
@@ -1614,7 +1617,7 @@ function GoalContribution({
 type FirstOpinionProps = {
   reference: string;
   disabled: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string) => Promise<unknown>;
 };
 // 하향 2차에서 1차 의견은 참고 자료(review.reference)로만 받고 초안 근거로 쓰지 않습니다.
 // 기본은 접힌 상태이며, 서버 값이 바뀌면 key로 다시 마운트해 입력창을 맞춥니다.
@@ -1648,7 +1651,9 @@ function FirstOpinion({ reference, disabled, onSubmit }: FirstOpinionProps) {
             type="button"
             className="primary"
             disabled={disabled || !trimmed || trimmed === reference}
-            onClick={() => onSubmit(text.trim())}
+            onClick={async () => {
+              if (await onSubmit(text.trim())) setText(reference);
+            }}
           >
             1차 의견 반영
           </button>
@@ -2380,6 +2385,7 @@ function App() {
           text ? "1차 의견을 참고 자료로 넣었습니다." : "1차 의견을 지웠습니다.",
         ),
       );
+    return d;
   }
   async function copy(t: string) {
     try {
@@ -3159,7 +3165,7 @@ function App() {
                 key={reference}
                 reference={reference}
                 disabled={writingPaused}
-                onSubmit={(text) => void submitReference(text)}
+                onSubmit={submitReference}
               />
             )}
             {Boolean(e.extras?.length) && (
@@ -3182,9 +3188,9 @@ function App() {
                 experience={x}
                 disabled={writingPaused}
                 onGoal={(name, offGoal) =>
-                  void act("goal", name, offGoal ? OFF_GOAL : "")
+                  act("goal", name, offGoal ? OFF_GOAL : "")
                 }
-                onContribution={(text) => void act("contribution", text)}
+                onContribution={(text) => act("contribution", text)}
               />
             )}
             {isShortfall && rateInfo && (
