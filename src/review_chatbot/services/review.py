@@ -3,12 +3,14 @@ from collections.abc import Callable
 from functools import partial
 from typing import TypeVar, cast
 
+from pydantic import ValidationError
+
 from ..ai.client import AIClient
 from ..ai.config import ProviderError
 from ..ai.mock import MockAIClient
 from ..ai.prompts import DOWNWARD_FOLLOWUPS, DOWNWARD_QUESTIONS, QUESTIONS
 from ..ai.schemas import Draft, SplitResult
-from ..ai.splitter import validate_split_result
+from ..ai.splitter import names_by_title, validate_split_result
 from ..domain.enums import EvidenceSource
 from ..domain.models import (
     DOWNWARD_STAGES,
@@ -36,7 +38,7 @@ from ..domain.models import (
 from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies import shortfall as shortfall_policy
-from ..policies.ai_grounding import FactError, said_after, user_text
+from ..policies.ai_grounding import OTHERS_WORK, FactError, said_after, user_text
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import (
     contains_result,
@@ -58,6 +60,10 @@ SECTION_MESSAGE = (
 # 사용자가 글을 적어 보내는 요청입니다.
 SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution")
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
+TITLE_GUIDE = (
+    "피평가자가 한 일이면 ‘피평가자가’로 적어 주세요."
+    " 직급으로 적으면 다른 사람이 한 일로 읽을 수 있습니다."
+)
 CONFLICT_REPLY = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
@@ -405,15 +411,24 @@ class ReviewService:
         # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
         if self.downward and new_work and safety.enters_reference(text, self.r.reference):
             raise ValueError(safety.REFERENCE_MESSAGE)
+        guide = TITLE_GUIDE if self.downward and new_work and names_by_title(text) else ""
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         try:
             result = work.change(k, op, text.strip(), source)
-        except FactError as error:
-            if op != "chat" or not new_work:
+        except ValidationError:
+            raise
+        except ValueError as error:
+            if self.downward and str(error).startswith(OTHERS_WORK):
+                guide = TITLE_GUIDE
+            if op != "chat" or not new_work or not isinstance(error, FactError):
+                if guide:
+                    # AI에 보내는 이유에는 넣지 않습니다. 남의 일을 피평가자의 일로 고쳐 쓸 수 있습니다(#271).
+                    raise ValueError(f"{str(error).rstrip('.')}. {guide}") from None
                 raise
             # 사용자의 답은 버리지 않고 초안만 그대로 둡니다(#231).
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             result = work._keep_answer(k, text.strip(), str(error))
+        self.notice = f"{self.notice} {guide}".strip()
         self.r = work.r
         return result
 
