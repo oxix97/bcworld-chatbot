@@ -129,7 +129,8 @@ def test_team_sentence_is_not_own_action():
 def test_other_actor_without_team_particle_is_not_own_action(other):
     x = send(service(), f"{CHECK} {other}")
     assert x.action == CHECKED
-    assert x.team_action == other
+    # 성은 빼고 직급만 남깁니다(#240).
+    assert x.team_action == other.removeprefix("김 ")
 
 
 def test_team_clause_split_from_own_clause():
