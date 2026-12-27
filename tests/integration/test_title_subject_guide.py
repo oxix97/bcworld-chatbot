@@ -28,15 +28,30 @@ BY_TITLE = [
     "팀원이 신청서 40건을 점검했습니다.",
     "신청서 점검: 대리가 신청서 40건을 점검해 누락 3건을 찾음",
     "제가 기준을 정했고 대리가 신청서를 점검했습니다.",
+    "대리가 밀린 전표를 정리했습니다.",
+    "대리가 필요한 자료를 모아 공유했습니다.",
+    "대리가, 신청서를 점검했습니다.",
+    "구매팀장이 발주서를 정리했습니다.",
+    "신입사원이 안내문을 만들었습니다.",
+    "부서장이 일정을 조정했습니다.",
+    "담당 직원이 안내문을 만들었습니다.",
+    "대리 혼자 안내문을 만들었습니다.",
+    "대리 본인이 안내문을 만들었습니다.",
+    "피평가자인 대리가 안내문을 만들었습니다.",
+    "피평가자는 신청 업무를 맡고 있습니다. 대리가 안내문을 새로 만들었습니다.",
+    # 위의 '대리가 밀린 전표를'과 가릴 수 없어 함께 알립니다.
+    "대리가 작성한 전표를 검토했습니다.",
 ]
 CLEAR = [
     "피평가자가 안내문을 새로 만들었습니다.",
     "피평가자가 신청서를 접수하고 과장이 40건을 점검했습니다.",
-    "대리가 작성한 전표를 검토했습니다.",
     "대리와 같이 신청 화면을 고친 것을 확인했습니다.",
     "신청서를 점검해 대리에게 전달했습니다.",
     "동료가 신청서를 점검했습니다.",
-    "업무 책임이 명확해진 것을 확인했습니다.",
+    "업무 책임이 명확해졌습니다.",
+    "팀원들이 신청서를 점검했습니다.",
+    "제약사가 요청 자료를 보냈습니다.",
+    "주차장이 좁아 안내 동선을 바꿨습니다.",
 ]
 
 
@@ -98,6 +113,16 @@ def test_work_of_a_named_other_person_stays_out(op):
     assert "과장이 40건을 점검했습니다." in data["review"]["entries"][KEY]["body"]
 
 
+def test_memo_rejected_for_another_reason_still_gets_the_guide():
+    """같은 글을 '피평가자가'로 적으면 받으므로 거절할 때도 알립니다."""
+    client, memo = reviewer(DOWNWARD_STAGES[0]), "{} 신청서 40건을 점검했습니다. 누락 3건을 찾았습니다."
+    body = {"key": KEY, "op": "import", "text": memo.format("대리가")}
+    response = client.post(URL, json=body)
+    assert response.status_code == 400
+    assert response.json()["detail"] == f"수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요. {GUIDE}"
+    assert send(client, "import", memo.format("피평가자가"))["notice"] == ""
+
+
 def test_revision_request_gets_no_guide():
     client = reviewer(DOWNWARD_STAGES[0])
     send(client, "chat", "피평가자가 안내문을 새로 만들었습니다.")
@@ -119,8 +144,8 @@ def answer(action):
     }
 
 
-def split(action):
-    case = {"title": "신청서 점검", "action": action, "result": "", "source_quote": SAID}
+def split(action, quote=SAID):
+    case = {"title": "신청서 점검", "action": action, "result": "", "source_quote": quote}
     return {"cases": [case], "reject": False}
 
 
@@ -171,12 +196,17 @@ def test_rejected_chat_can_be_answered_again():
     assert "40건" in service.r.entries[KEY].body
 
 
+def test_chat_rejected_as_the_work_of_others_gets_the_guide():
+    service, _ = live(answer(WRONG), answer(WRONG))
+    assert service.run(KEY, text="사원들이 신청서 40건을 점검했습니다.") == "PARTIAL"
+    assert service.r.entries[KEY].turns[-1].reply.endswith(OTHERS)
+    assert service.notice == GUIDE
+
+
 def test_other_rejections_and_self_review_keep_their_reason():
-    memo = split("피평가자는 신청서 45건을 점검했습니다.")
-    memo["cases"][0]["source_quote"] = said = "피평가자가 신청서 40건을 점검했습니다."
-    service, _ = live(memo)
+    said = "피평가자가 신청서 40건을 점검했습니다."
+    service, _ = live(split("피평가자는 신청서 45건을 점검했습니다.", said))
     assert GUIDE not in rejected(service, "import", said)
-    memo = split("신청서 40건을 점검했습니다.")
-    memo["cases"][0]["source_quote"] = said = "동료가 신청서 40건을 점검했습니다."
-    service, _ = live(memo, downward=False)
+    said = "동료가 신청서 40건을 점검했습니다."
+    service, _ = live(split("신청서 40건을 점검했습니다.", said), downward=False)
     assert rejected(service, "import", said) == OTHERS
