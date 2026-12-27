@@ -79,7 +79,7 @@ _BLOCKED = (
             r"\s*[:：]?\s*(?:약\s*)?\d[\d,.]*(?![\d,.]|\s*(?:건|명|개|회|차|월|년|분기|일|시))"
             rf"|{_PAST}[^.!?\n]{{0,10}}(?:평가|고과)\s*(?:등급|결과|점수)?"
             rf"(?:은|는|이|가|에서|로|:)?\s*{_RATING}"
-            r"(?:였|이었|입니다|이다|을|를|\s*등급|[.!?]|$)"
+            r"(?:(?:였|이었)(?!던)|입니다|이다|[을를]\s*(?:받|유지|기록|얻)|\s*등급|[.!?]|$)"
         ),
         PAY_MESSAGE,
     ),
@@ -146,10 +146,11 @@ _NAME = re.compile(
     # 성만 적은 말. '이 과장', '전 대표', '한 팀장', '양 팀장'처럼 다른 뜻이 있는 성은 띄어 쓰면 빼지 않습니다.
     r"|(?<![0-9A-Za-z] )[김박최정강윤장임오권황송홍배백허조신서안유문손심곽민엄류노변][^\S\n]+"
     rf"(?=(?:{_SHORT_TITLE}|부?(?:대표|사장|원장|소장)|주임|매니저){_TITLE_END})"
-    r"|(?!이상무|[배정]차장)[김이박최정강윤장임오권황송홍배백허조신서안유문손심곽민엄류노변]"
-    rf"(?=(?:{_SHORT_TITLE}){_TITLE_END})"
+    r"|(?!이상무|이사장|[배정]차장)[김이박최정강윤장임오권황송홍배백허조신서안유문손심곽민엄류노변]"
+    rf"(?=(?:{_SHORT_TITLE}|대표|부?(?:사장|원장)|소장|주임|매니저){_TITLE_END})"
     r")"
 )
+# 뺀 자리에 잠시 넣는 표시입니다. _tidy()의 정규식에 나오는 \0은 _REMOVED_PHONE입니다.
 _REMOVED_NAME, _REMOVED_PHONE = "\1", "\0"
 # 빼고 나서 이것만 남은 문장에는 업무 내용이 없습니다('연락처는 …입니다', '박가상 과장입니다').
 _LEFTOVER = re.compile(  # 겹치는 낱말이 많아도 되돌아가지 않게 *+로 씁니다.
@@ -179,11 +180,13 @@ def _tidy(sentence):
     if _REMOVED_NAME not in sentence and _REMOVED_PHONE not in sentence:
         return sentence
     label = rf"(?:(?:{_PHONE_LABEL})\s*[:：]?\s*)?"
-    s = sentence.replace(_REMOVED_NAME, "")
+    # 공백이 길게 이어지면 아래 정규식이 느려져 먼저 줄입니다.
+    s = re.sub(r"[^\S\n]{2,}", " ", sentence.replace(_REMOVED_NAME, ""))
     s = re.sub(r"\0(?:\s*(?:[,/·]|및|와|과)?\s*\0)+", "\0", s)
     s = re.sub(rf"\s*[(\[]\s*{label}\0\s*[)\]]", "", s)
     s = re.sub(rf"\s*[,/·]\s*{label}\0(?=\s*[)\]])", "", s)
     s = re.sub(rf"([(\[])\s*{label}\0\s*[,/·]\s*", r"\1", s)
+    s = re.sub(rf"(\s*[,/·]\s*){label}\0\s*[,/·]\s*", r"\1", s)
     s = re.sub(
         rf"(?:(?:제|내|담당자?)\s+)?(?:{_PHONE_LABEL})(?:은|는)\s*\0(?:이고|이며|인데)\s*,?\s*",
         "",
@@ -199,18 +202,18 @@ def _without_personal(text):
     """이름과 전화번호를 뺀 글과 뺀 개수입니다. 뺀 것이 없는 줄은 그대로 둡니다."""
     marked, phones = _PHONE.subn(_REMOVED_PHONE, text)
     marked, names = _NAME.subn(_REMOVED_NAME, marked)
-    if not phones + names:
+    if not (phones or names):
         return text, 0, 0
     lines = []
     for line in marked.split("\n"):
-        if _REMOVED_NAME in line or _REMOVED_PHONE in line:
-            mark = m.group() if (m := LIST_MARK.match(line)) else ""
-            rest = re.split(r"(?<=[.!?])\s+", line[len(mark) :])
-            line = " ".join(filter(None, map(_tidy, rest)))
-            if not line:
-                continue
-            line = mark + line
-        lines.append(line)
+        if _REMOVED_NAME not in line and _REMOVED_PHONE not in line:
+            lines.append(line)
+            continue
+        mark = m.group() if (m := LIST_MARK.match(line)) else ""
+        sentences = re.split(r"(?<=[.!?])\s+", line[len(mark) :])
+        kept = " ".join(filter(None, map(_tidy, sentences)))
+        if kept:
+            lines.append(mark + kept)
     return "\n".join(lines).strip(), phones, names
 
 
