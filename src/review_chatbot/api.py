@@ -235,7 +235,7 @@ async def update(c: Command, req: Request, res: Response):
         raise HTTPException(400, s.notice or "민감정보를 제거하고 다시 입력하세요.")
     if code == "REDIRECT":
         raise HTTPException(
-            400, "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
+            400, s.notice or "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
         )
     return view(s, s.notice)
 
