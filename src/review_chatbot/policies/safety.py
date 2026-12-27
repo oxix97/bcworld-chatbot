@@ -305,9 +305,8 @@ _GREETING = re.compile(
 )
 
 
-def _request_message(sentence):
+def _request_message(s):
     """성과리뷰와 무관한 요청이면 안내 문구를, 아니면 None을 돌려줍니다."""
-    s = sentence
     if not _ASKING.search(s):
         return None
     if _RULES.search(s) and not _MAY_I_WRITE.search(s):
