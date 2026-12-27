@@ -9,6 +9,8 @@ from typing import NamedTuple
 from . import safety, shortfall
 from .grounding import _PERIOD, LIST_MARK, UNIT_PATTERN, normalized, token
 
+OTHERS_WORK = "다른 사람이 한 일의 수치입니다"
+
 
 class FactError(ValueError):
     """근거와 맞지 않는 글입니다. 이유와 함께 AI에 다시 쓰게 할 수 있습니다."""
@@ -236,7 +238,7 @@ def _check_quantities(text: str, source: str, downward: bool) -> None:
                 and not re.match(r"\s*(?:중|가운데)(?![가-힣])", sentence[q.end :])
                 and not any(_own(s, a.start, a.end, downward) for s, a, _ in same)
             ):
-                raise ValueError(f"다른 사람이 한 일의 수치입니다: {q}")
+                raise ValueError(f"{OTHERS_WORK}: {q}")
         before = words
     _check_goals(text, source)
     for word in re.findall(r"(?<![가-힣])(?:수십|수백|수천|절반)", text):

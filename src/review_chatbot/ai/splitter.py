@@ -11,7 +11,7 @@ from ..policies.grounding import (
 )
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
-from ..policies.safety import guard
+from ..policies.safety import _TITLE, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import formal, polite_sentence
 from .schemas import SplitCase, SplitResult
@@ -106,6 +106,10 @@ NOT_MODIFYING = (
 _TEAM_SUBJECT = r"(?:팀이|팀에서|팀은|팀원이|팀원들이)"
 _OTHER_SUBJECT_RE = re.compile(
     rf"(?:^|[\s,])(?:{OTHER_ACTOR}|{_TEAM_SUBJECT}(?=\s)){NOT_MODIFYING}"
+)
+# 평가자가 피평가자를 부를 때도 쓰는 주어입니다(#271). '책임이'는 직급이 아닌 뜻이 많아 뺍니다.
+_TITLE_SUBJECT_RE = re.compile(
+    rf"(?<![가-힣A-Za-z0-9])(?!책임[이은])(?:{_TITLE}|팀원|직원)님?(?:이|가|은|는|께서는?)(?=\s){NOT_MODIFYING}"
 )
 _OWN_SUBJECT = r"(?:내가|나는|제가|저는|본인이|피평가자(?:가|는|도))(?=\s)"
 _OWN_SUBJECT_RE = re.compile(rf"(?:^|[\s,]){_OWN_SUBJECT}")
@@ -298,6 +302,14 @@ def close_clauses(clauses: list[str], sentence: str) -> list[str]:
 def names_other(text: str) -> bool:
     """팀이나 다른 사람이 주어이면 참입니다. 꾸미는 말에만 나오면 거짓입니다."""
     return bool(_OTHER_SUBJECT_RE.search(text))
+
+
+def names_by_title(text: str) -> bool:
+    """피평가자를 밝히지 않고 직급을 주어로 적은 줄이 있으면 참입니다. 누구인지는 판단하지 않습니다(#271)."""
+    return any(
+        "피평가자" not in line and _TITLE_SUBJECT_RE.search(line)
+        for line in text.splitlines()
+    )
 
 
 def names_own(text: str) -> bool:
