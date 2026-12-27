@@ -29,6 +29,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  joinNotice,
   request,
   RequestPending,
   SessionExpired,
@@ -560,11 +561,17 @@ function PasteScreen({
             </div>
             <ul>
               <li>
-                계좌·연락처·이메일·식별번호 등 민감정보 패턴이 감지되면 정리
-                전에 막고, 해당 부분을 지운 뒤 다시 입력하도록 안내합니다.
+                직급 앞에 적은 이름과 전화번호는 빼고 정리하고, 몇 개를 뺐는지
+                알립니다.
               </li>
               <li>
-                실제 직원·거래처 정보는 넣지 말고 가상 사례만 입력하세요.{" "}
+                이메일·사번·주민번호·계좌, 연봉·과거 평가 결과, 대외비
+                단가·금액·계약이 있으면 정리 전에 막고, 해당 부분을 지운 뒤 다시
+                입력하도록 안내합니다.
+              </li>
+              <li>
+                모두 찾아내지는 못합니다. 실제 직원·거래처 정보는 넣지 말고 가상
+                사례만 입력하세요.{" "}
                 {sentTo
                   ? `${sentTo}에 전송됩니다.`
                   : "외부 모델로 전송하지 않습니다."}
@@ -2105,7 +2112,11 @@ function App() {
   function proceedToChat(targetKey = "성과 1") {
     go(targetKey in entries ? targetKey : "성과 1", "chat");
   }
-  async function analyzeTasks(slots: string[], from: Data | null = data ?? null) {
+  async function analyzeTasks(
+    slots: string[],
+    from: Data | null = data ?? null,
+    removed?: string,
+  ) {
     if (!slots.length || !from) return;
     const failures: string[] = [];
     // 묶은 업무는 하나씩 분석합니다. 운영 API가 아직 pending_works를 주지 않으면 대표 업무만 분석합니다.
@@ -2139,7 +2150,7 @@ function App() {
     }
     setAnalyzing("");
     lock(false);
-    if (failures.length) msg(failures.join(" "));
+    if (failures.length) msg(joinNotice(removed, ...failures));
   }
   async function analyzeChanged(d: Data, id: string) {
     const slot = d.imports.find((item) => item.id === id)?.slot;
@@ -2255,15 +2266,19 @@ function App() {
         choose("성과 1");
         write(d.review.entries["성과 1"].body);
         modeTo("classify");
+        msg(joinNotice(d.notice));
         unanalyzed = d.pending_analysis ?? [];
         imported = d;
       } else {
         const reply = d.review.entries["성과 1"].turns.at(-1)?.reply;
         msg(
-          reply ||
-            (downward
-              ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."
-              : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."),
+          joinNotice(
+            d.notice,
+            reply ||
+              (downward
+                ? "메모에서 피평가자가 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."
+                : "메모에서 직접 수행한 업무를 찾지 못했습니다. 내용을 보완해 다시 시도해 주세요."),
+          ),
         );
       }
     } catch (err) {
@@ -2273,7 +2288,7 @@ function App() {
       submittingRef.current = false;
       lock(false);
     }
-    await analyzeTasks(unanalyzed, imported);
+    await analyzeTasks(unanalyzed, imported, imported?.notice);
   }
   async function act(
     op: string,
@@ -2323,6 +2338,7 @@ function App() {
         else go(k, "final");
         msg(k + " 확정을 완료했습니다.");
       } else if (home || (op === "link" && k !== key)) go(k);
+      if (d.notice) msg(d.notice);
       return d;
     } catch (err) {
       if (err instanceof SessionExpired) setExpired(true);
@@ -2358,7 +2374,12 @@ function App() {
   async function submitReference(text: string) {
     const d = await act("reference", text);
     if (d)
-      msg(text ? "1차 의견을 참고 자료로 넣었습니다." : "1차 의견을 지웠습니다.");
+      msg(
+        joinNotice(
+          d.notice,
+          text ? "1차 의견을 참고 자료로 넣었습니다." : "1차 의견을 지웠습니다.",
+        ),
+      );
   }
   async function copy(t: string) {
     try {
