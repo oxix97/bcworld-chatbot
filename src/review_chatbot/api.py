@@ -128,8 +128,9 @@ def current(req, res, reset=False):
     return s
 
 
-def view(s):
+def view(s, notice=""):
     return {
+        "notice": notice,
         "review": s.r,
         "role_change_allowed": s.r.role_change_allowed,
         "stage": s.r.user.evaluation_type,
@@ -231,12 +232,12 @@ async def update(c: Command, req: Request, res: Response):
     finally:
         pending.discard(sid)
     if code == "MASK":
-        raise HTTPException(400, "민감정보를 제거하고 다시 입력하세요.")
+        raise HTTPException(400, s.notice or "민감정보를 제거하고 다시 입력하세요.")
     if code == "REDIRECT":
         raise HTTPException(
             400, "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다."
         )
-    return view(s)
+    return view(s, s.notice)
 
 
 dist = Path(__file__).resolve().parents[2] / "web/dist"
