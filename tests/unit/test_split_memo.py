@@ -705,6 +705,7 @@ FIXED = "- 안내문 정비: 제가 안내문을 고침"
         (f"올해 목표:\n- 목표 1: 안내 개선\n- 목표 2: 점검\n{CHECKED}", "올해"),
         (f"[올해 목표]\n목표 1: 안내 개선\n목표 2: 점검\n{CHECKED}", "올해"),
         (f"하반기 업무 기록\n[올해 목표]\n{CHECKED}", "하반기"),
+        (f"올해 목표:\n- 목표 1: 안내 개선\n하반기 업무 기록\n{CHECKED}", "올해 하반기"),
         (f"하반기 업무 기록\n[올해 목표 A] 안내 개선\n{CHECKED}", "하반기"),
         (f"{CHECKED}\n  하반기 목표: 안내 개선\n{FIXED}", "하반기"),
     ],
@@ -730,6 +731,9 @@ def test_period_in_the_title_above_a_task_is_grounded(memo, period):
         f"하반기 목표: 안내\n{FIXED}\n목표: 점검\n{CHECKED}",
         f"[하반기 목표 A] 안내\n{FIXED}\n[목표 B] 점검\n{CHECKED}",
         f"[하반기 목표]\n{FIXED}\n[목표 B]\n{CHECKED}",
+        f"{FIXED}\n  - [하반기 목표]\n{CHECKED}",
+        f"{FIXED}\n  - 하반기 목표:\n    문의 감소\n{CHECKED}",
+        f"- 하반기 목표:\n  - 안내 개선\n{FIXED}\n- 상반기 목표: 점검\n{CHECKED}",
         f"하반기 목표: 안내\n{FIXED}\n- \n상반기 목표: 점검\n{CHECKED}",
         f"{CHECKED}\n하반기 목표: 안내\n- \n{FIXED}",
         f"{CHECKED}\n하반기\n- \n{FIXED}",
@@ -764,6 +768,14 @@ def test_goal_period_covers_works_the_mock_would_skip(goal, work):
     case = SplitCase(title="점검", situation="올해 점검", source_quote=work)
     result = SplitResult(cases=[case])
     memo = f"{goal}\n{work}\n안내문을 새로 작성함"
+    assert validate_split_result(result, memo, ai_written=True) is result
+
+
+def test_goal_period_covers_a_quote_of_only_the_detail_line():
+    quote = "누락 3건을 찾음"
+    case = SplitCase(title="신청서 점검", situation="올해 점검", source_quote=quote)
+    result = SplitResult(cases=[case])
+    memo = f"올해 목표: 안내 개선\n{CHECKED}\n  {quote}"
     assert validate_split_result(result, memo, ai_written=True) is result
 
 
