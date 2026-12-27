@@ -817,7 +817,7 @@ def heading_periods(source_text: str, quote: str) -> str:
         goal = _split_goal_line(line)[0]
         if in_quote(line):
             found |= above | group
-        elif goal == "":
+        elif goal == "" and not _BULLET_RE.match(line):
             # '올해 목표:'만 적은 줄은 그 아래에 나눠 적은 목표를 묶는 제목입니다.
             group = _goal_periods(line)
         elif not (
