@@ -1,6 +1,7 @@
 """금지 정보를 빼거나 막는 동작을 API와 외부 요청에서 확인합니다. 사례는 모두 가상입니다(#240)."""
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -249,3 +250,28 @@ def test_answer_kept_without_a_draft_has_no_removed_value():
     kept = [t for x in service.r.experiences.values() for t in (*x.said, *x.unread)]
     assert LEFT in kept
     assert not any(v in text for text in (*kept, service.r.model_dump_json()) for v in VALUES)
+
+
+def test_every_screen_shows_the_notice():
+    """화면을 옮기며 안내를 지운 뒤에 표시해야 합니다. 1차 의견과 붙여넣기는 기존 안내 앞에 붙입니다."""
+    main = (Path(__file__).resolve().parents[2] / "web/src/main.tsx").read_text(encoding="utf-8")
+    act = main[main.index("async function act(") : main.index("async function linkAll(")]
+    shown = act.index("if (d.notice) msg(d.notice);")
+    assert act.index('msg(k + " 확정을 완료했습니다.");') < shown < act.index("} catch (err)")
+    first_opinion = main[main.index("async function submitReference(") :]
+    assert "joinNotice(\n          d.notice," in first_opinion[: first_opinion.index("async function copy(")]
+    memo = main[main.index("async function importMemo(") : main.index("async function act(")]
+    assert memo.count("d.notice") == 2
+    assert "await analyzeTasks(unanalyzed, imported, imported?.notice);" in memo
+
+
+def test_paste_card_tells_what_is_removed_and_what_is_blocked():
+    main = (Path(__file__).resolve().parents[2] / "web/src/main.tsx").read_text(encoding="utf-8")
+    start = main.index("<strong>개인정보 입력 주의</strong>")
+    card = " ".join(main[start : main.index("</section>", start)].split())
+    for copy in (
+        "직급 앞에 적은 이름과 전화번호는 빼고 정리하고, 몇 개를 뺐는지 알립니다.",
+        "이메일·사번·주민번호·계좌, 연봉·과거 평가 결과, 대외비 단가·금액·계약이 있으면 정리 전에 막고",
+        "모두 찾아내지는 못합니다.",
+    ):
+        assert copy in card
