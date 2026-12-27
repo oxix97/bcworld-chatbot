@@ -246,7 +246,7 @@ def test_answer_kept_without_a_draft_has_no_removed_value():
     service, _ = live(bad, bad)
     assert service.run(KEY, text=SAID) == "PARTIAL"
     assert service.r.entries[KEY].turns[-1].message == LEFT
-    assert service.notice == LEAD + "전화번호 1개, 이름 1개" + TAIL
+    assert service.notice == BOTH
     kept = [t for x in service.r.experiences.values() for t in (*x.said, *x.unread)]
     assert LEFT in kept
     assert not any(v in text for text in (*kept, service.r.model_dump_json()) for v in VALUES)
