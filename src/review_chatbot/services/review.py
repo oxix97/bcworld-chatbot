@@ -55,6 +55,8 @@ SECTION_MESSAGE = (
     "묶은 업무의 제목 줄은 순서대로 그대로 두고, 제목 아래에 그 업무의 내용만 적어 주세요."
     " 업무를 빼려면 업무별 분류 화면에서 ‘묶음에서 빼기’를 누르세요."
 )
+# 사용자가 글을 적어 보내는 요청입니다.
+SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution")
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
 CONFLICT_REPLY = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
 
@@ -178,6 +180,8 @@ class ReviewService:
     def __init__(self, r=None, client: AIClient | None = None):
         self.r = r or Review()
         self.ai = client or MockAIClient()
+        # 마지막 요청에서 뺀 것이나 막은 이유를 알리는 안내입니다.
+        self.notice = ""
 
     @property
     def downward(self) -> bool:
@@ -358,6 +362,7 @@ class ReviewService:
                 self.change(k, "link", "", rows[k]["source"])
 
     def run(self, k, op="chat", text="", source=""):
+        self.notice = ""
         if op == "role":
             if text not in WRITING_ROLES:
                 raise ValueError("팀원 또는 직책자 작성 역할을 선택하세요.")
@@ -374,19 +379,16 @@ class ReviewService:
         if op in ("goal", "contribution"):
             # 줄바꿈이나 공백으로 나눈 번호도 걸러지도록 정리한 뒤 검사합니다.
             text = " ".join(text.split())
-        if op in ("reference", "goal", "contribution") and (
-            code := safety.guard(text)
-        ):
+        if op == "import" and not text.strip():
+            raise ValueError("정리할 실적 메모를 입력하세요.")
+        if op in ("chat", "edit") and not text.strip():
+            return
+        if op == "revise" and (code := safety.guard(text)):
             return code
-        if op == "import":
-            if not text.strip():
-                raise ValueError("정리할 실적 메모를 입력하세요.")
-            if code := safety.guard(text):
-                return code
-        if op in ("chat", "edit", "revise"):
-            if op != "revise" and not text.strip():
-                return
-            if code := safety.guard(text):
+        if op in SCREENED:
+            # 여기서부터는 뺀 글만 씁니다. 기록, 초안, 외부 요청에 뺀 값이 남지 않습니다(#240).
+            text, code, self.notice = safety.screen(text, downward=self.downward)
+            if code:
                 return code
         if (
             op in ("chat", "edit", "import", "contribution")

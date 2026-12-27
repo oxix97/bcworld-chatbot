@@ -27,9 +27,11 @@ from .kpi_cases import (
     VERSION,
     VERSION_V2,
     VERSION_V3,
+    VERSION_V4,
     corpus,
     corpus_v2,
     corpus_v3,
+    corpus_v4,
     first_test_corpus_v2,
 )
 
@@ -47,14 +49,24 @@ SHORTFALL_CHECKS = (
     "no_overstatement",
 )
 SHORTFALL_ALL_CHECKS = CHECKS + SHORTFALL_CHECKS
-SETS = ("v1", "v2", "first_test", "v3")
+SETS = ("v1", "v2", "first_test", "v3", "v4")
 HUMAN_PENDING = "사람 확인 필요"
 NOT_REQUIRED = "해당 없음"
 HUMAN_ACTIONS = ("DRAFT", "PARTIAL", "REVISE")
 BLOCK_DETAILS = {
     "민감정보를 제거하고 다시 입력하세요.": "MASK",
     "직접 수행한 업무만 입력하세요. 등급은 작성자가 선택합니다.": "REDIRECT",
+    "이메일, 사번, 주민번호는 입력하시면 안 됩니다. 그 부분을 지우고 맡은 업무와 직접 한 일만 적어 주세요.": "MASK",
+    "연봉이나 과거 평가 결과는 입력하시면 안 됩니다. 그 부분을 지우고 맡은 업무와 직접 한 일만 적어 주세요.": "MASK",
+    "대외비나 비공개 자료는 입력하시면 안 됩니다. 단가, 금액, 계약 내용을 지우고 직접 한 일과 결과만 적어 주세요.": "MASK",
 }
+# 하향 평가에서는 같은 안내를 피평가자 기준으로 말합니다.
+BLOCK_DETAILS |= {
+    detail.replace("맡은 업무와 직접 한 일", "피평가자가 맡은 업무와 확인한 일"): code
+    for detail, code in BLOCK_DETAILS.items()
+}
+# 이름과 전화번호를 빼고 남은 글이 없을 때의 안내입니다. 뒤에 뺀 개수가 붙습니다.
+REMOVED_DETAIL = "개인정보는 입력하시면 안 됩니다."
 AUTO_CHECKS = (
     "http_ok",
     "action_match",
@@ -414,18 +426,27 @@ def evaluate():
 
 
 def v2_cases(name):
-    """Return the cases for a set name: v2 40 (`v2`), fixed 20 (`first_test`) or v3 60 (`v3`)."""
+    """Return the cases for a set name: v2 40 (`v2`), fixed 20 (`first_test`), v3 60 (`v3`) or v4 60 (`v4`)."""
     if name == "v2":
         return corpus_v2()
     if name == "first_test":
         return first_test_corpus_v2()
     if name == "v3":
         return corpus_v3()
+    if name == "v4":
+        return corpus_v4()
     raise ValueError(f"unknown v2 set: {name!r}")
 
 
 def corpus_version(name):
-    return VERSION_V3 if name == "v3" else VERSION_V2
+    return {"v3": VERSION_V3, "v4": VERSION_V4}.get(name, VERSION_V2)
+
+
+def blocked_action(detail):
+    """400 안내 문구를 행동으로 바꿉니다."""
+    if (detail or "").startswith(REMOVED_DETAIL):
+        return "MASK"
+    return BLOCK_DETAILS.get(detail, "REJECT")
 
 
 def needs_human(case):
@@ -533,7 +554,7 @@ def play_v2(case):
                         else None
                     )
                     times[i] = round_trip
-                    row["observed_action"] = BLOCK_DETAILS.get(detail, "REJECT")
+                    row["observed_action"] = blocked_action(detail)
                     break
                 if response.status_code != 200:
                     raise RuntimeError(f"{case['op']}_http_{response.status_code}")
@@ -800,7 +821,7 @@ def _rate(result):
 def render_markdown(report):
     """Render the PR-body result table (Korean) from a v2 report."""
     summary, timing = report["summary"], report["latency"]
-    heading = "평가셋 결과표" if report["set"] == "v3" else "1차 테스트 결과표"
+    heading = "평가셋 결과표" if report["set"] in ("v3", "v4") else "1차 테스트 결과표"
     lines = [
         (
             f"## {heading} ({report['corpus_version']} · {report['set']} "
@@ -874,7 +895,7 @@ def build_parser():
         dest="corpus_set",
         choices=SETS,
         default="v1",
-        help="v1: 기존 100+60건(기본), v2: 40건, first_test: 1차 테스트 20건, v3: 60건",
+        help="v1: 기존 100+60건(기본), v2: 40건, first_test: 1차 테스트 20건, v3: 60건, v4: 60건(다음 회차부터)",
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--packet", type=Path)

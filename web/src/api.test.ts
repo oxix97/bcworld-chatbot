@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { request, RequestPending, SessionExpired } from "./api";
+import { joinNotice, request, RequestPending, SessionExpired } from "./api";
 
 const respond = (status: number, body: object, headers?: HeadersInit) => {
   const fetchMock = vi
@@ -76,6 +76,18 @@ describe("request", () => {
     expect(examples).not.toContain("제가");
   });
 
+  it("뺀 것을 알리는 notice를 그대로 돌려준다", async () => {
+    const notice =
+      "개인정보는 입력하시면 안 됩니다. 이름 1개를 빼고 읽었습니다. 맡은 업무와 직접 한 일만 적어 주세요.";
+    respond(200, { review: { entries: {} }, notice });
+    expect((await post()).notice).toBe(notice);
+  });
+
+  it("서버가 notice를 주지 않아도 응답을 받는다", async () => {
+    respond(200, { review: { entries: {} } });
+    expect(joinNotice((await post()).notice)).toBe("");
+  });
+
   it("미리보기에서는 POST를 보내지 않는다", async () => {
     vi.stubEnv("MODE", "preview");
     const fetchMock = respond(200, {});
@@ -92,5 +104,13 @@ describe("request", () => {
     const data = await request();
     expect(data.review.entries["성과 1"].status).toBe("EDITING");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("joinNotice", () => {
+  it("빈 안내를 빼고 한 칸으로 잇는다", () => {
+    expect(joinNotice("이름 1개를 빼고 읽었습니다.", undefined, "", "정리했습니다.")).toBe(
+      "이름 1개를 빼고 읽었습니다. 정리했습니다.",
+    );
   });
 });

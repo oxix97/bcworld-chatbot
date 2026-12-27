@@ -626,7 +626,7 @@ def test_paste_demo_example_imports_cleanly_via_api():
         json={
             "key": P[0],
             "op": "import",
-            "text": "- 가상 업무: 연락처 010-1234-5678로 안내함",
+            "text": "- 가상 업무: sample@virtual.invalid로 안내함",
             "source": "",
         },
     )

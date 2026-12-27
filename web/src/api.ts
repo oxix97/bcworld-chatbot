@@ -136,7 +136,11 @@ export type Data = {
   pending_works?: string[];
   draft_segments: Record<string, DraftSegment[] | null>;
   overall_scope: OverallScope | null;
+  // 이번 요청에서 빼고 읽은 것을 알리는 안내입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  notice?: string;
 };
+export const joinNotice = (...parts: (string | undefined)[]) =>
+  parts.filter(Boolean).join(" ");
 export class SessionExpired extends Error {}
 export class RequestPending extends Error {}
 

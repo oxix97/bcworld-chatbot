@@ -85,7 +85,7 @@ def test_sheet_blocks_outside_requests_and_keys_progress_by_packet():
 
 @needs_node
 def test_exported_reviews_pass_the_existing_gate(kpi):
-    report, packet = kpi.evaluate_v2("v3")
+    report, packet = kpi.evaluate_v2("v4")
     html = sheet(kpi, packet)
     data = json.loads(script(html, "packet-data"))
     answers = {
