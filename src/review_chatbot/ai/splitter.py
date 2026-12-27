@@ -61,6 +61,8 @@ _HEADER_VERB_RE = re.compile(
 _HEADER_SUFFIX_RE = re.compile(
     r"(?:메모|목록|기록|정리|일지|보고|보고서|요약|내역|현황|실적)[.]?$"
 )
+# 제목 줄이 아닌 문장의 끝입니다('안내문을 고침', '연차를 사용함'). '개요', '모음'은 제목에 씁니다.
+_SENTENCE_END_RE = re.compile(r"(?:[다함됨침김림]|(?<!개)요|(?<!모)[음임])[.!]?$")
 _COLON_RE = re.compile(r"^([^:\n]{2,40}):\s*(.+)$", re.DOTALL)
 # 주제 조사 '은·는'과 꾸미는 어미('찾는 자료'·'받은 신청서', #221)를 끝 글자로 가립니다.
 # 받침 뒤의 '는'은 늘 어미이고, 나머지는 표에 있는 말만 어미로 봅니다.
@@ -786,6 +788,24 @@ def _quote_in_source(quote: str, source_text: str) -> bool:
     return bool(lines) and all(line in norm_source for line in lines)
 
 
+def title_periods(source_text: str, quote: str) -> str:
+    """업무 위의 제목 줄에 적은 기간입니다. 다음 제목이 나올 때까지 그 아래 업무에 해당합니다(#276)."""
+    quoted = [_collapse_ws(line) for line in quote.splitlines() if line.strip()]
+    above: set[str] = set()
+    found: set[str] = set()
+    for line in filter(None, map(_collapse_ws, source_text.splitlines())):
+        if any(line in q or q in line for q in quoted):
+            found |= above
+        elif not (
+            _BULLET_RE.match(line)
+            or ":" in line.rstrip(":")
+            or _is_non_work(line)
+            or _SENTENCE_END_RE.search(line)
+        ):
+            above = ai_grounding.periods(line) or above
+    return " ".join(sorted(found))
+
+
 def _numeric_part(value: str) -> str:
     return value[: len(value) - len(grounding_unit(value))] if grounding_unit(value) else value
 
@@ -906,8 +926,9 @@ def validate_split_result(
             if part
         ]
         if ai_written:
+            facts = f"{title_periods(source_text, case.source_quote)}\n{case.source_quote}"
             for part in written:
-                ai_grounding.check_facts(part, case.source_quote, downward=downward)
+                ai_grounding.check_facts(part, facts, downward=downward)
             ai_grounding.check_goal_fields(
                 case.goal, case.actual, case.unit, case.source_quote
             )

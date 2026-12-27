@@ -334,8 +334,8 @@ def _achievement_rates(source: str) -> list[Decimal]:
 
 
 def _check_periods(text: str, source: str) -> None:
-    known = _periods(source)
-    if extra := _periods(text) - known:
+    known = periods(source)
+    if extra := periods(text) - known:
         raise ValueError(f"입력하지 않은 기간입니다: {', '.join(sorted(extra))}")
 
 
@@ -350,7 +350,7 @@ _SAME_PERIOD = {
 }  # fmt: skip
 
 
-def _periods(text: str) -> set[str]:
+def periods(text: str) -> set[str]:
     text = _plain(text)
     found = [token(m[0]) for p in (_PERIOD, _MORE_PERIODS) for m in p.finditer(text)]
     # '주 1회'와 '매주 1회'는 같은 말입니다.
