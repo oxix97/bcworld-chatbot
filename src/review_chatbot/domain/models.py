@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..ai.schemas import Analysis
+from ..ai.schemas import Analysis, MemoUnit, WorkItem
 from .enums import Action, EvidenceSource, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
@@ -79,6 +79,13 @@ class Experience(Model):
     # 응답과 로그에 넣지 않습니다(#231).
     said: list[str] = Field(default_factory=list, exclude=True)
     unread: list[str] = Field(default_factory=list, exclude=True)
+    # 메모의 목표 아래에 적은 원문입니다. 비어 있지 않으면 목표 단위 성과입니다(#289).
+    # 이때 said는 [*원문 단위(번호 순서), 기간, *답]입니다.
+    memo_units: list[MemoUnit] = Field(default_factory=list, exclude=True)
+    # AI가 준 번호 그대로입니다. 읽을 때는 goal_items.used를 씁니다.
+    items: list[WorkItem] = Field(default_factory=list, exclude=True)
+    # 목표 미달을 적은 원문 번호입니다. 없으면 0입니다.
+    short_number: int = Field(default=0, exclude=True)
     # Mock이 읽은 본인의 맡은 업무 문장입니다. 값은 목표 미달 문장의 업무 이름으로 쓰는지입니다(#268).
     duties: dict[str, bool] = Field(default_factory=dict, exclude=True)
 

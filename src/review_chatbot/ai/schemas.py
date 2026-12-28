@@ -37,6 +37,39 @@ class Analysis(BaseModel):
     contribution: str = ""
 
 
+class WorkItem(BaseModel):
+    """원문 단위 하나에서 정리한 세부 실적입니다(#289)."""
+
+    number: int
+    action: str
+    result: str
+    team_action: str
+    achievement: str
+    comment: str
+    unfinished: bool
+
+
+class GoalAnalysis(BaseModel):
+    """목표 하나의 원문을 번호마다 정리한 AI의 답입니다(#289)."""
+
+    items: list[WorkItem]
+    situation: str
+    short_number: int  # 목표 미달을 적은 원문 번호입니다. 없으면 0입니다.
+    goal: str
+    actual: str
+    unit: str
+    cause: str
+    response: str
+    empty_response: bool
+    plan: str
+    contribution: str
+    title: str
+    competencies: dict[str, CompetencyNote]
+    feedback: str
+    conflict: bool
+    reject: bool
+
+
 class Message(BaseModel):
     body: str = Field(min_length=1)
 
