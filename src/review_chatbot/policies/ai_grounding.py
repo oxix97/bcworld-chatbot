@@ -582,6 +582,10 @@ Fields = list[tuple[str, Quantity]]
 _FIX = r"(?:정정|수정(?:합니다|할게요|해\s*주)|변경(?:합니다|할게요|해\s*주)|바꿔\s*주|고쳐\s*주)(?!셨|었|신)"
 _FIX_TO = re.compile(rf"\s*(?:(?:으로|로)\s*{_FIX}|(?:이|가)?\s*맞(?:습니다|아요))")
 _NOT = r"\s*(?:이|가|은|는)?\s*아니(?:라|고)\s*"
+# '4건으로 정정합니다'에서 _FIX_TO 뒤에 남는 끝말입니다.
+_FIX_END = re.compile(
+    r"\s*(?:합니다|할게요|하겠습니다|해\s*주세요|하고|하며|했고|세요|입니다|이에요|예요|이었습니다|였습니다)"
+)
 _ROLE_FIX = re.compile(
     rf"(?P<old>주도|총괄|전담|리드)(?:(?:한\s*(?:것|게|건))?{_NOT}|했다기보다는?\s*)"
 )
@@ -614,6 +618,11 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             between = sentence[old.end : new.start] if old else ""
             label = _label(sentence[: new.start])
             written = sentence[new.start : new.end]
+            # 반영한 정정 구절은 근거에 남기지 않아야 다음 정정이 옛 수치를 하나로 고릅니다.
+            end = new.end
+            for tail in (_FIX_TO, _FIX_END):
+                if m := tail.match(sentence, end):
+                    end = m.end()
             if old and (
                 re.fullmatch(_NOT, between)
                 or (
@@ -623,7 +632,7 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             ):
                 label = _label(sentence[: old.start])
                 if _replace(said, label, old, new, written):
-                    removed.append((old.start, new.start))
+                    removed.append((old.start, end))
             elif i + 1 < len(found) and re.fullmatch(
                 _NOT, sentence[new.end : found[i + 1].start]
             ):
@@ -631,11 +640,16 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             elif _FIX_TO.match(sentence, new.end) or _renumbered(
                 old_fields, new_fields, label, new
             ):
-                _replace(said, label, None if label else _dropped(old_fields, new_fields, new), new, written)
+                gone = None if label else _dropped(old_fields, new_fields, new)
+                if _replace(said, label, gone, new, written):
+                    removed.append((new.start, end))
         for start, end in reversed(removed):
             sentence = sentence[:start] + sentence[end:]
-        kept.append(sentence)
-    return [*said, " ".join(kept)]
+        # 정정만 적은 문장은 항목 이름밖에 남지 않아 버립니다.
+        if not removed or len(_words(sentence)) > 1:
+            kept.append(sentence)
+    rest = " ".join(kept)
+    return [*said, rest] if rest else said
 
 
 def _drop_role(text: str, role: str, downward: bool) -> str:
