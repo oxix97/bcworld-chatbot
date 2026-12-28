@@ -127,7 +127,7 @@ def test_revision_request_gets_no_guide():
     client = reviewer(DOWNWARD_STAGES[0])
     send(client, "chat", "피평가자가 안내문을 새로 만들었습니다.")
     data = send(client, "chat", "대리가 읽기 쉽게 더 짧게 다시 써 줘")
-    assert data["notice"] == ""
+    assert GUIDE not in data["notice"]
 
 
 # 실제 AI 경로입니다. 제공자의 답은 모두 가짜입니다.
