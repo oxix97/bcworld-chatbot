@@ -367,7 +367,13 @@ def live(*answers):
 
 
 def imported(goals, *answers):
-    memo = "\n".join([f"목표: {g}" for g in dict.fromkeys(goals) if g] + list(LINES))
+    # 목표가 없는 업무 줄은 목표 줄보다 위에 둡니다. 아래에 두면 그 목표가 채워집니다(#287).
+    lines = list(zip(goals, LINES, strict=True))
+    memo = "\n".join(
+        [line for goal, line in lines if not goal]
+        + [f"목표: {g}" for g in dict.fromkeys(goals) if g]
+        + [line for goal, line in lines if goal]
+    )
     cases = [case(i, goal) for i, goal in enumerate(goals)]
     s, sent = live({"cases": cases, "reject": False}, *answers)
     s.run(P[0], "import", memo)
@@ -523,3 +529,19 @@ def test_web_can_group_works():
         "pending_works",
     ):
         assert text in MAIN, text
+
+
+def test_ai_import_fills_missing_goal_from_the_goal_line():
+    cases = [case(0, GOAL), case(1), case(2, NAMES[2])]
+    s, _ = live({"cases": cases, "reject": False})
+    s.run(P[0], "import", "\n".join([f"올해 목표: {GOAL}", *LINES]))
+    assert titles(s, P[0]) == list(NAMES)
+    assert {x.goal_name for x in s.works(P[0])} == {GOAL}
+
+
+def test_ai_import_keeps_the_goal_the_ai_chose():
+    cases = [case(0, GOAL), case(1, "안내 개선"), case(2)]
+    s, _ = live({"cases": cases, "reject": False})
+    s.run(P[0], "import", "\n".join([f"목표: {GOAL}", *LINES[:2], "목표: 안내 개선", LINES[2]]))
+    assert titles(s, P[0]) == [NAMES[0]]
+    assert titles(s, P[1]) == [NAMES[1], NAMES[2]]
