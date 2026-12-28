@@ -958,6 +958,10 @@ def _check_field_grounding(
             raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
+class NoWorkError(ValueError):
+    """메모에 실제로 수행한 업무가 없다는 답입니다."""
+
+
 def validate_split_result(
     result: SplitResult,
     source_text: str,
@@ -970,7 +974,7 @@ def validate_split_result(
     downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
     ai_written=True면 바꿔 쓴 문장을 받는 AI용 사실 검사를 씁니다(#230)."""
     if result.reject:
-        raise ValueError("실제로 수행한 업무를 입력하세요.")
+        raise NoWorkError("실제로 수행한 업무를 입력하세요.")
 
     for case in result.cases:
         if not _quote_in_source(case.source_quote, source_text):

@@ -15,6 +15,8 @@ OTHERS_WORK = "다른 사람이 한 일의 수치입니다"
 class FactError(ValueError):
     """근거와 맞지 않는 글입니다. 이유와 함께 AI에 다시 쓰게 할 수 있습니다."""
 
+    number = 0  # 목표 단위 성과에서 막힌 문장의 원문 번호입니다. AI에만 알립니다(#289).
+
     def __init__(self, reason: str, text: str = ""):
         super().__init__(reason)
         self.text = text
