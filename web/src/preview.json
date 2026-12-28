@@ -221,6 +221,10 @@
     "Integrity": null
   },
   "imports": [],
+  "missing_items": {
+    "성과 1": [],
+    "성과 2": []
+  },
   "pending_analysis": [],
   "pending_works": [],
   "draft_segments": {

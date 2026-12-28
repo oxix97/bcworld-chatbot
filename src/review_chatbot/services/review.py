@@ -494,7 +494,11 @@ class ReviewService:
                 if slot in P
                 else ""
             )
-            if slot not in P:
+            # 분석 전의 목표 단위 성과는 원문만 알아 무엇을 물을지 아직 모릅니다(#289).
+            waiting = bool(x.memo_units) and x.analysis is None
+            if waiting:
+                expected_questions = 0
+            elif slot not in P:
                 expected_questions = evidence_policy.remaining_questions(
                     x,
                     None,
@@ -517,10 +521,13 @@ class ReviewService:
                         for field in evidence_policy.EVIDENCE_FIELDS
                         if getattr(x, field, "")
                     },
-                    "missing_fields": evidence_policy.missing_gaps(x, None, recs),
+                    "missing_fields": (
+                        [] if waiting else evidence_policy.missing_gaps(x, None, recs)
+                    ),
                     "source_quote": x.source_quote,
                     "expected_questions": expected_questions,
                     "is_shortfall": questions.is_shortfall(x),
+                    "items": goal_items.view(x, downward=self.downward) if x.memo_units else [],
                 }
             )
         return items
