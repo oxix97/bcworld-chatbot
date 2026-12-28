@@ -24,6 +24,7 @@ from .ai_grounding import (
     _words,
     check_facts,
     quantities,
+    user_text,
 )
 from .grounding import _PERIOD, LIST_MARK
 from .questions import is_shortfall, shortfall_values
@@ -120,12 +121,27 @@ def _short_numbers(x: Experience) -> set[int]:
     return numbers - {0}
 
 
-def reached(x: Experience, text: str, *, downward: bool = False) -> set[str]:
-    """미달을 적지 않은 원문 하나로 확인되는 목표 달성 문장입니다. 다른 원문의 미달과 견주지 않습니다."""
+def _missed(x: Experience) -> list[str]:
+    """목표에 못 미친 수치를 적은 글입니다. 목표 단위가 아니면 업무 전체의 글입니다."""
+    if x.memo_units:
+        return [x.said[n - 1] for n in _short_numbers(x)]
+    source = user_text(x)
+    rates = _achievement_rates(source)
+    return [source] if is_shortfall(x) or (rates and max(rates) < 100) else []
+
+
+def reached(
+    x: Experience, text: str, *, others: Iterable[Experience] = (), downward: bool = False
+) -> set[str]:
+    """미달을 적지 않은 원문 하나로 확인되는 목표 달성 문장입니다. 다른 원문의 미달과 견주지 않습니다.
+
+    others는 종합평가처럼 text의 근거로 함께 쓴 다른 업무입니다. 그 업무의 미달도 이룬 것으로 보지 않습니다."""
     claiming = [s for s in _sentences(text) if any(claim.search(s) for claim, _ in _CLAIMS)]
-    short = _short_numbers(x) if claiming else set()
-    if not short:
+    works = [x, *others] if claiming else []
+    missed_sources = [source for work in works for source in _missed(work)]
+    if not missed_sources:
         return set()
+    short = _short_numbers(x)
     written = {
         i.number: {
             sentence_key(s)
@@ -133,11 +149,11 @@ def reached(x: Experience, text: str, *, downward: bool = False) -> set[str]:
         }
         for i in used(x)
     }
-    goals = _cell(x.goal, x.unit) + [
-        q for n in short for s in _sentences(x.said[n - 1]) for q in _goals(s)
+    goals = [q for work in works for q in _cell(work.goal, work.unit)] + [
+        q for source in missed_sources for s in _sentences(source) for q in _goals(s)
     ]
     period = x.said[len(x.memo_units)]
-    missed = set[str]().union(*(_names(x.said[n - 1]) for n in short))
+    missed = set[str]().union(*map(_names, missed_sources))
     answers = [s for s in _answers(x) if not _names(s) & missed]
 
     def proved(sentence: str, n: int) -> bool:
@@ -165,8 +181,8 @@ def reached(x: Experience, text: str, *, downward: bool = False) -> set[str]:
                 return False
         return True
 
-    others = set(range(1, len(x.memo_units) + 1)) - short
-    return {s for s in claiming if any(proved(s, n) for n in others)}
+    rest = set(range(1, len(x.memo_units) + 1)) - short
+    return {s for s in claiming if any(proved(s, n) for n in rest)}
 
 
 # 초안
@@ -260,6 +276,26 @@ def draft(x: Experience, *, downward: bool = False) -> Draft:
     achievement, body = _compose(x, _texts(x, downward=downward))
     title = x.title or (x.analysis.title.strip() if x.analysis else "") or "업무 수행 내역"
     return Draft(title=title, achievement=achievement, body=body)
+
+
+def adds_answer(before: Experience, after: Experience, answer: str) -> bool:
+    """다시 분석한 문장에 앞에는 없던 답의 낱말이 있으면 참입니다. 말만 바꿔 쓴 답과 가립니다."""
+    old, new = (
+        _words(" ".join(t for i in used(x) for t in (i.achievement, i.comment)))
+        for x in (before, after)
+    )
+    return bool((new - old) & _words(answer))
+
+
+def facts(x: Experience) -> str:
+    """AI 수정에 보낼 근거입니다. 번호마다 서로 다른 실적입니다."""
+    works = [
+        f"{i.number}. {closed(i.team_action, i.action, i.result) or closed(i.achievement, i.comment)}"
+        for i in used(x)
+        if not i.unfinished
+    ]
+    shared = (shortfall.goal_actual_sentence(x), x.cause, x.response, x.plan, x.contribution)
+    return "\n".join((*works, *filter(None, shared)))
 
 
 # 빠진 것
