@@ -11,6 +11,11 @@
   "rewrites": [
     {
       "source": "/api/review",
+      "has": [{ "type": "host", "value": "bcworldchatbot.vercel.app" }],
+      "destination": "https://stockwellness.duckdns.org/bcworldchatbot-dev/api/review"
+    },
+    {
+      "source": "/api/review",
       "destination": "https://stockwellness.duckdns.org/bcworldchatbot/api/review"
     }
   ]
