@@ -376,7 +376,7 @@ def unused_lines(text: str, quotes: list[str]) -> list[str]:
     for i, line in enumerate(lines):
         body = _split_line(line)[1]
         plain = _BULLET_RE.sub("", body)
-        if not (
+        if (
             not body
             or _OFF_GOAL_HEAD_RE.fullmatch(plain)
             or _PERIOD_LINE_RE.fullmatch(plain)
@@ -386,5 +386,6 @@ def unused_lines(text: str, quotes: list[str]) -> list[str]:
             or _in_quote(_collapse_ws(body), quoted)
             or _in_quote(_collapse_ws(plain), quoted)
         ):
-            found.append(plain)
+            continue
+        found.append(plain)
     return found

@@ -137,11 +137,12 @@ def reached(
 
     others는 종합평가처럼 text의 근거로 함께 쓴 다른 업무입니다. 그 업무의 미달도 이룬 것으로 보지 않습니다."""
     claiming = [s for s in _sentences(text) if any(claim.search(s) for claim, _ in _CLAIMS)]
-    works = [x, *others] if claiming else []
+    if not claiming:
+        return set()
+    works = [x, *others]
     missed_sources = [source for work in works for source in _missed(work)]
     if not missed_sources:
         return set()
-    short = _short_numbers(x)
     written = {
         i.number: {
             sentence_key(s)
@@ -181,7 +182,7 @@ def reached(
                 return False
         return True
 
-    rest = set(range(1, len(x.memo_units) + 1)) - short
+    rest = set(range(1, len(x.memo_units) + 1)) - _short_numbers(x)
     return {s for s in claiming if any(proved(s, n) for n in rest)}
 
 

@@ -849,17 +849,13 @@ class ReviewService:
 
     def _check_items(self, x: Experience) -> None:
         """세부 실적의 글을 자기 원문하고만 대조해 다른 원문과 섞인 답을 찾습니다(#289)."""
-        texts = {
-            i.number: [i.action, i.result, i.team_action, i.achievement, i.comment]
-            for i in goal_items.used(x)
-        }
-        for number, written in texts.items():
-            source = goal_items.source_of(x, number)
-            for text in written:
+        for i in goal_items.used(x):
+            source = goal_items.source_of(x, i.number)
+            for text in (i.action, i.result, i.team_action, i.achievement, i.comment):
                 try:
                     self._validate(x, text, source, **self.checks())
                 except FactError as error:
-                    error.number = number
+                    error.number = i.number
                     raise
 
     def _clear_unusable(self, before: Experience, x: Experience, heard: str) -> None:
