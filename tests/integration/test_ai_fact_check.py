@@ -531,3 +531,120 @@ def test_downward_change_without_correction_is_asked():
     assert work(s).conflict
     s.run(P[0], text="누락은 9건으로 정정합니다.")
     assert not work(s).conflict and "9건" in s.r.entries[P[0]].achievement
+
+
+# 작업 1·2 리뷰에서 나온 입력입니다. 이름 끝의 번호는 리뷰 보고서의 번호입니다.
+MISSED = "제가 별자리 교실을 모집했습니다. 목표 50명 중 실제 35명만 신청했습니다."
+LED = {"action": "반납 기록 대조를 총괄했습니다."}
+
+
+def recruit(goal="50", actual="35", unit="명", own="별자리 교실을 모집했습니다.", **updates):
+    fields = {"action": own, "result": "", "achievement": "", "competencies": []}
+    fields |= {"goal": goal, "actual": actual, "unit": unit}
+    return answer(own, **(fields | updates))
+
+
+@pytest.mark.parametrize(
+    ("text", "result", "extra", "kept"),
+    [
+        ("5건으로 정정하고 안내문은 3부입니다.", "누락 5건을 찾았습니다. 안내문은 3부입니다.", {}, "3부"),
+        ("6월 누락은 5건으로 정정합니다.", "6월 누락 5건을 찾았습니다.", {}, "6월"),
+        ("7월이고 5건으로 정정합니다.", "7월에 누락 5건을 찾았습니다.", {}, "7월"),
+        ("5건으로 정정하고 제가 총괄했습니다.", "누락 5건을 찾았습니다.", LED, "총괄"),
+        # 수치 앞의 말이 항목 이름이 아니면 정정 구절과 함께 빼지 않습니다.
+        ("제가 총괄했고 7건이 아니라 5건입니다.", "누락 5건을 찾았습니다.", LED, "총괄"),
+    ],
+)
+def test_short_fact_next_to_a_correction_is_kept_1(text, result, extra, kept):
+    s, _ = live(counted(7), counted(5, result=result, achievement=result, **extra))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    assert s.r.entries[P[0]].achievement == result
+    assert any(kept in t for t in work(s).said)
+
+
+def test_change_told_as_a_trend_is_not_a_conflict_2():
+    cause, response = "홍보가 늦었습니다.", "추가 안내를 보냈습니다."
+    s, _ = live(recruit(), recruit(cause=cause), recruit(actual="40", cause=cause, response=response))
+    for t in (MISSED, "홍보가 늦었기 때문입니다.", "추가 안내를 보내 신청이 40명으로 늘었습니다."):
+        s.run(P[0], text=t)
+    x = work(s)
+    assert not x.conflict and (x.actual, x.response) == ("40", response)
+
+
+def test_number_moved_to_the_goal_is_not_a_conflict_2():
+    s, _ = live(recruit(goal="", actual="50"), recruit())
+    s.run(P[0], text="제가 별자리 교실을 50명 모집했습니다.")
+    s.run(P[0], text="50명은 목표이고 실제 신청은 35명입니다.")
+    x = work(s)
+    assert not x.conflict and (x.goal, x.actual) == ("50", "35")
+
+
+def test_same_amount_in_another_unit_is_not_a_conflict_2():
+    own = "안내판을 만들었습니다."
+    s, _ = live(recruit("5", "3", "만원", own), recruit("50000", "30000", "원", own))
+    s.run(P[0], text=f"제가 {own} 비용 목표 5만원 중 실제 3만원을 썼습니다.")
+    s.run(P[0], text="목표 5만원, 실제 3만원입니다.")
+    assert not work(s).conflict and work(s).actual == "30000"
+
+
+@pytest.mark.parametrize("text", ["9건입니다.", "누락은 9건이었습니다."])
+def test_same_reply_to_the_conflict_question_is_applied_3(text):
+    s, sent = live(counted(7), counted(9), counted(9))
+    for t in (COUNTED, text, text):
+        s.run(P[0], text=t)
+    assert len(sent) == 3 and not work(s).conflict
+    assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
+
+
+def test_other_fact_in_a_questioned_answer_is_kept_4():
+    both = "반납 기록을 대조했습니다. 안내문도 만들었습니다."
+    s, sent = live(counted(7), counted(9, action=both), counted(9, action=both))
+    for t in (COUNTED, "누락은 9건이었습니다. 안내문도 만들었습니다.", "9건으로 정정합니다."):
+        s.run(P[0], text=t)
+    said = "\n".join(work(s).said)
+    assert "안내문도 만들었습니다." in said and "9건이었습니다" not in said
+    assert "안내문도 만들었습니다." in sent[-1][0]["input"]
+
+
+def test_bare_reply_to_the_question_drops_the_old_number_5():
+    s, _ = live(counted(7), counted(9), counted(9))
+    for t in (COUNTED, "누락은 9건이었습니다.", "9건입니다."):
+        s.run(P[0], text=t)
+    assert "7건" not in " ".join(work(s).said)
+
+
+def test_item_name_does_not_stick_to_the_next_number_6():
+    def returned(n):
+        found = f"누락 {n}건을 찾았습니다. 2건은 반려했습니다."
+        return counted(n, result=found, achievement=found)
+
+    s, _ = live(counted(7), returned(5), returned(4))
+    for t in (COUNTED, "누락은 5건으로 정정하고 2건은 반려했습니다.", "누락은 4건으로 정정합니다."):
+        s.run(P[0], text=t)
+    said = " ".join(work(s).said)
+    assert "5건" not in said and "2건" in said
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "제가 찾은 것은 모두 9건이었습니다.",
+        "제가 9건을 찾았습니다.",
+        "누락은 9건이었습니다. 표기도 정정했습니다.",
+        "네 맞습니다. 누락은 9건이었습니다.",
+    ],
+    ids=["own-7a", "own-7b", "other-sentence-8a", "other-sentence-8b"],
+)
+def test_changed_number_is_asked_7_8(text):
+    s, _ = live(counted(7), counted(9))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    assert work(s).conflict and s.r.entries[P[0]].turns[-1].reply == CONFLICT
+
+
+def test_number_given_as_a_correction_is_not_asked_again_8():
+    s, _ = live(counted(7), counted(9))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text="누락은 9건으로 정정합니다. 다시 세어도 9건이었습니다.")
+    assert not work(s).conflict
