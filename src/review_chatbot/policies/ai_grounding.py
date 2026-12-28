@@ -591,6 +591,42 @@ _ROLE_FIX = re.compile(
 )
 
 
+def changed_without_correction(before, after, text: str) -> bool:
+    """정정한다는 말 없이 적은 수치로 AI가 앞의 수치를 바꿨는지 봅니다. 바꿨으면 먼저 물어야 합니다."""
+    if re.search(rf"{_FIX}|{_NOT}|맞(?:습니다|아요)", text):
+        return False
+    spoken = {q.value for q in quantities(text)}
+    for pair in ((before.goal, after.goal), (before.actual, after.actual)):
+        was, now = ({q.value for q in quantities(value)} for value in pair)
+        if was and now and was != now and now <= spoken:
+            return True
+
+    old_fields, new_fields = _field_quantities(before), _field_quantities(after)
+    written = {(q.value, q.unit) for _, q in new_fields}
+    left = {q.value for _, q in new_fields}
+    left |= {q.value for value in (after.goal, after.actual) for q in quantities(value)}
+    for sentence in _sentences(text):
+        # '2건으로 줄었습니다'는 앞 수치를 고친 말이 아니라 그 뒤의 변화입니다.
+        if _TREND.search(sentence):
+            continue
+        for q in quantities(sentence):
+            if (q.value, q.unit) not in written:
+                continue
+            label = _label(sentence[: q.start])
+            if _renumbered(old_fields, new_fields, label, q):
+                return True
+            gone = {
+                (old.value, name)
+                for name, old in old_fields
+                if old.unit == q.unit and old.value not in left
+            }
+            # '제가 안내문 9건을 만들었습니다'처럼 누가 다른 항목을 했다고 적으면 새 일입니다.
+            new_work = _ACTOR.search(sentence) and label not in {name for _, name in gone}
+            if len({value for value, _ in gone}) == 1 and not new_work:
+                return True
+    return False
+
+
 def said_after(before, after, text: str, *, downward: bool = False) -> list[str]:
     """이번 답을 더한 사용자의 글입니다. 정정한 옛 수치, 기간, 역할은 기준에서 뺍니다.
 
@@ -621,8 +657,8 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             # 반영한 정정 구절은 근거에 남기지 않아야 다음 정정이 옛 수치를 하나로 고릅니다.
             end = new.end
             for tail in (_FIX_TO, _FIX_END):
-                if m := tail.match(sentence, end):
-                    end = m.end()
+                if hit := tail.match(sentence, end):
+                    end = hit.end()
             if old and (
                 re.fullmatch(_NOT, between)
                 or (

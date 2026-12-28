@@ -38,7 +38,13 @@ from ..domain.models import (
 from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies import shortfall as shortfall_policy
-from ..policies.ai_grounding import OTHERS_WORK, FactError, said_after, user_text
+from ..policies.ai_grounding import (
+    OTHERS_WORK,
+    FactError,
+    changed_without_correction,
+    said_after,
+    user_text,
+)
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import (
     contains_result,
@@ -1316,6 +1322,17 @@ class ReviewService:
                     update={"said": [*x.said, *x.unread], "unread": []}
                 )
 
+                def extract() -> Experience:
+                    answer = self.ai.extract_evidence(
+                        known.model_copy(deep=True), heard, **self.stage_kw()
+                    )
+                    if not (known.conflict or answer.conflict) and changed_without_correction(
+                        known, answer, heard
+                    ):
+                        # AI가 충돌로 보지 않아도 어느 수치가 맞는지 먼저 묻습니다.
+                        return known.model_copy(deep=True, update={"conflict": True})
+                    return answer
+
                 def check_answer(answer: Experience) -> None:
                     if answer.conflict:
                         # 어느 수치가 맞는지 모르는 답은 근거에 더하지 않습니다.
@@ -1325,12 +1342,7 @@ class ReviewService:
                         unread = []
                     self._check_analysis(before, answer, said, unread)
 
-                x = self._ask(
-                    lambda: self.ai.extract_evidence(
-                        known.model_copy(deep=True), heard, **self.stage_kw()
-                    ),
-                    check_answer,
-                )
+                x = self._ask(extract, check_answer)
             else:
                 x = Experience.model_validate(
                     self.ai.extract_evidence(x, t, **self.stage_kw())
