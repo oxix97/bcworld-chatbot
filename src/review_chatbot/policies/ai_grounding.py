@@ -603,17 +603,22 @@ _ROLE_FIX = re.compile(
 
 def changed_without_correction(before, after, text: str) -> bool:
     """정정한다는 말 없이 적은 수치로 AI가 앞의 수치를 바꿨는지 봅니다. 바꿨으면 먼저 물어야 합니다."""
+    old_fields, new_fields = _field_quantities(before), _field_quantities(after)
+    cells = {(q.value, q.unit) for q in _goal_cells(after)}
+    written = {(q.value, q.unit) for _, q in new_fields}
+    left = {value for value, _ in written | cells}
+    known = {(q.value, q.unit) for q in [*(q for _, q in old_fields), *_goal_cells(before)]}
+    fresh = (written | cells) - known  # AI의 새 답에만 있는 수치입니다.
+
     sentences = _sentences(text)
-    # 정정한다고 적은 수치는 다른 문장에 되풀이해도 다시 묻지 않습니다.
-    fixed = {q.value for s in sentences if _CORRECTING.search(s) for q in quantities(s)}
-    # '2건으로 줄었습니다'는 앞 수치를 고친 말이 아니라 그 뒤의 변화입니다.
-    plain = [s for s in sentences if not (_CORRECTING.search(s) or _TREND.search(s))]
+    # 정정했거나 변화를 적은 문장은 이미 설명한 말입니다. '2건으로 줄었습니다'는 앞 수치 뒤의 변화입니다.
+    explaining = [s for s in sentences if _CORRECTING.search(s) or _TREND.search(s)]
+    told = [q for s in explaining for q in quantities(s)]
+    fixed = {q.value for q in told}
+    # 새 수치를 설명한 단위는 옛 수치가 사라진 까닭을 안 것이므로 다른 문장의 수치로 묻지 않습니다.
+    explained = {q.unit for q in told if (q.value, q.unit) in fresh}
+    plain = [s for s in sentences if s not in explaining]
     spoken = {q.value for s in plain for q in quantities(s)} - fixed
-    cells = {
-        (q.value, q.unit)
-        for value in (after.goal, after.actual)
-        for q in _cell(value, after.unit)
-    }
     for old, new in ((before.goal, after.goal), (before.actual, after.actual)):
         was = {(q.value, q.unit) for q in _cell(old, before.unit)}
         now = {q.value for q in _cell(new, after.unit)}
@@ -621,9 +626,6 @@ def changed_without_correction(before, after, text: str) -> bool:
         if was and now and {v for v, _ in was} != now and not was <= cells and now <= spoken:
             return True
 
-    old_fields, new_fields = _field_quantities(before), _field_quantities(after)
-    written = {(q.value, q.unit) for _, q in new_fields}
-    left = {q.value for _, q in new_fields} | {value for value, _ in cells}
     for sentence in plain:
         for q in quantities(sentence):
             if q.value in fixed or (q.value, q.unit) not in written:
@@ -631,6 +633,8 @@ def changed_without_correction(before, after, text: str) -> bool:
             label = _label(sentence[: q.start])
             if _renumbered(old_fields, new_fields, label, q):
                 return True
+            if q.unit in explained:
+                continue
             gone = {
                 (old.value, name)
                 for name, old in old_fields
@@ -651,15 +655,19 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
     said = [_plain(t) for t in (*before.said, *before.unread)]
     text = _plain(text)
 
-    for pattern in (_PERIOD, _MORE_PERIODS):
-        for m in re.finditer(
-            rf"({pattern.pattern})(?:{_NOT}|에서\s*(?=\S+로\s*{_FIX}))({pattern.pattern})", text
-        ):
-            said = [re.sub(rf"(?<!\d){re.escape(m[1])}", m[2], t) for t in said]
-            text = text.replace(m[0], m[2])
-    for m in _ROLE_FIX.finditer(text):
-        said = [_drop_role(t, m["old"], downward) for t in said]
-        text = text.replace(m[0], "")
+    # 반영하지 못하고 둔 답의 역할·기간 정정도 이번 답의 것과 같이 적용합니다.
+    for source in [*said, text]:
+        for pattern in (_PERIOD, _MORE_PERIODS):
+            for m in re.finditer(
+                rf"({pattern.pattern})(?:{_NOT}|에서\s*(?=\S+로\s*{_FIX}))({pattern.pattern})",
+                source,
+            ):
+                stale = rf"(?<!\d){re.escape(m[1])}"
+                said = [re.sub(stale, m[2], t.replace(m[0], m[2])) for t in said]
+                text = text.replace(m[0], m[2])
+        for m in _ROLE_FIX.finditer(source):
+            said = [_drop_role(t.replace(m[0], ""), m["old"], downward) for t in said]
+            text = text.replace(m[0], "")
 
     old_fields, new_fields = _field_quantities(before), _field_quantities(after)
     names = {_label(t[: q.start]) for t in said for q in quantities(t)} - {""}
@@ -695,7 +703,11 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
                 _FIX_TO.match(sentence, new.end)
                 or _renumbered(old_fields, new_fields, label, new)
                 # 충돌을 물은 뒤의 '9건입니다'는 정정한다는 말이 없어도 정정입니다.
-                or (before.conflict and not label and _dropped(old_fields, new_fields, new))
+                or (
+                    before.conflict
+                    and not label
+                    and _takes_place(old_fields, new_fields, new, text)
+                )
             ):
                 gone = None if label else _dropped(old_fields, new_fields, new)
                 if _replace(said, label, gone, new, written):
@@ -740,6 +752,10 @@ def _drop_role(text: str, role: str, downward: bool) -> str:
     return re.sub(role, replaced, text)
 
 
+def _goal_cells(x) -> list[Quantity]:
+    return [q for value in (x.goal, x.actual) for q in _cell(value, x.unit)]
+
+
 def _field_quantities(x) -> Fields:
     fields = (x.action, x.result, x.team_action, x.cause, x.response, x.plan)
     return [
@@ -768,6 +784,20 @@ def _dropped(before: Fields, after: Fields, new: Quantity) -> Quantity | None:
         if q.unit == new.unit and q.value not in left
     }
     return next(iter(gone.values())) if len(gone) == 1 else None
+
+
+def _takes_place(before: Fields, after: Fields, new: Quantity, text: str) -> bool:
+    """AI의 새 답에서 사라진 옛 수치의 항목 이름을 이 수치가 이어받았는지 봅니다."""
+    gone = _dropped(before, after, new)
+    if not gone:
+        return False
+    names = {name for name, q in before if (q.value, q.unit) == (gone.value, gone.unit)}
+    # 이름이 없는 옛 수치는 답에 그 단위의 수치가 하나뿐일 때만 어느 것인지 알 수 있습니다.
+    alone = sum(q.unit == new.unit for q in quantities(text)) == 1
+    return any(
+        (q.value, q.unit) == (new.value, new.unit) and name in names and (name != "" or alone)
+        for name, q in after
+    )
 
 
 def _replace(
