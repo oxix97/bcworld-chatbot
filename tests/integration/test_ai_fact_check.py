@@ -881,3 +881,19 @@ def test_another_item_with_the_answered_number_keeps_it(reply, kept):
         s.run(P[0], text=t)
     said = " ".join(work(s).said)
     assert kept in said and "7건" not in said
+
+
+@pytest.mark.parametrize(
+    ("reply", "found"),
+    [
+        ("9건입니다.", "누락 9건을 찾았습니다. 9건을 바로잡았습니다."),
+        ("9건입니다. 9건 모두 바로잡았습니다.", "누락 9건을 찾았습니다. 9건을 모두 바로잡았습니다."),
+    ],
+    ids=["bare", "repeated"],
+)
+def test_unnamed_answer_drops_the_old_number_when_the_ai_repeats_it(reply, found):
+    both = counted(9, result=found, achievement=found)
+    s, _ = live(counted(7), counted(9), both, both)
+    for t in (COUNTED, "누락은 9건이었습니다.", reply):
+        s.run(P[0], text=t)
+    assert not work(s).unread and "7건" not in " ".join(work(s).said)
