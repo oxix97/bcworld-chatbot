@@ -4,8 +4,10 @@ import json
 
 import httpx
 import pytest
+from fastapi.encoders import jsonable_encoder
 from provider_fakes import OpenAIFake
 
+from review_chatbot import api
 from review_chatbot.ai import llm, prompts
 from review_chatbot.ai.config import ProviderError, Settings
 from review_chatbot.ai.llm import LLMClient
@@ -1156,6 +1158,66 @@ def test_same_fields_take_the_new_items_when_they_miss_less():
     assert told(s) == [f"320만원 ({LINES[0]})"]
     s.run(P[0], "chat", "앞에 적은 내용이 전부입니다.")
     assert told(s) == [] and "320만원" in s.r.entries[P[0]].achievement
+
+
+# 응답
+
+
+def shown(s):
+    """브라우저가 받는 응답 그대로입니다."""
+    return json.loads(json.dumps(jsonable_encoder(api.view(s, s.notice)), ensure_ascii=False))
+
+
+IMPORT_FIELDS = {
+    "id", "title", "slot", "confirmed_fields", "missing_fields", "source_quote",
+    "expected_questions", "is_shortfall", "items",
+}  # fmt: skip
+
+
+def test_response_shows_the_sources_before_the_analysis():
+    s, _ = imported(memo_of((BUY, LINES), rest=REST[:1]), split_answer(REST[0]))
+    data = shown(s)
+    goal, work = data["imports"]
+    assert set(goal) == set(work) == IMPORT_FIELDS
+    assert goal["items"] == [
+        {"quote": quote, "text": "", "status": "pending", "values": []} for quote in LINES
+    ]
+    assert (goal["missing_fields"], goal["expected_questions"]) == ([], 0)
+    assert work["items"] == [] and work["missing_fields"] and work["expected_questions"]
+    assert data["missing_items"] == {P[0]: [], P[1]: []}
+    for x in data["review"]["experiences"].values():
+        assert not {"memo_units", "items", "short_number"} & x.keys()
+
+
+def test_response_pairs_each_source_with_its_sentence():
+    lines = (*LINES, "2분기에 거래처 3곳을 더 찾을 예정")
+    answer = buying(4, n1=moved(1, " 320만원", ""))
+    answer["items"].append(item(5, action="", unfinished=True))
+    s, _ = analyzed(answer, answer, lines=lines)
+    data = shown(s)
+    (goal,) = data["imports"]
+    assert [(i["quote"], i["status"], i["values"]) for i in goal["items"]] == [
+        (lines[0], "missing", ["320만원"]),
+        (lines[1], "included", []),
+        (lines[2], "included", []),
+        (lines[3], "missing", []),
+        (lines[4], "unfinished", []),
+    ]
+    assert goal["items"][1]["text"] == f"{ITEMS[1]['achievement']} {ITEMS[1]['comment']}"
+    assert goal["items"][3]["text"] == goal["items"][4]["text"] == ""
+    assert data["missing_items"] == {P[0]: [f"320만원 ({lines[0]})", lines[3]], P[1]: []}
+    # 정리한 문장은 나중에 초안을 고쳐도 그대로입니다.
+    s.run(P[0], "edit", "물품을 샀습니다.")
+    after = shown(s)
+    assert after["imports"][0]["items"] == goal["items"] and after["missing_items"][P[0]] == []
+
+
+def test_response_without_goals_has_empty_items():
+    s = ReviewService()
+    s.run(P[0], "import", WORK_MEMO)
+    data = shown(s)
+    assert [i["items"] for i in data["imports"]] == [[], [], []]
+    assert data["missing_items"] == {P[0]: [], P[1]: []}
 
 
 # 종합평가

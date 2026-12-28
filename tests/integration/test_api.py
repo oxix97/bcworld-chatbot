@@ -83,6 +83,7 @@ def test_import_response_structure_assign_merge_and_exc08():
         "source_quote",
         "expected_questions",
         "is_shortfall",
+        "items",
     }
     for item in imports:
         assert set(item.keys()) == expected_keys

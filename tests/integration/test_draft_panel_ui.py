@@ -117,6 +117,28 @@ def test_draft_panel_moves_to_aside_with_three_column_layout():
     assert "<AchievementCard" in main and "<ShortfallStepper" in main
 
 
+def test_missing_content_is_told_under_the_draft_and_the_proposal():
+    notice = block(MAIN_TSX, "function MissingItems", "\n}\n")
+    assert "초안에 넣지 못한 내용 {items.length}건: {items.join(\", \")}" in " ".join(notice.split())
+    # 운영 API가 아직 missing_items를 주지 않으면 보여 주지 않습니다.
+    assert "if (!items?.length) return null;" in notice
+    use = "<MissingItems items={data.missing_items?.[key]} />"
+    assert MAIN_TSX.count(use) == 2
+    panel = block(MAIN_TSX, '"draftPanel"', "</article>")
+    assert panel.index("<DraftText") < panel.index(use) < panel.index("draftActions")
+    editing = block(MAIN_TSX, 'className="compare"', "개선 제안 이유")
+    assert editing.index("AI 개선 제안") < editing.index(use)
+    # 확정은 막지 않습니다.
+    assert "missing_items" not in panel.replace(use, "")
+
+
+def test_goal_name_note_follows_the_kind_of_work():
+    form = " ".join(block(MAIN_TSX, "function GoalContribution", "\n}\n").split())
+    assert "연결 목표는 제목으로만 쓰고 본문에는 옮기지 않습니다." in form
+    assert "연결 목표는 참고로만 쓰고 초안에 옮기지 않습니다." in form
+    assert "기여는 초안 끝에 덧붙입니다. 가상 내용만 입력하세요." in form
+
+
 def test_draft_panel_has_one_primary_and_secondary_actions_with_more_menu():
     panel = block(MAIN_TSX, '"draftPanel"', "</article>")
     primary, more = panel.split("<details", 1)
