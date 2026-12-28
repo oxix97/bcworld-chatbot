@@ -148,8 +148,10 @@ def _may_have_changed(x) -> bool:
 
 def subject(x) -> str:
     """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무·제목에서 찾습니다."""
-    # 메모에 적은 업무명은 달라졌을 수 있는 경우가 아니면 상황보다 먼저 씁니다(#287).
-    if not _may_have_changed(x) and (name := _written_name(x, ":|목표")):
+    # 메모만 있으면 업무명은 사용자가 적은 그대로라, 달라졌을 수 있는 경우가 아니면 상황보다 먼저 씁니다(#287).
+    # 가져온 업무의 said는 원문 인용으로 끝납니다. 뒤에 답이 쌓였으면 정정하는 말이 없어도 이름이 달라졌을 수 있습니다.
+    only_memo = not x.said or x.said[-1] == x.source_quote
+    if only_memo and not _may_have_changed(x) and (name := _written_name(x, ":|목표")):
         return name
     # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156).
     for source in (x.situation, x.task, _written_name(x)):
