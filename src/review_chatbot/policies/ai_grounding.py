@@ -790,7 +790,7 @@ def _takes_place(
     names = {name for name, q in before if (q.value, q.unit) == (gone.value, gone.unit)}
     written = {name for name, q in after if (q.value, q.unit) == (new.value, new.unit)}
     # '안내문 9건'처럼 AI가 다른 항목의 수치로 적은 말은 그 항목의 것입니다.
-    if label in written - names:
+    if label and label in written - names:
         return False
     # 이름이 없는 옛 수치는 답에 그 단위의 수치가 하나뿐일 때만 어느 것인지 알 수 있습니다.
     alone = sum(q.unit == new.unit for q in quantities(text)) == 1
