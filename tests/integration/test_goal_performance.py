@@ -1225,6 +1225,44 @@ def test_corrected_number_that_comes_back_twice_is_not_used():
     assert sent[5][0]["answers"] == [FIXED, TALKED, "확인 절차도 함께 봤습니다."]
 
 
+@pytest.mark.parametrize(
+    "value, way_out",
+    [("300만원", "300만원은"), ("30%", "30%는"), ("12회", "12회는"), ("300", "300은")],
+)
+def test_blocked_correction_tells_how_to_drop_the_number(value, way_out):
+    assert goal_items.drop_advice(value) == f"빼려면 ‘{way_out} 뺍니다’처럼 수치를 적어 주세요."
+
+
+def test_corrected_number_can_be_dropped_as_the_reply_says():
+    dropped = buying(
+        n1={**ITEMS[0], "result": "", "achievement": "", "comment": ITEMS[0]["action"]}
+    )
+    s, sent = corrected(dropped, dropped, dropped, dropped)
+    advice = "빼려면 ‘300만원은 뺍니다’처럼 수치를 적어 주세요."
+    s.run(P[0], "chat", "공동 구매 절감액은 확인되지 않아 빼 주세요.")
+    assert s.r.entries[P[0]].turns[-1].reply.endswith(f"앞서 정정한 수치가 빠졌습니다: 300만원. {advice}")
+    assert "빼려면" not in json.dumps(sent, ensure_ascii=False) and "rejected" in sent[3][0]
+    s.run(P[0], "chat", "300만원은 뺍니다")
+    e = s.r.entries[P[0]]
+    assert "반영하지 못했습니다" not in e.turns[-1].reply and work_of(s).unread == []
+    assert "300만원" not in f"{e.achievement}{e.body}" and "320만원" not in f"{e.achievement}{e.body}"
+
+
+def test_corrected_number_that_comes_back_beside_a_new_number_is_not_used():
+    price = "신규 거래처에서 단가를 20만원 낮췄습니다."
+    cut = wrote(2, ITEMS[1]["action"], price)
+    back, kept = buying(n2=cut), buying(n1=LOWER["items"][0], n2=cut)
+    s, sent = corrected(back, back)
+    s.run(P[0], "chat", price)
+    e = s.r.entries[P[0]]
+    assert "초안에 반영하지 못했습니다" in e.turns[-1].reply and len(sent) == 4
+    assert "300만원" in e.achievement and "320만원" not in e.achievement
+    s, sent = corrected(kept)
+    s.run(P[0], "chat", price)
+    e = s.r.entries[P[0]]
+    assert "300만원" in e.achievement and "20만원" in e.achievement and len(sent) == 3
+
+
 def test_number_can_be_corrected_again():
     lowest = buying(n1=moved(1, "320만원", "280만원"))
     s, sent = corrected(lowest, lowest)
@@ -1630,6 +1668,28 @@ def test_off_goal_keeps_an_applied_revision():
         assert e.body == revised and e.proposal == ""
         assert e.achievement.split("\n") == [i["achievement"] for i in ITEMS[:3]]
         s.run(P[0], "confirm")
+
+
+def test_off_goal_keeps_a_revision_that_is_not_applied():
+    claim = "공동 구매로 구입비 320만원을 절감해 목표를 달성했습니다."
+    revised = " ".join(["여러 부서와 물품을 함께 구입했습니다.", *(i["comment"] for i in ITEMS[1:])])
+    for proposal, left_over in ((revised, revised), (f"{revised} {claim}", revised), (claim, "")):
+        for edited in (False, True):
+            s, _ = analyzed(
+                buying(n1={**ITEMS[0], "achievement": claim}), {"body": proposal, "reason": ""}
+            )
+            body = s.r.entries[P[0]].body
+            if edited:
+                body = body.replace("전환했습니다", "바꿨습니다")
+                s.run(P[0], "edit", body)
+            s.run(P[0], "revise", "짧게 다듬어 주세요.")
+            assert s.r.entries[P[0]].proposal == proposal
+            s.run(P[0], "goal", "", OFF_GOAL)
+            e = s.r.entries[P[0]]
+            assert (e.body, e.proposal) == (body, left_over)
+            if left_over:
+                s.run(P[0], "apply")
+                s.run(P[0], "confirm")
 
 
 # 합치기와 묶기
