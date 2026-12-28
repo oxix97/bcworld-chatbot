@@ -111,18 +111,22 @@ def plan_sentence(sentence: str) -> str:
 
 
 def _written_name(x) -> str:
-    """원문이 행위자·꾸밈말을 뺀 '제목 목표'나 '제목:'으로 시작할 때만 제목을 업무명으로 씁니다(#156).
+    """사용자의 글이 행위자·꾸밈말을 뺀 '제목 목표'나 '제목:'으로 시작할 때만 제목을 업무명으로 씁니다(#156).
 
     제목은 첫 문장의 행동으로 만들거나 기간을 지운 것일 수 있어 그대로 믿지 않습니다."""
     if not x.title or _TITLE_FRAGMENT.search(x.title):
         return ""
-    head = _BULLET.sub("", x.source_quote.strip())
-    while True:
-        updated = ROLE_MODIFIER.sub("", ACTOR_PREFIX.sub("", head))
-        if updated == head:
-            break
-        head = updated
-    return x.title if re.match(rf"{re.escape(x.title)}\s*(?::|목표)", head) else ""
+    # 정정한 업무명은 원문이 아니라 정정을 반영한 said에 있습니다(#287).
+    for text in (*x.said, x.source_quote):
+        head = _BULLET.sub("", text.strip())
+        while True:
+            updated = ROLE_MODIFIER.sub("", ACTOR_PREFIX.sub("", head))
+            if updated == head:
+                break
+            head = updated
+        if re.match(rf"{re.escape(x.title)}\s*(?::|목표)", head):
+            return x.title
+    return ""
 
 
 def subject(x) -> str:

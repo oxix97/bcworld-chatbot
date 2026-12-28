@@ -43,6 +43,7 @@ from ..policies.ai_grounding import (
     FactError,
     changed_without_correction,
     said_after,
+    title_after,
     unnumbered,
     user_text,
 )
@@ -1349,6 +1350,7 @@ class ReviewService:
                         )
                     else:
                         said = said_after(before, answer, t, downward=self.downward)
+                        answer.title = title_after(before, answer, t, downward=self.downward)
                         unread = []
                     self._check_analysis(before, answer, said, unread)
 

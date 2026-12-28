@@ -732,6 +732,21 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
     return [*said, rest] if rest else said
 
 
+def title_after(before, after, text: str, *, downward: bool = False) -> str:
+    """정정한 기간, 수치, 역할을 업무명에도 적용합니다(#287). 정정이 없으면 업무명은 그대로입니다."""
+    # 앞서 적은 글과 함께 넣어, 고칠 곳이 하나로 정해질 때만 업무명이 바뀌게 합니다.
+    named = before.model_copy(update={"said": [before.title, *before.said]})
+    title = said_after(named, after, text, downward=downward)[0]
+    # '팀장이 총괄한 게 아니라 제가 총괄했습니다'는 본인의 역할이 맞다는 말입니다.
+    rest = _ROLE_FIX.sub("", text)
+    claimed = any(
+        re.search(rf"(?:제가|저는|저도|피평가자[가는])\s+(?:\S+[을를]\s+)?{m['old']}", rest)
+        for m in _ROLE_FIX.finditer(text)
+    )
+    # said_after는 '두 곳'을 '2곳'처럼 다듬으므로, 고친 것이 없으면 적은 그대로 둡니다.
+    return before.title if claimed or title == _plain(before.title) else title
+
+
 def unnumbered(text: str) -> str:
     """수치가 없는 문장만 남깁니다."""
     return " ".join(
