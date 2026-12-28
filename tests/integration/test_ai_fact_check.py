@@ -1057,9 +1057,34 @@ def test_role_fix_about_another_work_keeps_the_role_in_the_work_name():
     s.run(P[0], "confirm")
 
 
-def test_unrelated_answer_keeps_the_work_name_first():
+def test_after_an_answer_the_situation_comes_first():
     title, own = "별자리 교실 모집", "안내문을 보냈습니다."
     s = analyzed_work(title, own, titled(title, own, situation="모집을 진행했습니다."))
     s.run(P[0], text="홍보가 늦었기 때문입니다.")
     assert not work(s).unread
-    assert s.r.entries[P[0]].achievement.startswith(f"{title} 목표 50명")
+    assert s.r.entries[P[0]].achievement.startswith("모집을 진행했습니다. 목표 50명")
+
+
+LEADER = ("교실 모집 리더", "리더는 팀장이었고 저는 지원했습니다.", HELPED, "리더")
+NAMED = ("별빛 교실 모집", "별빛 교실을 모집했습니다.")
+
+
+@pytest.mark.parametrize(
+    ("stage", "title", "fix", "fixed", "old"),
+    [
+        (STAGES[0], *LEADER),
+        (STAGES[1], *LEADER),
+        (STAGES[0], "별자리 교실 모집", "별빛 교실이었습니다.", NAMED, "별자리"),
+        (STAGES[0], "별자리 교실 모집", "별자리 교실이 아닌 별빛 교실입니다.", NAMED, "별자리"),
+        (STAGES[0], "별자리 교실 모집", "별빛 교실로 바꿔 주세요.", NAMED, "별자리"),
+    ],
+)
+def test_answer_without_correcting_words_leaves_no_old_name(stage, title, fix, fixed, old):
+    own = "안내문을 보냈습니다."
+    name, situation = fixed
+    s = analyzed_work(title, own, titled(name, own, situation=situation), stage=stage)
+    s.run(P[0], text=fix)
+    entry = s.r.entries[P[0]]
+    assert not work(s).unread
+    assert old not in entry.achievement and old not in entry.body
+    s.run(P[0], "confirm")

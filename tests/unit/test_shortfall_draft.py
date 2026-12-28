@@ -303,3 +303,22 @@ def test_work_name_that_may_have_changed_does_not_come_first(title, said, situat
 def test_work_name_written_before_the_goal_is_still_the_last_resort():
     x = _recruit("교실 모집 총괄", "- 교실 모집 총괄 목표 50명 중 35명만 신청함", "")
     assert shortfall_policy.goal_actual_sentence(x) == "교실 모집 총괄" + MISSED
+
+
+MEMO = "- 별자리 교실 모집: 목표 50명 중 35명만 신청함"
+
+
+@pytest.mark.parametrize(
+    ("source", "said", "lead"),
+    [
+        (MEMO, [MEMO], "별자리 교실 모집"),
+        (MEMO, ["2026년 상반기", MEMO], "별자리 교실 모집"),
+        (MEMO, [MEMO, "홍보가 늦었기 때문입니다."], "하반기 업무 기록입니다."),
+        (f"{MEMO}. 안내가 아니라 상담도 함", None, "하반기 업무 기록입니다."),
+    ],
+    ids=["memo", "memo-under-heading", "memo-and-answer", "memo-with-correcting-word"],
+)
+def test_work_name_comes_first_only_while_the_memo_is_all_there_is(source, said, lead):
+    x = _recruit("별자리 교실 모집", source)
+    x.said = said or [source]
+    assert shortfall_policy.goal_actual_sentence(x) == lead + MISSED
