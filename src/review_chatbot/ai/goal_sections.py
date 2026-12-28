@@ -33,6 +33,14 @@ _GREETING_RE = re.compile(
     r"(?:안녕하(?:세요|십니까)|(?:늘\s)?감사(?:합|드립)니다|수고(?:하세요|하십니다|하셨습니다)"
     r"|잘\s?부탁(?:드립|합)니다)\W*"
 )
+# 글머리표 없는 메모의 제목 줄 끝말입니다. '상반기 업무 정리'처럼 기간 바로 뒤에 올 때만 제목인 말과,
+# '연간 운영 성과'처럼 앞말과 상관없이 제목인 말, '2026년 상반기'처럼 연도와 함께 끝나는 기간입니다.
+_PERIOD_TITLE_RE = re.compile(
+    r"(\S+)\s+(?:(?:주요|핵심|담당)\s+)?(?:업무|실적|성과)(?:\s*(?:정리|기록|보고서?|요약|메모|내역|현황))?$"
+)
+_TITLE_END_RE = re.compile(
+    r"(?:실적|성과)$|(?<!\d)\d{4}년(?:\s*(?:[1-4]\s?분기|[상하]반기|연간))?$"
+)
 
 
 @dataclass
@@ -87,16 +95,33 @@ def _is_bulleted(lines: list[str]) -> bool:
 
 
 def _is_heading(line: str, total: int, bulleted: bool, *, first: bool) -> bool:
-    """업무가 아니라 머리말, 소제목, 인사말이면 참입니다."""
-    # 둘째 줄부터는 '재고 목록 정리' 같은 업무일 수 있어 끝말만으로 머리말로 보지 않습니다.
-    if _GREETING_RE.fullmatch(line) or (first and _is_header(line, total)):
+    """업무가 아니라 머리말이나 소제목이면 참입니다."""
+    if bulleted and first and _is_header(line, total):
         return True
-    return not (
+    if (
         _BULLET_RE.match(line)
         or ":" in line
         or ai_grounding.quantities(line)
         or _SENTENCE_END_RE.search(line)
-    ) and (bulleted or bool(ai_grounding.periods(line)))
+    ):
+        return False
+    # 글머리표가 없으면 애매한 줄은 업무로 봅니다. 머리말로 잘못 보면 실적이 안내 없이 사라집니다.
+    after_period = _PERIOD_TITLE_RE.search(line)
+    return bool(
+        bulleted
+        or _PERIOD_LINE_RE.fullmatch(line)
+        or _TITLE_END_RE.search(line)
+        or (after_period and ai_grounding.periods(after_period[1]))
+    )
+
+
+def _memo_lines(text: str) -> list[str]:
+    """글자가 있는 줄입니다. 인사말뿐인 줄은 뺍니다."""
+    return [
+        line.rstrip()
+        for line in text.splitlines()
+        if re.search(r"\w", line) and not _GREETING_RE.fullmatch(_BULLET_RE.sub("", line).strip())
+    ]
 
 
 def _unit(work: _Work) -> MemoUnit:
@@ -107,7 +132,7 @@ def _unit(work: _Work) -> MemoUnit:
 
 def goal_sections(text: str) -> GoalMemo | None:
     """메모를 목표마다 나눕니다. 목표가 없거나 어느 업무의 목표인지 알 수 없으면 None입니다."""
-    raws = [raw.rstrip() for raw in text.splitlines() if re.search(r"\w", raw)]
+    raws = _memo_lines(text)
     lines = [raw.strip() for raw in raws]
     bulleted = _is_bulleted(lines)
     header: set[str] = set()  # 머리말의 기간
@@ -236,7 +261,7 @@ def goal_sections(text: str) -> GoalMemo | None:
 
 def unused_lines(text: str, quotes: list[str]) -> list[str]:
     """AI가 어느 업무에도 넣지 않은 업무 줄입니다. 목표, 제목, 인사말, 업무 외 기록은 뺍니다."""
-    lines = [line.strip() for line in text.splitlines() if re.search(r"\w", line)]
+    lines = [line.strip() for line in _memo_lines(text)]
     bulleted = _is_bulleted(lines)
     quoted = [_collapse_ws(q) for quote in quotes for q in quote.splitlines() if q.strip()]
     found = []
