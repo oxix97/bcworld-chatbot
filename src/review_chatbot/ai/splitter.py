@@ -796,22 +796,45 @@ def _goal_periods(line: str) -> set[str]:
     return ai_grounding.periods(line[: match.start(2)]) if match else set()
 
 
+def _in_quote(line: str, quoted: list[str]) -> bool:
+    # 글자가 없는 '-' 줄은 모든 '- …' 인용에 들어 있어 뺍니다.
+    return bool(re.search(r"\w", line)) and any(line in q or q in line for q in quoted)
+
+
+def _quote_goal_lines(source_text: str, quote: str) -> list[str]:
+    """인용이 든 업무마다 그 업무에 적용되는 목표 줄입니다. 목표 줄이 없는 업무는 빈 문자열입니다."""
+    quoted = [_collapse_ws(line) for line in quote.splitlines() if line.strip()]
+    found = []
+    # AI는 Mock이 빼는 줄도 업무로 나눌 수 있어 모든 줄에서 찾습니다.
+    for block, goal_line in _segment_blocks(normalized(source_text), keep_all=True):
+        # 세부 줄 하나만 같은 다른 업무의 목표는 쓰지 않습니다.
+        first = _collapse_ws(block.splitlines()[0])
+        if _in_quote(first, quoted) or _collapse_ws(quote) in _collapse_ws(block):
+            found.append(goal_line)
+    return found
+
+
+def linked_goal(source_text: str, quote: str) -> str:
+    """인용한 업무의 목표 줄이 한 가지일 때 그 목표 이름입니다. 정할 수 없으면 비웁니다(#287)."""
+    names = {
+        _collapse_ws(_split_goal_line(line)[0] or "")
+        for line in _quote_goal_lines(source_text, quote)
+    }
+    return names.pop() if len(names) == 1 else ""
+
+
 def heading_periods(source_text: str, quote: str) -> str:
     """업무의 제목 줄과 목표 줄에 적은 기간입니다(#276·#280).
 
     제목은 다음 제목이 나올 때까지 그 아래 업무에, 목표 줄은 _segment_blocks가 정한 업무에 해당합니다."""
     quoted = [_collapse_ws(line) for line in quote.splitlines() if line.strip()]
 
-    def in_quote(line: str) -> bool:
-        # 글자가 없는 '-' 줄은 모든 '- …' 인용에 들어 있어 뺍니다.
-        return bool(re.search(r"\w", line)) and any(line in q or q in line for q in quoted)
-
     above: set[str] = set()
     group: set[str] = set()
     found: set[str] = set()
     for line in filter(None, map(_collapse_ws, source_text.splitlines())):
         goal = _split_goal_line(line)[0]
-        if in_quote(line):
+        if _in_quote(line, quoted):
             found |= above | group
         elif goal == "" and not _BULLET_RE.match(line):
             # '올해 목표:'만 적은 줄은 그 아래에 나눠 적은 목표를 묶는 제목입니다.
@@ -824,12 +847,8 @@ def heading_periods(source_text: str, quote: str) -> str:
             or _SENTENCE_END_RE.search(line)
         ):
             above = ai_grounding.periods(line) or above
-    # AI는 Mock이 빼는 줄도 업무로 나눌 수 있어 모든 줄에서 찾습니다.
-    for block, goal_line in _segment_blocks(normalized(source_text), keep_all=True):
-        # 세부 줄 하나만 같은 다른 업무의 목표는 쓰지 않습니다.
-        first = _collapse_ws(block.splitlines()[0])
-        if in_quote(first) or _collapse_ws(quote) in _collapse_ws(block):
-            found |= _goal_periods(goal_line)
+    for goal_line in _quote_goal_lines(source_text, quote):
+        found |= _goal_periods(goal_line)
     return " ".join(sorted(found))
 
 
