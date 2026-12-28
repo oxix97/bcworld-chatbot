@@ -16,13 +16,14 @@ from ..domain.models import (
     GOAL_NAME_MAX,
     SELF_STAGE,
     C,
+    Experience,
     Feedback,
 )
-from ..policies import ai_grounding
+from ..policies import ai_grounding, goal_items
 from ..policies import shortfall as shortfall_policy
 from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
 from ..policies.safety import guard
-from ..policies.writing import observed, unique_sentences
+from ..policies.writing import closed, observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
 from .mock import MockAIClient
 from .prompts import (
@@ -32,6 +33,7 @@ from .prompts import (
     DOWNWARD_SPLIT,
     DOWNWARD_SYSTEM,
     EXTRACT,
+    EXTRACT_GOAL,
     EXTRACT_IMPORTED,
     OVERALL,
     RETRY,
@@ -43,7 +45,15 @@ from .prompts import (
 from .providers import PROVIDERS
 from .providers.base import Call
 from .response_format import read_answer, wire_schema
-from .schemas import Analysis, Draft, Message, Revision, SplitResult
+from .schemas import (
+    Analysis,
+    Draft,
+    GoalAnalysis,
+    Message,
+    Revision,
+    SplitResult,
+    WorkItem,
+)
 from .splitter import has_goal_line, linked_goal, validate_split_result
 
 logger = logging.getLogger(__name__)
@@ -58,6 +68,24 @@ DAILY_LIMIT_REACHED = (
     "오늘 쓸 수 있는 AI 호출을 모두 사용했습니다. "
     "작성한 내용은 그대로입니다. 내일 다시 시도하세요."
 )
+NO_COMPETENCY_COMMENT = "역량 문안을 만들지 못했습니다. 직접 수행한 행동을 보완해 주세요."
+# AI의 답에서 업무로 옮기는 칸과, 다음 요청에 앞의 내용으로 보내는 칸입니다.
+FACTS = (
+    "situation",
+    "task",
+    "team_action",
+    "action",
+    "result",
+    "goal",
+    "actual",
+    "unit",
+    "cause",
+    "response",
+    "empty_response",
+    "plan",
+    "conflict",
+)
+PREVIOUS = {*FACTS, "contribution", "asked"}
 # httpx의 제한 시간은 전체 시간이 아니어서, 별도 스레드에서 보내고 남은 시간만 기다립니다.
 # 웹 서버가 동시에 처리하는 요청 수(40)와 같습니다.
 SENDERS = ThreadPoolExecutor(max_workers=40)
@@ -91,6 +119,46 @@ def check_transport(ready: bool, transport: httpx.BaseTransport | None) -> None:
         return
     if transport is None or not ready:
         raise ProviderError(EXTERNAL_MODEL_BLOCKED)
+
+
+def goal_item(item: WorkItem) -> WorkItem:
+    """끝나지 않은 일의 글은 비우고, 문장이 둘 다 없으면 행동과 결과로 채웁니다."""
+    texts = ("action", "result", "team_action", "achievement", "comment")
+    if item.unfinished:
+        return item.model_copy(update=dict.fromkeys(texts, ""))
+    if item.achievement.strip() or item.comment.strip():
+        return item
+    return item.model_copy(
+        update={
+            "achievement": closed(item.team_action, item.result),
+            "comment": closed(item.action),
+        }
+    )
+
+
+def short_number(x: Experience, a: GoalAnalysis, text: str) -> int:
+    """목표·실적 수치를 적은 원문 번호입니다. 찾을 수 없으면 0입니다."""
+    if not (a.goal.strip() or a.actual.strip()):
+        return 0
+    if a.short_number:
+        source = (
+            f"{goal_items.source_of(x, a.short_number)}\n{text}"
+            if 1 <= a.short_number <= len(x.memo_units)
+            else ""
+        )
+        ai_grounding.check_goal_fields(a.goal, a.actual, a.unit, source)
+        return a.short_number
+    sources = [(n, x.said[n - 1]) for n in range(1, len(x.memo_units) + 1)]
+    if x.short_number:
+        # 답에서 고친 수치는 원문에 없으므로 앞서 찾은 번호는 답까지 봅니다.
+        sources.append((x.short_number, f"{goal_items.source_of(x, x.short_number)}\n{text}"))
+    for number, source in sources:
+        try:
+            ai_grounding.check_goal_fields(a.goal, a.actual, a.unit, source)
+        except ai_grounding.FactError:
+            continue
+        return number
+    return 0
 
 
 def count_daily(limit: int) -> None:
@@ -319,27 +387,13 @@ class LLMClient:
         return self.extract_evidence(x, x.source_quote, stage=stage, imported=True)
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE, imported=False):
+        if x.memo_units:
+            return self._extract_goal(x, "" if imported else text, stage)
         downward = stage in DOWNWARD_STAGES
-        previous = x.model_dump(
-            include={
-                "situation",
-                "task",
-                "team_action",
-                "action",
-                "result",
-                "goal",
-                "actual",
-                "unit",
-                "cause",
-                "response",
-                "empty_response",
-                "plan",
-                "contribution",
-                "conflict",
-                "asked",
-            }
-        )
-        payload: dict[str, object] = {"previous": previous, "input": text}
+        payload: dict[str, object] = {
+            "previous": x.model_dump(include=PREVIOUS),
+            "input": text,
+        }
         if x.goal_name or x.off_goal:
             payload["linked_goal"] = {"name": x.goal_name, "off_goal": x.off_goal}
         a = self.ask(
@@ -373,28 +427,73 @@ class LLMClient:
             note.reason and not note.comment.strip()
             for note in a.competencies.values()
         ):
-            raise ProviderError(
-                "역량 문안을 만들지 못했습니다. 직접 수행한 행동을 보완해 주세요."
-            )
-        for attr in (
-            "situation",
-            "task",
-            "team_action",
-            "action",
-            "result",
-            "goal",
-            "actual",
-            "unit",
-            "cause",
-            "response",
-            "empty_response",
-            "plan",
-            "conflict",
-        ):
+            raise ProviderError(NO_COMPETENCY_COMMENT)
+        for attr in FACTS:
             setattr(x, attr, getattr(a, attr))
         # 칸에 적은 기여는 이번 답변에 없어도 남깁니다. 지우기는 칸에서만 합니다.
         x.contribution = a.contribution or x.contribution
         x.analysis = a
+        return x
+
+    def _extract_goal(self, x: Experience, text: str, stage) -> Experience:
+        """목표 하나의 원문을 번호마다 정리합니다(#289)."""
+        units = len(x.memo_units)
+        # 아직 반영하지 못한 답은 said에도 있지만 이번 답(text)과 함께 보냅니다.
+        answers = [a for a in x.said[units + 1 :] if f"\n{a}\n" not in f"\n{text}\n"]
+        payload: dict[str, object] = {
+            "previous": x.model_dump(include=PREVIOUS)
+            | {"items": [item.model_dump() for item in x.items]},
+            "sources": [
+                {"number": n, "text": source} for n, source in enumerate(x.said[:units], 1)
+            ],
+            "period": x.said[units],
+            "answers": answers,
+            "input": text,
+        }
+        if x.goal_name or x.off_goal:
+            payload["linked_goal"] = {"name": x.goal_name, "off_goal": x.off_goal}
+        a = self.ask(
+            EXTRACT
+            + ("\n" + DOWNWARD_EXTRACT if stage in DOWNWARD_STAGES else "")
+            + "\n"
+            + EXTRACT_GOAL,
+            payload,
+            GoalAnalysis,
+            stage=stage,
+        )
+        if a.reject:
+            raise ValueError("실제로 수행한 업무를 입력하세요.")
+        if a.conflict:
+            x.conflict = True
+            return x
+        if a.empty_response and a.response.strip():
+            raise ValueError("별도 대응이 없는 경우 대응 내용을 비워 주세요.")
+        number = short_number(x, a, text)
+        if not number:
+            a.goal = a.actual = a.unit = ""
+        x.items = [goal_item(item) for item in a.items]
+        items = goal_items.used(x)
+        action = closed(*(item.action for item in items))
+        if action and any(
+            note.reason and not note.comment.strip() for note in a.competencies.values()
+        ):
+            raise ProviderError(NO_COMPETENCY_COMMENT)
+        x.short_number = number
+        x.analysis = Analysis(
+            **a.model_dump(exclude={"items", "short_number"}),
+            task="",
+            team_action=closed(*(item.team_action for item in items)),
+            action=action,
+            result=closed(*(item.result for item in items)),
+            multiple=False,
+            achievement="",
+            comment="",
+        )
+        for attr in FACTS:
+            setattr(x, attr, getattr(x.analysis, attr))
+        x.contribution = a.contribution or x.contribution
+        if not x.goal_name:
+            x.title = a.title
         return x
 
     def recommend_competencies(self, x):
@@ -406,6 +505,8 @@ class LLMClient:
     def generate_performance(self, x, *, stage=SELF_STAGE):
         a = x.analysis
         downward = stage in DOWNWARD_STAGES
+        if x.memo_units:
+            return goal_items.draft(x, downward=downward)
         if is_shortfall(x):
             return shortfall_policy.draft(
                 x, x.title or (a.title.strip() if a else ""), downward=downward

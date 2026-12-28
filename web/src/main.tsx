@@ -43,6 +43,7 @@ import {
   type EvidenceSource,
   type Experience,
   type ImportItem,
+  type ImportLine,
   type ImportSlot,
   type OverallScope,
 } from "./api";
@@ -268,6 +269,14 @@ function DraftText({
         <p>{item.body || "아직 작성하지 않았습니다."}</p>
       )}
     </div>
+  );
+}
+function MissingItems({ items }: { items?: string[] }) {
+  if (!items?.length) return null;
+  return (
+    <p className="amber missingItems" role="status">
+      초안에 넣지 못한 내용 {items.length}건: {items.join(", ")}
+    </p>
   );
 }
 function formatted(item: Entry, label = "셀프 코멘트") {
@@ -585,7 +594,8 @@ function PasteScreen({
             </div>
             <ol>
               <li>
-                AI가 메모를 업무 단위로 나누어 성과 1·2와 제외 후보로 분류합니다.
+                메모에 목표가 있으면 목표마다, 없으면 업무마다 나누어 성과 1·2에
+                배정합니다.
               </li>
               <li>분류 결과를 확인한 뒤 부족한 내용만 짧게 답합니다.</li>
               <li>
@@ -628,6 +638,41 @@ function AnalysisStatus({
     </p>
   );
 }
+// 목표 하나로 만든 성과입니다(#289).
+const isGoalCard = (item: ImportItem) => Boolean(item.items?.length);
+// 분석 전에는 원문만, 분석이 끝나면 원문과 문장을 나란히 보여 줍니다.
+function GoalLines({ items }: { items: ImportLine[] }) {
+  return (
+    <ol className="goalLines" aria-label="원문과 정리한 문장">
+      {items.map((line, index) => (
+        <li key={index} data-status={line.status}>
+          <b>원문</b>
+          <p>{line.quote}</p>
+          {line.status !== "pending" && (
+            <>
+              <b>문장</b>
+              <div>
+                {line.text && <p>{line.text}</p>}
+                {line.status === "unfinished" && (
+                  <p className="lineNote">
+                    아직 끝나지 않은 일이라 넣지 않았습니다.
+                  </p>
+                )}
+                {line.status === "missing" && (
+                  <p className="lineMissing">
+                    {line.values.length
+                      ? `⚠ 초안에 넣지 못한 값: ${line.values.join(", ")}`
+                      : "⚠ 초안에 넣지 못했습니다."}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
 function ClassifyHandoff({
   imports,
   role,
@@ -668,14 +713,20 @@ function ClassifyHandoff({
     (sum, item) => sum + item.expected_questions,
     0,
   );
+  // 목표 단위 카드는 사실 표 대신 정리한 문장을 셉니다. 미달이면 표도 함께 보여 줍니다.
   const confirmedTotal = assigned.reduce(
     (sum, item) =>
       sum +
-      classifyFacts(item, ratesFor(item)).filter(
-        (fact) => fact.status === "확인됨",
-      ).length,
+      (item.items ?? []).filter((line) => line.status === "included").length +
+      (isGoalCard(item) && !item.is_shortfall
+        ? 0
+        : classifyFacts(item, ratesFor(item)).filter(
+            (fact) => fact.status === "확인됨",
+          ).length),
     0,
   );
+  const goals = imports.filter(isGoalCard).length;
+  const works = imports.length - goals;
   const nextTarget =
     assigned.find((item) => conflictIds.includes(item.id))?.slot ??
     assigned.find((item) => item.expected_questions > 0)?.slot ??
@@ -695,10 +746,20 @@ function ClassifyHandoff({
     <section className="classifyScreen" data-import-count={imports.length}>
       <div className="classifyHeader">
         <div>
-          <h2>AI가 메모를 업무 {imports.length}건으로 나눴습니다</h2>
+          <h2>
+            {!goals ? (
+              <>AI가 메모를 업무 {imports.length}건으로 나눴습니다</>
+            ) : works ? (
+              `목표 ${goals}개와 업무 ${works}건으로 정리했습니다`
+            ) : (
+              `메모의 목표 ${goals}개를 성과로 정리했습니다`
+            )}
+          </h2>
           <p>
-            작성 역할 · {role}. 카드마다 성과 배정과 확인된 사실을 살펴보고,
-            필요하면 배정을 바꾸거나 업무를 합치세요.
+            작성 역할 · {role}.{" "}
+            {works
+              ? "카드마다 성과 배정과 확인된 사실을 살펴보고, 필요하면 배정을 바꾸거나 업무를 합치세요."
+              : "성과마다 원문과 AI가 정리한 문장을 견주어 보고, 필요하면 배정을 바꾸세요."}
           </p>
         </div>
         <button type="button" disabled={busy} onClick={onBackToPaste}>
@@ -711,15 +772,23 @@ function ClassifyHandoff({
             const facts = classifyFacts(item, ratesFor(item));
             const inSlot = item.slot !== UNUSED_IMPORT_SLOT;
             const grouped = inSlot && !isLead(item);
-            const groupSlots = canGroup
+            const goalCard = isGoalCard(item);
+            const unread = item.items?.some((line) => line.status === "pending");
+            const waiting =
+              pendingWorks?.includes(item.id) ??
+              pendingAnalysis.includes(item.slot);
+            const groupSlots = canGroup && !goalCard
               ? PERFORMANCE_SLOTS.filter(
                   (slot) =>
                     slot !== item.slot &&
                     worksIn(slot).length > 0 &&
+                    !worksIn(slot).some(isGoalCard) &&
                     worksIn(slot).length < MAX_GROUPED_WORKS,
                 )
               : [];
-            const others = imports.filter((other) => other.id !== item.id);
+            const others = imports.filter(
+              (other) => other.id !== item.id && !isGoalCard(other),
+            );
             const mergeChoice = others.some((o) => o.id === mergeTarget)
               ? mergeTarget
               : (others[0]?.id ?? "");
@@ -738,7 +807,7 @@ function ClassifyHandoff({
                   {grouped && (
                     <span className="remainingBadge done">함께 묶음</span>
                   )}
-                  {!conflictIds.includes(item.id) && (
+                  {!conflictIds.includes(item.id) && !unread && (
                     <span
                       className={
                         item.expected_questions > 0
@@ -750,8 +819,7 @@ function ClassifyHandoff({
                     </span>
                   )}
                 </div>
-                {(pendingWorks?.includes(item.id) ??
-                  pendingAnalysis.includes(item.slot)) && (
+                {waiting && (
                   <AnalysisStatus
                     conflict={conflictIds.includes(item.id)}
                     running={analyzing === item.slot}
@@ -782,6 +850,8 @@ function ClassifyHandoff({
                     </button>
                   ))}
                 </div>
+                {goalCard && <GoalLines items={item.items ?? []} />}
+                {(!goalCard || item.is_shortfall) && (
                 <table className="factTable">
                   <thead>
                     <tr>
@@ -809,10 +879,13 @@ function ClassifyHandoff({
                     ))}
                   </tbody>
                 </table>
+                )}
+                {!goalCard && (
                 <blockquote className="sourceQuote">
                   <b>원문</b>
                   {item.source_quote}
                 </blockquote>
+                )}
                 <div className="classifyCardActions">
                   <button
                     type="button"
@@ -828,6 +901,7 @@ function ClassifyHandoff({
                   >
                     <FilePenLine /> 내용 수정
                   </button>
+                  {!goalCard && (
                   <button
                     type="button"
                     disabled={locked || !others.length}
@@ -839,6 +913,7 @@ function ClassifyHandoff({
                   >
                     다른 업무와 합치기
                   </button>
+                  )}
                   {groupSlots.map((slot) => (
                     <button
                       key={slot}
@@ -931,6 +1006,7 @@ function ClassifyHandoff({
             성과 슬롯은 최대 2개입니다. 이미 배정된 슬롯을 고르면 기존 업무는
             '사용 안 함'으로 바뀝니다.
             {canGroup &&
+              works > 0 &&
               ` 목표가 같은 업무는 한 성과에 ${MAX_GROUPED_WORKS}건까지 함께 묶을 수 있고, 질문은 대표 업무에 대해서만 합니다.`}
           </p>
           <dl className="summaryCounts">
@@ -1554,6 +1630,8 @@ function WorkField({
 }
 type GoalContributionProps = {
   experience: Experience;
+  // 메모의 목표로 만든 성과면 참입니다. 목표 이름이 성과 제목이 됩니다.
+  titled: boolean;
   disabled: boolean;
   onGoal: (name: string, offGoal: boolean) => Promise<unknown>;
   onContribution: (text: string) => Promise<unknown>;
@@ -1561,6 +1639,7 @@ type GoalContributionProps = {
 // 업무에 연결한 목표와 기여(#242). 둘 다 선택 항목이라 접어 둡니다.
 function GoalContribution({
   experience,
+  titled,
   disabled,
   onGoal,
   onContribution,
@@ -1581,7 +1660,10 @@ function GoalContribution({
       </summary>
       <div className="firstOpinionBody">
         <p>
-          연결 목표는 참고로만 쓰고 초안에 옮기지 않습니다. 기여는 초안 끝에 덧붙입니다. 가상 내용만 입력하세요.
+          {titled
+            ? "연결 목표는 제목으로만 쓰고 본문에는 옮기지 않습니다."
+            : "연결 목표는 참고로만 쓰고 초안에 옮기지 않습니다."}{" "}
+          기여는 초안 끝에 덧붙입니다. 가상 내용만 입력하세요.
         </p>
         <WorkField
           key={`goal:${goal}`}
@@ -3119,6 +3201,7 @@ function App() {
                 {e.proposal || "현재 문안에서 추가로 제안할 표현이 없습니다."}
               </article>
             </div>
+            <MissingItems items={data.missing_items?.[key]} />
             <article className="note">
               <Lightbulb />
               <div>
@@ -3186,6 +3269,9 @@ function App() {
             {performances.includes(key) && x?.goal_name !== undefined && (
               <GoalContribution
                 experience={x}
+                titled={importItems.some(
+                  (item) => item.id === e.source && isGoalCard(item),
+                )}
                 disabled={writingPaused}
                 onGoal={(name, offGoal) =>
                   act("goal", name, offGoal ? OFF_GOAL : "")
@@ -3517,6 +3603,7 @@ function App() {
                 <CommentLabelContext.Provider value={commentLabel}>
                   <DraftText item={e} segments={segments} />
                 </CommentLabelContext.Provider>
+                <MissingItems items={data.missing_items?.[key]} />
                 <div className="cardActions draftActions">
                   {e.proposal ? (
                     <button

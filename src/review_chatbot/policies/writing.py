@@ -115,6 +115,12 @@ def observed_own_sentences(sentences):
     return kept
 
 
+def closed(*texts: str) -> str:
+    """빈 글을 빼고 문장 끝을 맞춰 한 글로 잇습니다."""
+    found = [text.strip() for text in texts if text.strip()]
+    return " ".join(t if t[-1] in ".!?" else f"{t}." for t in found)
+
+
 def unique_sentences(text, *, exclude=""):
     seen = {sentence_key(s) for s in re.split(r"(?<=\.)\s+", exclude)}
     kept = []

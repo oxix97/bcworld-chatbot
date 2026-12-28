@@ -3,6 +3,7 @@
 규칙으로 찾으므로 말바꿈을 모두 가려내지는 못합니다."""
 
 import re
+from collections.abc import Collection
 from decimal import ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 
@@ -14,6 +15,9 @@ OTHERS_WORK = "다른 사람이 한 일의 수치입니다"
 
 class FactError(ValueError):
     """근거와 맞지 않는 글입니다. 이유와 함께 AI에 다시 쓰게 할 수 있습니다."""
+
+    number = 0  # 목표 단위 성과에서 막힌 문장의 원문 번호입니다. AI에만 알립니다(#289).
+    advice = ""  # 사용자가 할 일입니다. AI에는 보내지 않습니다(#289).
 
     def __init__(self, reason: str, text: str = ""):
         super().__init__(reason)
@@ -201,7 +205,9 @@ _OUTCOME = re.compile(
 )
 
 
-def _check_quantities(text: str, source: str, downward: bool) -> None:
+def _check_quantities(
+    text: str, source: str, downward: bool, reached: Collection[str] = ()
+) -> None:
     near = []
     before: set[str] = set()
     for sentence in _sentences(source):
@@ -243,7 +249,7 @@ def _check_quantities(text: str, source: str, downward: bool) -> None:
             ):
                 raise ValueError(f"{OTHERS_WORK}: {q}")
         before = words
-    _check_goals(text, source)
+    _check_goals(text, source, reached)
     for word in re.findall(r"(?<![가-힣])(?:수십|수백|수천|절반)", text):
         if word not in source and not (word == "절반" and 2 in _ratios(source)):
             raise ValueError(f"입력하지 않은 수치입니다: {word}")
@@ -288,7 +294,7 @@ def _goals(sentence: str) -> list[Quantity]:
     return [q for q in quantities(sentence) if _GOAL.search(sentence[: q.start])]
 
 
-def _check_goals(text: str, source: str) -> None:
+def _check_goals(text: str, source: str, reached: Collection[str]) -> None:
     known = [q for s in _sentences(source) for q in _goals(s)]
     for q in (q for s in _sentences(text) for q in _goals(s)):
         if q.unit != "%" and known and q.value not in {k.value for k in known}:
@@ -296,6 +302,8 @@ def _check_goals(text: str, source: str) -> None:
     rates = _achievement_rates(source)
     if rates and max(rates) < 100:
         for sentence in _sentences(text):
+            if sentence in reached:
+                continue
             for q in _goals(sentence):
                 if re.match(
                     r"\s*[을를]\s*(?:모두\s*|전부\s*|초과\s*)?(?:완료|달성|채웠|넘)",
@@ -319,6 +327,10 @@ def _derived(q: Quantity, sentence: str, source: str) -> bool:
         q.value == abs(c.old - c.new) and q.unit.replace("%p", "%") == c.unit
         for c in _changes(source)
     )
+
+
+# 목표에 못 미쳤다는 말입니다.
+SHORT_WORDS = re.compile(r"(?:미달|못\s*미[치침쳤쳐]|미치지(?:\s*못)?|그[치침쳤쳐])[가-힣]*")
 
 
 def _achievement_rates(source: str) -> list[Decimal]:
@@ -513,11 +525,13 @@ def _unquoted(text: str, source: str) -> str:
     return "\n".join(s for s in _sentences(text) if key(s) not in written)
 
 
-def check_facts(text: str, facts: str, *, downward: bool = False) -> None:
+def check_facts(
+    text: str, facts: str, *, downward: bool = False, reached: Collection[str] = ()
+) -> None:
     """문체와 목표 검사를 뺀 사실 검사입니다. 메모를 나눈 칸은 이 검사만 합니다."""
     try:
         new = _unquoted(text, facts)
-        _check_quantities(new, facts, downward)
+        _check_quantities(new, facts, downward, reached)
         _check_periods(new, facts)
         _check_changes(new, facts)
         _check_names(new, facts)
@@ -540,12 +554,18 @@ def validate(
     reference: str = "",
     off_goal: bool = False,
     shortfall: tuple[str, str] | None = None,
+    reached: Collection[str] = (),
+    short_source: str = "",
 ) -> None:
+    """목표 단위 성과면 한 원문의 미달만 봅니다(#289).
+
+    reached는 다른 원문에서 이룬 목표를 적은 문장이고, short_source는 미달을 적은 원문과 답입니다."""
     try:
         # 하향 평가에서 '제가'는 평가자이므로 그대로 옮긴 문장은 이 문체 검사에서 막힙니다.
         safety.check_voice(text, downward, reference)
-        check_facts(text, facts, downward=downward)
-        safety.check_goal(text, facts, off_goal, shortfall)
+        check_facts(text, facts, downward=downward, reached=reached)
+        rest = "\n".join(s for s in _sentences(text) if s not in reached) if reached else text
+        safety.check_goal(text, facts, off_goal, shortfall, (rest, short_source or facts))
     except FactError:
         raise
     except ValueError as error:

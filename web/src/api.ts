@@ -85,6 +85,13 @@ export type CompetencyRecommendations = {
   counts: Record<CompetencyStatus, number>;
 };
 export type ImportSlot = "성과 1" | "성과 2" | "사용 안 함";
+// 목표 하나로 만든 성과의 원문 한 줄과 AI가 정리한 문장입니다. values는 그 원문에서 빠진 값입니다.
+export type ImportLine = {
+  quote: string;
+  text: string;
+  status: "pending" | "included" | "missing" | "unfinished";
+  values: string[];
+};
 export type ImportItem = {
   id: string;
   title: string;
@@ -94,6 +101,8 @@ export type ImportItem = {
   source_quote: string;
   expected_questions: number;
   is_shortfall: boolean;
+  // 목표 단위 성과에만 있습니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  items?: ImportLine[];
 };
 // 종합평가 반영 범위(#40): 종합 생성 전에는 null입니다.
 export type OverallScope = {
@@ -130,6 +139,8 @@ export type Data = {
   remaining_questions: Record<string, number>;
   achievement_rates: Record<string, AchievementRate | null>;
   imports: ImportItem[];
+  // 성과별로 초안에 넣지 못한 내용입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  missing_items?: Record<string, string[]>;
   // AI 분석이 남은 성과입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
   pending_analysis?: string[];
   // 분석이 남은 업무 ID입니다. 묶은 업무는 하나씩 분석합니다.

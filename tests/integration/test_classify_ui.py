@@ -100,6 +100,52 @@ def test_classify_screen_renders_cards_summary_and_actions():
     assert "export type ClassifyHandoffProps = {" in MAIN_TSX
 
 
+def test_goal_cards_pair_each_source_with_its_sentence():
+    screen = block(r"function ClassifyHandoff\b", r"type EvidenceFieldKey")
+    for text in (
+        "AI가 메모를 업무 {imports.length}건으로 나눴습니다",
+        "`메모의 목표 ${goals}개를 성과로 정리했습니다`",
+        "`목표 ${goals}개와 업무 ${works}건으로 정리했습니다`",
+        "성과마다 원문과 AI가 정리한 문장을 견주어 보고, 필요하면 배정을 바꾸세요.",
+        "<GoalLines",
+        # 사실 표는 미달일 때만 원문 아래에 둡니다.
+        "(!goalCard || item.is_shortfall) && (",
+        # 분석 전에는 질문 수를 보이지 않습니다.
+        "!unread && (",
+        # 목표 단위는 합치기와 묶기의 대상에서도 뺍니다.
+        "other.id !== item.id && !isGoalCard(other)",
+        "!worksIn(slot).some(isGoalCard)",
+    ):
+        assert text in screen, text
+    assert screen.index("<GoalLines") < screen.index('className="factTable"')
+    # 운영 API가 아직 items를 주지 않으면 지금 카드 그대로입니다.
+    assert "const isGoalCard = (item: ImportItem) => Boolean(item.items?.length);" in MAIN_TSX
+    lines = block(r"function GoalLines\(", r"\n}\n")
+    for text in (
+        "원문",
+        "문장",
+        "⚠ 초안에 넣지 못했습니다.",
+        "⚠ 초안에 넣지 못한 값: ",
+        "아직 끝나지 않은 일이라 넣지 않았습니다.",
+        '"pending"',
+    ):
+        assert text in lines, text
+    assert ".goalLines" in STYLE_CSS
+
+
+def test_new_response_fields_are_optional():
+    api = (WEB / "api.ts").read_text(encoding="utf-8")
+    assert "items?: ImportLine[];" in api
+    assert "missing_items?: Record<string, string[]>;" in api
+    assert 'status: "pending" | "included" | "missing" | "unfinished";' in api
+
+
+def test_paste_screen_says_how_the_memo_is_divided():
+    text = " ".join(MAIN_TSX.split())
+    assert "메모에 목표가 있으면 목표마다, 없으면 업무마다 나누어 성과 1·2에 배정합니다." in text
+    assert "업무 단위로 나누어" not in text
+
+
 def test_classify_handlers_warn_on_occupied_slot_and_report_result():
     assign = block(r"async function assignImport\(", r"async function mergeImports\(")
     assert "confirm(" in assign

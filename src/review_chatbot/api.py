@@ -153,6 +153,7 @@ def view(s, notice=""):
         "overall_scope": s.overall_scope(),
         "competency_recommendations": s.competency_recommendations(),
         "imports": s.imports_view(),
+        "missing_items": {k: s.missing_items(k) for k in P},
         "pending_analysis": s.pending_analysis(),
         "pending_works": s.pending_works(),
     }

@@ -445,6 +445,18 @@ def _split_goal_line(line: str) -> tuple[str | None, str]:
     return name[:GOAL_NAME_MAX].strip(), " ".join(rest)
 
 
+def _is_inline_goal(line: str, below: str, bulleted: bool) -> bool:
+    """목표 줄이 업무에 이어 적은 '목표: 50명'이고 바로 아래에 실적이 있는지 봅니다.
+
+    앞에 이을 업무가 있는지는 부르는 쪽이 봅니다."""
+    return (
+        bulleted
+        and not _BULLET_RE.match(line)
+        and not _BULLET_RE.match(below)
+        and bool(_ACTUAL_LINE_RE.search(below))
+    )
+
+
 def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str]]:
     """메모를 (업무 글, 그 업무에 적용되는 목표 줄) 목록으로 나눕니다.
 
@@ -469,11 +481,8 @@ def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str
         below = raws[i + 1] if i + 1 < len(raws) else ""
         if (
             goal is not None
-            and bulleted
             and work_indent is not None
-            and not _BULLET_RE.match(raws[i])
-            and not _BULLET_RE.match(below)
-            and _ACTUAL_LINE_RE.search(below)
+            and _is_inline_goal(raws[i], below, bulleted)
         ):
             # 업무에 이어 적은 '목표: 50명' 바로 아래에 실적이 있으면 미달을 읽을 수 있게 업무 글에 둡니다.
             goal, work = None, raws[i].strip()
@@ -949,6 +958,10 @@ def _check_field_grounding(
             raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
+class NoWorkError(ValueError):
+    """메모에 실제로 수행한 업무가 없다는 답입니다."""
+
+
 def validate_split_result(
     result: SplitResult,
     source_text: str,
@@ -961,7 +974,7 @@ def validate_split_result(
     downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
     ai_written=True면 바꿔 쓴 문장을 받는 AI용 사실 검사를 씁니다(#230)."""
     if result.reject:
-        raise ValueError("실제로 수행한 업무를 입력하세요.")
+        raise NoWorkError("실제로 수행한 업무를 입력하세요.")
 
     for case in result.cases:
         if not _quote_in_source(case.source_quote, source_text):
