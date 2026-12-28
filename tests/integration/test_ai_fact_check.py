@@ -795,3 +795,89 @@ def test_old_number_without_an_item_name_is_not_replaced_by_the_first_of_two_b()
     s.run(P[0], text="9건으로 정정합니다.")
     said = " ".join(work(s).said)
     assert not work(s).conflict and "제가 9건" in said and "제가 2건" not in said
+
+
+# 작업 2-2 재확인 보고서의 입력입니다.
+def told(action):
+    return answer(action, action=action, result="", achievement="", competencies=[], title="업무 정리")
+
+
+@pytest.mark.parametrize(
+    ("memo", "kept"),
+    [
+        ("제가 교육을 주도했습니다. 안내문 작성은 주도한 게 아니라 지원했습니다.", "제가 교육을 주도했습니다."),
+        ("반납 기록 대조는 팀장이 주도한 게 아니라 제가 주도했습니다.", "제가 주도했습니다."),
+        ("제가 3월이 아니라 4월에 신청을 받았습니다. 3월에는 안내문을 만들었습니다.", "3월에는"),
+    ],
+    ids=["role-in-two", "role-own", "period"],
+)
+def test_memo_that_says_not_this_but_that_keeps_its_facts(memo, kept):
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": "업무 정리", "action": memo, "source_quote": memo,
+    }
+    s, _ = live({"cases": [split], "reject": False}, told(memo), told(memo), told(memo))
+    s.run(P[0], "import", memo)
+    s.run(P[0], "analyze")
+    for t in ("참가자가 만족했습니다.", "준비물도 챙겼습니다."):
+        s.run(P[0], text=t)
+    assert not work(s).unread
+    assert kept in " ".join(work(s).said)
+
+
+def test_fix_in_a_questioned_answer_keeps_the_own_role():
+    led = "반납 기록 대조를 주도했습니다."
+    s, _ = live(counted(7), *[counted(9, action=led)] * 3)
+    for t in (
+        COUNTED,
+        "팀장이 주도한 게 아니라 제가 주도했습니다. 누락은 9건이었습니다.",
+        "9건입니다.",
+        "기록 정리도 직접 했습니다.",
+    ):
+        s.run(P[0], text=t)
+    assert not work(s).unread and not work(s).conflict
+    assert "제가 주도했습니다." in " ".join(work(s).said)
+    assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("stage", "text"),
+    [
+        (STAGES[0], "맞는 값은 9건입니다."),
+        (STAGES[1], "맞는 값은 9건입니다."),
+        (STAGES[0], "다시 세어 보니 9건입니다."),
+        (STAGES[0], "확인해 보니 9건이었습니다."),
+        (STAGES[0], "정확히 9건입니다."),
+        (STAGES[0], "아까 것은 틀렸고 9건입니다."),
+    ],
+    ids=["right-value", "right-value-downward", "recount", "checked", "exactly", "wrong-before"],
+)
+def test_words_before_the_number_still_answer_the_question(stage, text):
+    s, _ = live(counted(7), counted(9), counted(9))
+    if stage != STAGES[0]:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    first = COUNTED if stage == STAGES[0] else COUNTED.replace("제가", "피평가자가")
+    for t in (first, "누락은 9건이었습니다.", text):
+        s.run(P[0], text=t)
+    assert not work(s).unread and not work(s).conflict
+    assert "7건" not in " ".join(work(s).said)
+    assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("reply", "kept"),
+    [
+        ("안내문 9건도 만들었고 누락은 9건입니다.", "안내문 9건"),
+        ("안내문은 9건이고 누락도 9건입니다.", "안내문은 9건"),
+        ("누락은 9건이고 안내문 9건도 만들었습니다.", "안내문 9건"),
+    ],
+    ids=["other-first", "other-first-too", "other-last"],
+)
+def test_another_item_with_the_answered_number_keeps_it(reply, kept):
+    found = "누락 9건을 찾았습니다. 안내문 9건을 만들었습니다."
+    both = counted(9, result=found, achievement=found)
+    s, _ = live(counted(7), counted(9), both, both)
+    for t in (COUNTED, "누락은 9건이었습니다.", reply):
+        s.run(P[0], text=t)
+    said = " ".join(work(s).said)
+    assert kept in said and "7건" not in said
