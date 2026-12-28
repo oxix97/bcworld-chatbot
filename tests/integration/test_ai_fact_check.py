@@ -938,3 +938,106 @@ def test_goal_answer_after_a_reduction_is_applied():
         s.run(P[0], text=t)
     x = work(s)
     assert not x.unread and (x.actual, x.cause) == ("35", "홍보가 늦었습니다.")
+
+
+# 업무명에 든 기간, 수치, 역할을 정정하면 업무명과 초안 첫 문장도 바뀝니다.
+REASONS = {
+    "cause": "홍보가 늦었습니다.",
+    "response": "추가 안내를 보냈습니다.",
+    "plan": "일찍 알리겠습니다.",
+}
+
+
+def titled(title, own, **updates):
+    fields = {"action": own, "result": "", "achievement": "", "competencies": [], "title": title}
+    fields |= {"goal": "50", "actual": "35", "unit": "명", **REASONS}
+    return answer(own, **(fields | updates))
+
+
+def analyzed_work(title, own, *answers, stage=STAGES[0]):
+    """'업무명: 목표 미달' 메모를 가져와 분석한 뒤의 서비스입니다."""
+    who = "제가" if stage == STAGES[0] else "피평가자가"
+    memo = f"- {title}: 목표 50명 중 실제 35명만 신청해 미달함. {who} {own} " + " ".join(
+        REASONS.values()
+    )
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": title, "action": own, "source_quote": memo,
+        "goal": "50", "actual": "35", "unit": "명", **REASONS,
+    }
+    s, _ = live({"cases": [split], "reject": False}, titled(title, own), *answers)
+    if stage != STAGES[0]:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    s.run(P[0], "import", memo)
+    s.run(P[0], "analyze")
+    return s
+
+
+@pytest.mark.parametrize(
+    ("stage", "title", "fix", "fixed", "old"),
+    [
+        (STAGES[0], "6월 별자리 교실 모집", "6월이 아니라 7월에 모집했습니다.",
+         "7월 별자리 교실 모집", "6월"),
+        (STAGES[0], "교실 3회 운영", "3회가 아니라 4회입니다.", "교실 4회 운영", "3회"),
+        (STAGES[0], "교실 모집 총괄", "총괄한 게 아니라 지원했습니다.", "교실 모집 담당", "총괄"),
+        (STAGES[1], "6월 별자리 교실 모집", "6월이 아니라 7월에 모집했습니다.",
+         "7월 별자리 교실 모집", "6월"),
+    ],
+    ids=["period", "number", "role", "downward-period"],
+)
+def test_correction_reaches_the_work_name(stage, title, fix, fixed, old):
+    own = "안내문을 보냈습니다."
+    s = analyzed_work(title, own, *[titled(fixed, own)] * 3, stage=stage)
+    s.run(P[0], text=fix)
+    x, entry = work(s), s.r.entries[P[0]]
+    assert not x.conflict and not x.unread and x.title == fixed
+    for text in (entry.achievement, entry.body):
+        assert f"{fixed} 목표 50명" in text and old not in text
+    s.run(P[0], "confirm")
+
+
+def test_unrelated_answer_leaves_the_work_name_as_written():
+    title, own = "두 곳 교실 모집", "안내문을 보냈습니다."
+    s = analyzed_work(title, own, titled(title, own))
+    s.run(P[0], text="홍보가 늦었기 때문입니다.")
+    assert work(s).title == title
+    assert s.r.entries[P[0]].achievement.startswith(f"{title} 목표 50명")
+
+
+def test_answer_to_a_conflict_leaves_another_number_in_the_work_name():
+    title = "안내문 3건 발송"
+
+    def missed(n, **updates):
+        return titled(title, f"누락 {n}건을 찾았습니다.", **updates)
+
+    s = analyzed_work(title, "누락 7건을 찾았습니다.", missed(9), missed(9), missed(9))
+    for t in ("누락은 9건이었습니다.", "9건입니다.", "홍보가 늦었기 때문입니다."):
+        s.run(P[0], text=t)
+    x = work(s)
+    assert not x.conflict and not x.unread and x.title == title
+    assert "누락 9건" in " ".join(x.said)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "팀장이 총괄한 게 아니라 제가 총괄했습니다.",
+        "팀장이 총괄한 게 아니라 제가 모집을 총괄했습니다.",
+    ],
+    ids=["own-role", "own-role-with-object"],
+)
+def test_own_role_said_again_leaves_the_work_name(text):
+    title, own = "교실 모집 총괄", "안내문을 보냈습니다."
+    s = analyzed_work(title, own, *[titled(title, own)] * 3)
+    s.run(P[0], text=text)
+    x = work(s)
+    assert not x.unread and x.title == title
+    assert s.r.entries[P[0]].achievement.startswith(f"{title} 목표 50명")
+
+
+def test_own_role_given_to_another_leaves_no_old_role_in_the_work_name():
+    title, own = "교실 모집 총괄", "안내문을 보냈습니다."
+    fixed = titled("교실 모집 담당", own)
+    s = analyzed_work(title, own, fixed, fixed, fixed)
+    s.run(P[0], text="제가 총괄한 게 아니라 팀장이 총괄했습니다.")
+    assert work(s).title == "교실 모집 담당"
