@@ -814,11 +814,47 @@ def _quote_goal_lines(source_text: str, quote: str) -> list[str]:
     return found
 
 
+# 목표 외 업무를 묶는 제목 줄입니다. '기타 문의 40건을 처리함'처럼 한 일을 적은 줄은 아닙니다.
+_OFF_GOAL_HEAD_RE = re.compile(
+    r"\W*(?:목표\s*(?:외|이외)|기타|그\s*[밖외])(?:의)?"
+    r"(?:\s*(?:업무|일|과제|활동|사항|실적))?(?:\s*\([^()]*\))?\W*"
+)
+
+
+def has_goal_line(source_text: str, name: str) -> bool:
+    """메모에 이 이름의 목표 줄이 있는지 봅니다."""
+    return _collapse_ws(name) in {
+        _collapse_ws(_split_goal_line(line.strip())[0] or "")
+        for line in normalized(source_text).splitlines()
+    }
+
+
+def _goal_indent(line: str) -> int | None:
+    """업무를 이어 쓰지 않은 목표 줄이면 들여쓰기 칸 수입니다."""
+    goal, work = _split_goal_line(line.strip())
+    return len(line) - len(line.lstrip()) if goal and not work else None
+
+
+def _certain_goals(text: str) -> str:
+    """어느 업무의 것인지 알 수 없는 목표를 빈 목표 줄 '목표:'로 바꾼 메모입니다(#287).
+
+    업무 없이 이어 적은 목표는 짝을 알 수 없고, 목표 외 업무 제목 아래의 업무에는 목표가 없습니다."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    indents = [_goal_indent(line) for line in lines]
+    for i, (line, indent) in enumerate(zip(lines, indents, strict=True)):
+        # 업무 아래 들여 쓴 목표는 들여쓰기가 달라 다음 목표 줄과 이어진 것으로 보지 않습니다.
+        if indent is not None and indent in indents[max(i - 1, 0) : i] + indents[i + 1 : i + 2]:
+            lines[i] = " " * indent + "목표:"
+        elif _OFF_GOAL_HEAD_RE.fullmatch(line):
+            lines[i] = "목표:"
+    return "\n".join(lines)
+
+
 def linked_goal(source_text: str, quote: str) -> str:
     """인용한 업무의 목표 줄이 한 가지일 때 그 목표 이름입니다. 정할 수 없으면 비웁니다(#287)."""
     names = {
         _collapse_ws(_split_goal_line(line)[0] or "")
-        for line in _quote_goal_lines(source_text, quote)
+        for line in _quote_goal_lines(_certain_goals(normalized(source_text)), quote)
     }
     return names.pop() if len(names) == 1 else ""
 

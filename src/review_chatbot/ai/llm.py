@@ -44,7 +44,7 @@ from .providers import PROVIDERS
 from .providers.base import Call
 from .response_format import read_answer, wire_schema
 from .schemas import Analysis, Draft, Message, Revision, SplitResult
-from .splitter import linked_goal, validate_split_result
+from .splitter import has_goal_line, linked_goal, validate_split_result
 
 logger = logging.getLogger(__name__)
 CONNECTION_FAILED = (
@@ -297,8 +297,9 @@ class LLMClient:
             if case.goal_name not in text or len(case.goal_name) > GOAL_NAME_MAX:
                 case.goal_name = ""
             case.goal_name = " ".join(case.goal_name.split())
-            # 업무명을 목표로 옮긴 답은 목표를 비운 것으로 봅니다(#287).
-            if case.goal_name in ("", case.title.strip()):
+            # 메모에 그 이름의 목표 줄 없이 업무명을 목표로 적은 답은 비운 것으로 봅니다(#287).
+            copied = case.goal_name == case.title.strip() and not has_goal_line(text, case.goal_name)
+            if not case.goal_name or copied:
                 case.goal_name = linked_goal(text, case.source_quote)
             try:
                 ai_grounding.check_goal_fields(
