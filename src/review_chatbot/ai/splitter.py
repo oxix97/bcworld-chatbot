@@ -845,7 +845,7 @@ def _certain_goals(text: str) -> str:
         # 업무 아래 들여 쓴 목표는 들여쓰기가 달라 다음 목표 줄과 이어진 것으로 보지 않습니다.
         if indent is not None and indent in indents[max(i - 1, 0) : i] + indents[i + 1 : i + 2]:
             lines[i] = " " * indent + "목표:"
-        elif _OFF_GOAL_HEAD_RE.fullmatch(line):
+        elif _OFF_GOAL_HEAD_RE.fullmatch(_BULLET_RE.sub("", line)):
             lines[i] = "목표:"
     return "\n".join(lines)
 

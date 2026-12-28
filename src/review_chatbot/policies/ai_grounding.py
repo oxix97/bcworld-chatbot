@@ -656,17 +656,25 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
 
     무엇을 고치는지 하나로 정할 수 없으면 원문을 바꾸지 않습니다."""
     said = [_plain(t) for t in before.said]
+    pending = [_plain(t) for t in before.unread]
+    # 거절된 답의 정정은 다시 적용하지 않습니다. 충돌을 묻느라 남긴 답만 이번에 적용합니다(#287).
+    if not before.conflict:
+        said, pending = said + pending, []
     # 나중에 적은 답의 역할·기간 정정은 그보다 먼저 적은 글에만 적용합니다.
-    for source in map(_plain, [*before.unread, text]):
+    for source in [*pending, _plain(text)]:
         for pattern in (_PERIOD, _MORE_PERIODS):
             for m in re.finditer(
                 rf"({pattern.pattern})(?:{_NOT}|에서\s*(?=\S+로\s*{_FIX}))({pattern.pattern})",
                 source,
             ):
-                said = [re.sub(rf"(?<!\d){re.escape(m[1])}", m[2], t) for t in said]
+                stale = rf"(?<!\d){re.escape(m[1])}"
+                # 옛 기간이나 역할이 두 곳 이상이면 어느 것을 고치는지 정할 수 없어 그대로 둡니다.
+                if len(re.findall(stale, "\n".join(said))) == 1:
+                    said = [re.sub(stale, m[2], t) for t in said]
                 source = source.replace(m[0], m[2])
         for m in _ROLE_FIX.finditer(source):
-            said = [_drop_role(t, m["old"], downward) for t in said]
+            if "\n".join(said).count(m["old"]) == 1:
+                said = [_drop_role(t, m["old"], downward) for t in said]
             source = source.replace(m[0], "")
         said.append(source)
     text = said.pop()
@@ -730,21 +738,6 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             kept.append(sentence)
     rest = " ".join(kept)
     return [*said, rest] if rest else said
-
-
-def title_after(before, after, text: str, *, downward: bool = False) -> str:
-    """정정한 기간, 수치, 역할을 업무명에도 적용합니다(#287). 정정이 없으면 업무명은 그대로입니다."""
-    # 앞서 적은 글과 함께 넣어, 고칠 곳이 하나로 정해질 때만 업무명이 바뀌게 합니다.
-    named = before.model_copy(update={"said": [before.title, *before.said]})
-    title = said_after(named, after, text, downward=downward)[0]
-    # '팀장이 총괄한 게 아니라 제가 총괄했습니다'는 본인의 역할이 맞다는 말입니다.
-    rest = _ROLE_FIX.sub("", text)
-    claimed = any(
-        re.search(rf"(?:제가|저는|저도|피평가자[가는])\s+(?:\S+[을를]\s+)?{m['old']}", rest)
-        for m in _ROLE_FIX.finditer(text)
-    )
-    # said_after는 '두 곳'을 '2곳'처럼 다듬으므로, 고친 것이 없으면 적은 그대로 둡니다.
-    return before.title if claimed or title == _plain(before.title) else title
 
 
 def unnumbered(text: str) -> str:

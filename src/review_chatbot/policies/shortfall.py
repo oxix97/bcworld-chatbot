@@ -110,31 +110,49 @@ def plan_sentence(sentence: str) -> str:
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 
-def _written_name(x) -> str:
-    """사용자의 글이 행위자·꾸밈말을 뺀 '제목 목표'나 '제목:'으로 시작할 때만 제목을 업무명으로 씁니다(#156).
+def _written_name(x, after: str = "목표") -> str:
+    """원문이 행위자·꾸밈말을 뺀 '제목 목표'로 시작할 때만 제목을 업무명으로 씁니다(#156).
 
-    제목은 첫 문장의 행동으로 만들거나 기간을 지운 것일 수 있어 그대로 믿지 않습니다."""
+    제목은 첫 문장의 행동으로 만들거나 기간을 지운 것일 수 있어 그대로 믿지 않습니다.
+    after는 원문에서 제목 뒤에 올 수 있는 말입니다."""
     if not x.title or _TITLE_FRAGMENT.search(x.title):
         return ""
-    # 정정한 업무명은 원문이 아니라 정정을 반영한 said에 있습니다(#287).
-    for text in (*x.said, x.source_quote):
-        head = _BULLET.sub("", text.strip())
-        while True:
-            updated = ROLE_MODIFIER.sub("", ACTOR_PREFIX.sub("", head))
-            if updated == head:
-                break
-            head = updated
-        if re.match(rf"{re.escape(x.title)}\s*(?::|목표)", head):
-            return x.title
-    return ""
+    head = _BULLET.sub("", x.source_quote.strip())
+    while True:
+        updated = ROLE_MODIFIER.sub("", ACTOR_PREFIX.sub("", head))
+        if updated == head:
+            break
+        head = updated
+    return x.title if re.match(rf"{re.escape(x.title)}\s*(?:{after})", head) else ""
+
+
+# '두 곳'은 _plain이 숫자로 읽지만 '한 곳'은 읽지 않아 역할 말과 함께 여기서 봅니다.
+_UNSURE_TITLE = re.compile(r"(?<![가-힣])한\s|주도|총괄|전담|리드|책임")
+_CORRECTED = re.compile(r"아니라|아니고|아닙|아니에|말고|정정|잘못")
+
+
+def _may_have_changed(x) -> bool:
+    """업무명이 뒤에 적은 답과 다를 수 있으면 참입니다(#287).
+
+    업무명은 정정해도 바뀌지 않으므로 수치, 기간, 역할이 들었거나 정정하는 말을 적었으면 옛 값일 수 있습니다."""
+    # ai_grounding이 이 모듈을 가져다 쓰므로 함수 안에서 가져옵니다.
+    from .ai_grounding import _plain, periods
+
+    return bool(
+        re.search(r"\d", _plain(x.title))  # '두 곳' 같은 한글 수도 숫자로 읽습니다.
+        or periods(x.title)
+        or _UNSURE_TITLE.search(x.title)
+        or _CORRECTED.search(" ".join(x.said))
+    )
 
 
 def subject(x) -> str:
-    """목표·실적 문장의 앞부분(업무명)을 사례의 제목·상황·업무에서 찾습니다."""
-    # 메모에 적은 업무명이 상황보다 앞섭니다(#287). 원문에 적힌 이름이라 숫자가 있어도 됩니다.
-    if name := _written_name(x):
+    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무·제목에서 찾습니다."""
+    # 메모에 적은 업무명은 달라졌을 수 있는 경우가 아니면 상황보다 먼저 씁니다(#287).
+    if not _may_have_changed(x) and (name := _written_name(x, ":|목표")):
         return name
-    for source in (x.situation, x.task):
+    # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156).
+    for source in (x.situation, x.task, _written_name(x)):
         sentences = _sentences(source)
         if not sentences:
             continue
