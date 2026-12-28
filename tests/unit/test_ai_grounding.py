@@ -315,3 +315,31 @@ def test_unmet_goal_is_not_written_as_achieved():
 )
 def test_work_received_from_others_can_be_written(source, text):
     validate(text, source)
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "줄어듦", "줄어듬", "줄어들고 있음", "줄고 만족도가 오름", "줄어서 한가해짐", "줄음", "줄임",
+        "낮아짐", "짧아짐", "하락함", "절감함",
+    ],
+)
+def test_written_reduction_is_evidence(ending):
+    validate("문의가 줄었습니다.", f"길을 묻는 문의가 {ending}")
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "줄어들 것으로 예상함", "줄어들지 않음", "줄지 않음", "줄어야 함", "줄이려고 함",
+        "줄어듦을 목표로 함", "줄어듦 여부를 확인함", "줄고 있는지 확인함", "감소 목표를 세움",
+    ],
+)
+def test_reduction_that_has_not_happened_is_not_evidence(ending):
+    with pytest.raises(ValueError):
+        validate("문의가 줄었습니다.", f"길을 묻는 문의가 {ending}")
+
+
+def test_shortened_word_is_not_a_reduction():
+    with pytest.raises(ValueError):
+        validate("문의가 줄었습니다.", "문의에 쓴 줄임말을 정리함")
