@@ -607,9 +607,11 @@ def changed_without_correction(before, after, text: str) -> bool:
     old_fields, new_fields = _field_quantities(before), _field_quantities(after)
     cells = {(q.value, q.unit) for q in _goal_cells(after)}
     written = {(q.value, q.unit) for _, q in new_fields}
-    left = {value for value, _ in written | cells}
-    known = {(q.value, q.unit) for q in [*(q for _, q in old_fields), *_goal_cells(before)]}
-    fresh = (written | cells) - known  # AI의 새 답에만 있는 수치입니다.
+    answered = written | cells
+    left = {value for value, _ in answered}
+    known = {(q.value, q.unit) for _, q in old_fields}
+    known |= {(q.value, q.unit) for q in _goal_cells(before)}
+    fresh = answered - known  # AI의 새 답에만 있는 수치입니다.
 
     sentences = _sentences(text)
     # 정정했거나 변화를 적은 문장은 이미 설명한 말입니다. '2건으로 줄었습니다'는 앞 수치 뒤의 변화입니다.
@@ -699,14 +701,18 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
                 _NOT, sentence[new.end : found[i + 1].start]
             ):
                 continue  # 다음 수치로 바뀔 옛 수치입니다.
-            elif (
-                (takes := before.conflict and _takes_place(old_fields, new_fields, label, new, text))
-                or _FIX_TO.match(sentence, new.end)
-                or _renumbered(old_fields, new_fields, label, new)
-            ):
-                gone = None if label and not takes else _dropped(old_fields, new_fields, new)
-                if _replace(said, label, gone, new, written):
-                    removed.append((new.start, end))
+            else:
+                takes = before.conflict and _takes_place(
+                    old_fields, new_fields, label, new, text
+                )
+                if (
+                    takes
+                    or _FIX_TO.match(sentence, new.end)
+                    or _renumbered(old_fields, new_fields, label, new)
+                ):
+                    gone = None if label and not takes else _dropped(old_fields, new_fields, new)
+                    if _replace(said, label, gone, new, written):
+                        removed.append((new.start, end))
         for start, end in reversed(removed):
             # 항목 이름만 남기면 다음 수치의 이름으로 읽히므로 함께 뺍니다.
             name = _NAME_BEFORE.search(sentence, 0, start)

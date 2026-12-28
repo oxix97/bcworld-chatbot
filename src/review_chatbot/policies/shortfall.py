@@ -201,6 +201,7 @@ def _activities(x) -> list[str]:
 def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
     if not is_shortfall(x):
         return []
+    # 업무명이 따로 끊긴 문장이면 구간 이름을 붙이지 않습니다.
     *lead, main = _sentences(goal_actual_sentence(x))
     parts: list[tuple[str | None, str]] = [(None, s) for s in lead] + [("목표·실적", main)]
     if downward:
