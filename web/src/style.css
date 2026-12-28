@@ -1101,6 +1101,11 @@ nav .entry > span {
   background: #dbeafe;
   border-color: #759ff9;
 }
+.chipRow .chip[aria-pressed="true"] {
+  background: #dbeafe;
+  border-color: var(--blue);
+  opacity: 1;
+}
 .evidenceChecklist {
   padding: 14px 16px;
 }
