@@ -24,8 +24,8 @@ def _load_v2_cases(monkeypatch):
     return {case["id"]: case for case in corpus_v2()}
 
 
-def test_prompt_version_is_v16_and_split_prompt_defined():
-    assert prompts.VERSION == "v16"
+def test_prompt_version_is_v17_and_split_prompt_defined():
+    assert prompts.VERSION == "v17"
     for keyword in ("cases", "team_action", "goal", "actual", "unit", "source_quote"):
         assert keyword in prompts.SPLIT
 
