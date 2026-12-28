@@ -173,8 +173,34 @@ def _number(value: str) -> str:
     return match[1] if match else value.strip()
 
 
+def own_case(x):
+    """목표 단위 성과면 미달을 적은 원문만 담은 업무를, 아니면 x를 그대로 돌려줍니다(#289)."""
+    # 메모를 나눈 SplitCase에는 원문 단위 칸이 없습니다.
+    units = getattr(x, "memo_units", None)
+    if not (units and x.short_number and is_shortfall(x)):
+        return x
+    n = x.short_number
+    item = next((i for i in x.items if i.number == n), None)
+    return x.model_copy(
+        update={
+            "memo_units": [],
+            "title": units[n - 1].name,
+            "source_quote": x.said[n - 1],
+            # subject는 원문으로 끝나는 said를 메모만 있는 업무로 봅니다.
+            "said": [*x.said[len(units) + 1 :], x.said[n - 1]],
+            "unread": [],
+            "situation": "",
+            "task": "",
+            "action": item.action if item else "",
+            "result": item.result if item else "",
+            "team_action": item.team_action if item else "",
+        }
+    )
+
+
 def goal_actual_sentence(x) -> str:
     """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
+    x = own_case(x)
     if not is_shortfall(x):
         return ""
     _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
@@ -223,6 +249,7 @@ def _activities(x) -> list[str]:
 
 
 def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
+    x = own_case(x)
     if not is_shortfall(x):
         return []
     # 업무명이 따로 끊긴 문장이면 구간 이름을 붙이지 않습니다.

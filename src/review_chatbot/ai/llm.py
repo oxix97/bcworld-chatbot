@@ -23,7 +23,7 @@ from ..policies import ai_grounding, goal_items
 from ..policies import shortfall as shortfall_policy
 from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
 from ..policies.safety import guard
-from ..policies.writing import observed, unique_sentences
+from ..policies.writing import closed, observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
 from .mock import MockAIClient
 from .prompts import (
@@ -119,12 +119,6 @@ def check_transport(ready: bool, transport: httpx.BaseTransport | None) -> None:
         return
     if transport is None or not ready:
         raise ProviderError(EXTERNAL_MODEL_BLOCKED)
-
-
-def closed(*texts: str) -> str:
-    """빈 글을 빼고 문장 끝을 맞춰 한 글로 잇습니다."""
-    found = [text.strip() for text in texts if text.strip()]
-    return " ".join(t if t[-1] in ".!?" else f"{t}." for t in found)
 
 
 def goal_item(item: WorkItem) -> WorkItem:
@@ -508,6 +502,8 @@ class LLMClient:
     def generate_performance(self, x, *, stage=SELF_STAGE):
         a = x.analysis
         downward = stage in DOWNWARD_STAGES
+        if x.memo_units:
+            return goal_items.draft(x, downward=downward)
         if is_shortfall(x):
             return shortfall_policy.draft(
                 x, x.title or (a.title.strip() if a else ""), downward=downward
