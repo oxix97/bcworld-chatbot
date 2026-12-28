@@ -13,6 +13,7 @@ from . import safety, shortfall
 from .ai_grounding import (
     _CORRECTING,
     _MORE_PERIODS,
+    SHORT_WORDS,
     FactError,
     Quantity,
     _achievement_rates,
@@ -20,6 +21,7 @@ from .ai_grounding import (
     _goals,
     _plain,
     _sentences,
+    _words,
     check_facts,
     quantities,
 )
@@ -47,10 +49,12 @@ _CIRCLED = re.compile(r"[①-⓿]")
 # 가린 값에는 단위나 조사가 바로 붙습니다. '[홍보]안내문'은 이름표입니다.
 _VALUE_NAME = re.compile(r"\[\s*(?:[A-Za-z○*]{1,3}|숫자|수치|수량|금액|비율)\s*\]")
 _JOSA = r"(?:을|를|이|가|은|는|과|와|의|에|에서|에게|으로|로|도|만)(?![가-힣])"
-# 미달을 다시 말하는 문장입니다.
-_SHORT_AGAIN = re.compile(r"미달|못\s*미[치쳤쳐]|미치지|그[쳐쳤치]")
-# 목표를 이뤘다는 말과, 원문에 그 일을 이뤘다고 적은 말입니다. '달성을 위해', '달성 예정'은 이룬 일이 아닙니다.
-_DONE = r"(?:함|했|하였|하여|하며|한\s|하고(?!자)|해(?!야)|됨|됐|되었|\s*(?:[.,()]|완료|$))"
+# 목표를 이뤘다는 말과, 원문에 그 일을 이뤘다고 적은 말입니다. '달성을 위해', '달성 예정', '달성한 게 아님'은
+# 이룬 일이 아닙니다.
+_DONE = (
+    r"(?:함|했|하였|하여|하며|한\s(?!(?:것|게|건)[이은]?\s*아[니닙님])|하고(?!자)|해(?!야)|됨|됐|되었"
+    r"|\s*(?:[.,()]|완료|$))"
+)
 _CLAIMS = (
     (re.compile("성공적"), re.compile("성공적")),
     (
@@ -62,6 +66,10 @@ _CLAIMS = (
         re.compile(rf"(?m)(?<!미)(?:달성|완료|초과){_DONE}|이룸|이뤘|이루었|채움|채웠|넘(?:김|음|겼|었)"),
     ),
 )
+
+_ALL_DONE = re.compile(r"(?:모두|전부)\s*(?:모집|확보|채)")
+# 어느 업무의 목표인지 알려 주지 않는 낱말입니다.
+_NOT_NAME = re.compile("목표|실적|달성|초과|성공|완료|미달|이[뤘루룸뤄]|채[웠움워]|넘")
 
 # {번호: (실적 문장, 코멘트 문장)}
 Texts = dict[int, tuple[str, str]]
@@ -84,6 +92,22 @@ def shared_text(x: Experience) -> str:
 def source_of(x: Experience, number: int) -> str:
     """그 번호의 문장과 대조할 글입니다. 다른 번호의 원문은 넣지 않습니다."""
     return "\n".join(filter(None, (x.said[number - 1], shared_text(x))))
+
+
+def _names(text: str) -> set[str]:
+    """어느 업무를 말하는지 견줄 낱말입니다. 기간과 '목표', '달성' 같은 말은 뺍니다."""
+    text = _MORE_PERIODS.sub(" ", _PERIOD.sub(" ", _plain(text)))
+    return {w for w in _words(text) if not _NOT_NAME.match(w)}
+
+
+def _answers(x: Experience) -> list[str]:
+    return [s for answer in (*x.said[len(x.memo_units) + 1 :], *x.unread) for s in _sentences(answer)]
+
+
+def short_source(x: Experience) -> str:
+    """미달을 적은 원문과, 그 업무를 말한 답입니다. 다른 업무를 이뤘다는 답은 넣지 않습니다."""
+    source = x.said[x.short_number - 1]
+    return "\n".join((source, *(s for s in _answers(x) if _names(s) & _names(source))))
 
 
 def _short_numbers(x: Experience) -> set[int]:
@@ -113,21 +137,26 @@ def reached(x: Experience, text: str, *, downward: bool = False) -> set[str]:
         q for n in short for s in _sentences(x.said[n - 1]) for q in _goals(s)
     ]
     period = x.said[len(x.memo_units)]
+    missed = set[str]().union(*(_names(x.said[n - 1]) for n in short))
+    answers = [s for s in _answers(x) if not _names(s) & missed]
 
     def proved(sentence: str, n: int) -> bool:
-        source, numbers = _plain(x.said[n - 1]), quantities(sentence)
+        own, names, numbers = x.said[n - 1], _names(sentence), quantities(sentence)
+        # 답은 이 문장과 다른 업무를 말한 것이면 근거로 쓰지 않습니다.
+        told = [s for s in answers if not _names(s) or _names(s) & names]
+        source = _plain("\n".join((own, *told)))
         same = sentence_key(sentence) in written.get(n, ())
         if not (same or numbers) or any(
             claim.search(sentence) and not done.search(source) for claim, done in _CLAIMS
         ):
             return False
-        known = quantities(source)
+        known = quantities(_plain(own))
         if any(_has(q, goals) and not _has(q, known) for q in numbers):
             return False
-        # 미달한 업무의 이름이 든 문장입니다. 번호별로 대조한 문장이 아니거나 수치가 없으면 낱말마다 봅니다.
-        names = [x.memo_units[s - 1].name for s in short]
-        words = names if same and numbers else [w for name in names for w in name.split()]
-        if any(len(w) > 1 and w in sentence and w not in source for w in words):
+        # 미달한 업무의 낱말이 들었거나, 이 원문에만 있는 낱말이 없어 어느 업무인지 알 수 없는 문장입니다.
+        if names & missed - _names(source):
+            return False
+        if not names & _names(source) - missed and all("%" in q.unit for q in numbers):
             return False
         if not same:
             try:
@@ -163,18 +192,30 @@ def _calculated(x: Experience, q: Quantity, text: str) -> bool:
 
 
 def _beside_shortfall(x: Experience) -> str:
-    """미달을 적은 원문의 다른 결과와 팀 행동입니다. 미달을 되풀이하는 문장은 뺍니다."""
+    """미달을 적은 원문의 다른 결과와 팀 행동입니다. 미달을 되풀이하거나 목표를 이뤘다는 문장은 뺍니다."""
     item = next((i for i in used(x) if i.number == x.short_number), None)
     if item is None:
         return ""
-    short = [q for value in (x.goal, x.actual) for q in _cell(value, x.unit)]
+    goal, actual = _cell(x.goal, x.unit), _cell(x.actual, x.unit)
+    known = _words(x.memo_units[x.short_number - 1].name) | {"목표", "실적"}
     kept = []
     for sentence in _SENTENCE.split(closed(item.team_action, item.result)):
         found = quantities(sentence)
-        again = found and all(_has(q, short) or _calculated(x, q, _plain(sentence)) for q in found)
-        if not (again or _SHORT_AGAIN.search(sentence)):
+        again = all(any(_has(q, found) for q in cell) for cell in (goal, actual)) and all(
+            _has(q, goal + actual) or _calculated(x, q, _plain(sentence)) for q in found
+        )
+        reached_goal = _ALL_DONE.search(sentence) or any(c.search(sentence) for c, _ in _CLAIMS)
+        # 수치, 업무 이름, 미달 표현 말고 낱말이 둘은 있어야 다른 내용입니다.
+        others = _words(SHORT_WORDS.sub(" ", sentence)) - known
+        if not (again or reached_goal) and len(others) > 1:
             kept.append(sentence)
     return " ".join(kept)
+
+
+def _repeats(text: str, other: str) -> bool:
+    """text가 other에 적은 낱말과 수치뿐이면 참입니다('안내문 정비'와 '안내문을 정비했습니다')."""
+    known = quantities(other)
+    return _words(text) <= _words(other) and all(_has(q, known) for q in quantities(text))
 
 
 def _texts(x: Experience, *, downward: bool = False) -> Texts:
@@ -194,8 +235,8 @@ def _texts(x: Experience, *, downward: bool = False) -> Texts:
         found, action = closed(item.team_action, item.result), closed(item.action)
         achievement = found and (closed(item.achievement) or found)
         comment = closed(item.comment)
-        if not found and (comment or not action):
-            comment = closed(comment, item.achievement)
+        if not found and (comment or not _repeats(item.achievement, action)):
+            comment = closed(comment or action, item.achievement)
         comment = comment or action
         if x.off_goal:
             facts = source_of(x, item.number)

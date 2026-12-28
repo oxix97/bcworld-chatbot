@@ -45,6 +45,7 @@ from ..policies import completion, goal_items, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies import shortfall as shortfall_policy
 from ..policies.ai_grounding import (
+    _CORRECTING,
     OTHERS_WORK,
     FactError,
     changed_without_correction,
@@ -745,7 +746,7 @@ class ReviewService:
         if x and (reached := goal_items.reached(x, text, downward=self.downward)):
             checks["reached"] = reached
         if x and x.memo_units and checks.get("shortfall"):
-            checks["short_source"] = goal_items.source_of(x, x.short_number)
+            checks["short_source"] = goal_items.short_source(x)
         self.ai.validate(text, facts, **checks)
 
     def _check_feedback(self, feedback: Feedback, x: Experience) -> None:
@@ -754,14 +755,21 @@ class ReviewService:
         self._validate(x, feedback.suggestion, facts, **self.checks())
 
     def _check_analysis(
-        self, before: Experience, x: Experience, said: list[str], unread: list[str]
+        self,
+        before: Experience,
+        x: Experience,
+        said: list[str],
+        unread: list[str],
+        heard: str = "",
     ) -> None:
-        """AI가 정리한 업무를 사용자가 적은 글과 대조합니다. 새로 적은 기여는 근거로 쓰지 않습니다."""
+        """AI가 정리한 업무를 사용자가 적은 글과 대조합니다. 새로 적은 기여는 근거로 쓰지 않습니다.
+
+        heard는 이번에 반영하는 답입니다."""
         x.said, x.unread = said, unread
         if x.conflict:
             return
         if x.memo_units:
-            self._clear_unusable(before, x)
+            self._clear_unusable(before, x, heard)
         known = x.model_copy(update={"contribution": before.contribution})
         if x.memo_units:
             self._check_items(known)
@@ -794,16 +802,18 @@ class ReviewService:
                     error.number = number
                     raise
 
-    def _clear_unusable(self, before: Experience, x: Experience) -> None:
+    def _clear_unusable(self, before: Experience, x: Experience, heard: str) -> None:
         """없어도 초안을 쓸 수 있는 칸이 근거와 맞지 않으면 다시 묻지 않고 그 칸만 비웁니다(#289).
 
         미달의 원인·대응·계획은 앞서 확인한 내용이 있으면 되돌리고, 없으면 질문이 다시 묻습니다.
+        정정하는 답이면 앞의 내용이 틀렸을 수 있으므로 되돌리지 않습니다.
         AI 제목은 목표 이름이 있으면 쓰지 않습니다."""
         if questions.is_shortfall(x):
             source = goal_items.source_of(x, x.short_number)
+            fixing = _CORRECTING.search(heard)
             for name in ("cause", "response", "plan"):
                 if not self._is_grounded(x, getattr(x, name), source):
-                    known = getattr(before, name)
+                    known = "" if fixing else getattr(before, name)
                     kept = known if self._is_grounded(x, known, source) else ""
                     for target in filter(None, (x, x.analysis)):
                         setattr(target, name, kept)
@@ -1363,7 +1373,7 @@ class ReviewService:
                 if k in P:
                     self._check_performance(k, text)
                 else:
-                    self.ai.validate(text, basis, **checks)
+                    self._validate(x, text, basis, **checks)
 
             if op in ("confirm", "accept"):
                 if e.quality == "EMPTY":
@@ -1495,7 +1505,7 @@ class ReviewService:
                     else:
                         said = said_after(before, answer, t, downward=self.downward)
                         unread = []
-                    self._check_analysis(before, answer, said, unread)
+                    self._check_analysis(before, answer, said, unread, heard)
 
                 x = self._ask(extract, check_answer)
             else:
@@ -1567,6 +1577,10 @@ class ReviewService:
         )
         action = "PARTIAL" if gap else "DRAFT"
         reply = "확인된 내용만 검토해 주세요."
+        # 목표 단위에서 이번에 비운 칸은 정정했다는 안내보다 먼저 다시 묻습니다(#289).
+        emptied = x.memo_units and {
+            "원인": before.cause, "대응": before.response, "계획": before.plan
+        }.get(gap or "")  # fmt: skip
         revised_shortfall = any(
             getattr(before, field) and getattr(before, field) != getattr(x, field)
             for field in (
@@ -1593,6 +1607,7 @@ class ReviewService:
         elif (
             changed
             and gap not in C
+            and not emptied
             and (
                 (
                     before.action

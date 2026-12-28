@@ -328,6 +328,10 @@ def _derived(q: Quantity, sentence: str, source: str) -> bool:
     )
 
 
+# 목표에 못 미쳤다는 말입니다.
+SHORT_WORDS = re.compile(r"(?:미달|못\s*미[치침쳤쳐]|미치지(?:\s*못)?|그[치침쳤쳐])[가-힣]*")
+
+
 def _achievement_rates(source: str) -> list[Decimal]:
     """목표마다 바로 뒤(없으면 바로 앞)에 적은 같은 단위의 실적으로 계산합니다."""
     rates = []

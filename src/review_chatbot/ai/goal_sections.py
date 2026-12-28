@@ -35,8 +35,10 @@ _PERIOD_LINE_RE = re.compile(
 _PERIOD_KIND_RE = re.compile(r"분기|반기|월")
 # splitter._BULLET_RE는 목표 없는 메모도 함께 쓰므로, 목표로 나눌 때만 더 읽는 글머리표입니다.
 _MORE_BULLETS_RE = re.compile(r"^[–▪○■□]\s+")
-# 업무 다음 줄에 이어 적은 미달의 원인, 대응, 계획입니다.
+# 미달한 업무 다음 줄에 이어 적은 원인, 대응, 계획입니다.
 _REASON_LINE_RE = re.compile(r"(?:원인|대응|대책|조치|(?:(?:향후|개선)\s*)?계획)\s*:")
+# 수치를 가린 '목표 [N]명 중 [N]명'이나 '40명 중 28명'입니다.
+_OUT_OF_RE = re.compile(r"목표|[\d\]]\s*[가-힣]{0,3}\s*(?:중|가운데)\s.*[\d\[]")
 _GREETING_RE = re.compile(
     r"(?:안녕하(?:세요|십니까)|(?:늘\s)?감사(?:합|드립)니다|수고(?:하세요|하십니다|하셨습니다)"
     r"|잘\s?부탁(?:드립|합)니다)\W*"
@@ -176,6 +178,14 @@ def _next_periods(old: set[str], line: str) -> set[str]:
     }
 
 
+def _is_short(work: _Work) -> bool:
+    """목표에 못 미친 업무이면 참입니다. 수치로 알 수 없으면 미달을 말하는 표현을 봅니다."""
+    text = " ".join(work.lines)
+    if rates := ai_grounding._achievement_rates(text):
+        return min(rates) < 100
+    return bool(ai_grounding.SHORT_WORDS.search(text) and _OUT_OF_RE.search(text))
+
+
 def _unit(work: _Work) -> MemoUnit:
     quote = "\n".join(work.lines)
     colon = _COLON_RE.match(quote)
@@ -270,12 +280,22 @@ def goal_sections(text: str) -> GoalMemo | None:
                 not _BULLET_RE.match(line)
                 and (current is None or any(kind and kind[0] in p for p in above))
             ):
-                # 목표 위의 기간은 다음 기간이 나올 때까지의 목표와 목표 외 업무에 적용합니다.
-                above = _next_periods(above, heading[1])
-                rest.append(_Work(indent, [line], [raw], counts=False))
+                if (
+                    heads_goal
+                    or current is None
+                    or next(s.works for s in reversed(sections) if not s.continued)
+                ):
+                    # 목표 위의 기간은 다음 기간이 나올 때까지의 목표와 목표 외 업무에 적용합니다.
+                    # 목표 이름 바로 아래에서 나눈 기간은 그 목표에만 적용합니다.
+                    above = _next_periods(above, heading[1])
+                    rest.append(_Work(indent, [line], [raw], counts=False))
                 if current and not heads_goal:
                     current = _Section(
-                        current.name, current.own, above, current.key, continued=True
+                        current.name,
+                        current.own,
+                        _next_periods(current.above, heading[1]),
+                        current.key,
+                        continued=True,
                     )
                     sections.append(current)
                     bucket = current.works
@@ -296,8 +316,11 @@ def goal_sections(text: str) -> GoalMemo | None:
 
         if work and (
             indent > work.indent
-            or _REASON_LINE_RE.match(plain)
-            or (work.bulleted and not _BULLET_RE.match(body))
+            or (
+                _is_short(work)
+                if _REASON_LINE_RE.match(plain)
+                else work.bulleted and not _BULLET_RE.match(body)
+            )
         ):
             work.lines.append(body)
             work.raws.append(raw)
@@ -316,7 +339,9 @@ def goal_sections(text: str) -> GoalMemo | None:
             bucket.append(work)
             home = bucket
 
-    if not sections or not all(s.works or s.continued for s in sections):
+    # 목표 바로 아래에서 기간을 나누면 첫 구간은 비어 있습니다.
+    split_goals = {s.key for s in sections if s.continued and s.works}
+    if not sections or not all(s.works or s.continued or s.key in split_goals for s in sections):
         return None
     merged: dict[str, list[_Section]] = {}
     for s in sections:
