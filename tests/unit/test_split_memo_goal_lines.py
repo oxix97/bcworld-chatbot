@@ -259,3 +259,22 @@ def test_linked_goal_is_empty_without_a_goal_line():
 
 def test_linked_goal_collapses_spaces_like_the_ai_goal():
     assert linked_goal(f"목표: 관람  안내 개선\n- {WORK}", f"- {WORK}") == "관람 안내 개선"
+
+
+@pytest.mark.parametrize(
+    ("lines", "goal"),
+    [
+        # 업무 아래 들여 쓴 목표와 다음 목표 줄은 이어 적은 목표가 아닙니다.
+        (("- 가상 점검", "  목표: 교실 만족도 개선", "목표: 행사 운영", f"- {WORK}"), "행사 운영"),
+        (("올해 목표:", "목표: 행사 운영", f"- {WORK}"), "행사 운영"),
+        # '기타'로 시작해도 업무를 적은 줄은 제목이 아닙니다.
+        (("목표: 행사 운영", "- 기타 문의 40건을 처리함", f"- {WORK}"), "행사 운영"),
+        (("목표: 행사 운영", "- 기타 업무", f"- {WORK}"), ""),
+        (("목표: 행사 운영", "그 외 업무 (지원)", f"- {WORK}"), ""),
+        # 목표 외 제목 뒤에 새 목표 줄이 나오면 그 목표를 씁니다.
+        (("기타 업무", "- 가상 점검", "목표: 행사 운영", f"- {WORK}"), "행사 운영"),
+    ],
+    ids=["indented", "header", "work-line", "bulleted-heading", "note", "next-goal"],
+)
+def test_linked_goal_only_when_it_is_certain(lines, goal):
+    assert linked_goal("\n".join(lines), f"- {WORK}") == goal
