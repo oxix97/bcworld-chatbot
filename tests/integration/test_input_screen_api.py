@@ -1,6 +1,7 @@
 """금지 정보와 무관한 요청을 빼거나 막는 동작을 API와 외부 요청에서 확인합니다. 사례는 모두 가상입니다(#240, #270)."""
 
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -77,6 +78,12 @@ def send(client, op, text="", expected=200):
     return response.json()
 
 
+def leaked(text):
+    """남아 있는 금지 정보입니다. 무작위 ID(16진수 32자)에 우연히 든 '5678'은 세지 않습니다."""
+    text = re.sub(r"[0-9a-f]{32}", "", text)
+    return [v for v in VALUES if v in text]
+
+
 def said(data, op):
     """사용자가 적은 글로 남은 내용입니다."""
     if op == "chat":
@@ -91,7 +98,7 @@ def test_removed_values_never_reach_the_review(client, op, text, left, notice):
     assert data["notice"] == notice
     assert left.rstrip(".") in said(data, op)
     for body in (data, client.get(URL).json()):
-        assert not any(v in json.dumps(body, ensure_ascii=False) for v in VALUES)
+        assert not leaked(json.dumps(body, ensure_ascii=False))
 
 
 @pytest.mark.parametrize("op", ["chat", "import"])
@@ -228,7 +235,7 @@ def test_external_requests_have_no_removed_value():
     memo.run(KEY, "analyze")
     assert len(chat_sent) == len(memo_sent) == 2
     assert LEFT in chat_sent[0] and LEFT in memo_sent[0]
-    assert not any(v in body for body in chat_sent + memo_sent for v in VALUES)
+    assert not leaked("\n".join(chat_sent + memo_sent))
 
 
 @pytest.mark.parametrize("op", ["chat", "import", "edit"])
@@ -249,7 +256,7 @@ def test_answer_kept_without_a_draft_has_no_removed_value():
     assert service.notice == BOTH
     kept = [t for x in service.r.experiences.values() for t in (*x.said, *x.unread)]
     assert LEFT in kept
-    assert not any(v in text for text in (*kept, service.r.model_dump_json()) for v in VALUES)
+    assert not leaked("\n".join((*kept, service.r.model_dump_json())))
 
 
 def test_every_screen_shows_the_notice():
