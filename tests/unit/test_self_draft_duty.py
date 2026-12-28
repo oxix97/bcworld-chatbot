@@ -649,7 +649,7 @@ def test_shortfall_name_from_the_goal_sentence_is_unchanged(texts, stage):
 def test_repeated_duty_still_names_the_shortfall():
     duty = "가상 온실 안내 업무를 맡았습니다."
     s = talk(f"제가 {duty} 제가 안내판을 정리했습니다.", duty, "목표는 30건이었고 실제 처리는 21건이었습니다.")
-    assert entry(s).body.startswith("가상 온실 안내 업무를 맡았습니다 목표 30건 대비 실적은 21건에 그쳐")
+    assert entry(s).body.startswith("가상 온실 안내 업무를 맡았습니다. 목표 30건 대비 실적은 21건에 그쳐")
 
 
 def test_only_the_named_duty_names_the_shortfall():
@@ -658,7 +658,7 @@ def test_only_the_named_duty_names_the_shortfall():
         "가상 온실 급수 업무를 맡았습니다. 저는 화분 이름표 관리를 맡았습니다.",
         "목표는 30건이었고 실제 처리는 21건이었습니다.",
     )
-    assert entry(s).body.startswith("화분 이름표 관리를 맡았습니다 목표 30건 대비")
+    assert entry(s).body.startswith("화분 이름표 관리를 맡았습니다. 목표 30건 대비")
 
 
 def test_downward_duty_is_not_dropped_by_a_denial():
@@ -669,7 +669,7 @@ def test_downward_duty_is_not_dropped_by_a_denial():
         "목표는 30건이었고 실제 처리는 21건이었습니다.",
         stage="하향 1차",
     )
-    assert entry(s).body.startswith("피평가자가 가상 온실 안내 업무를 담당했습니다 목표 30건 대비")
+    assert entry(s).body.startswith("피평가자가 가상 온실 안내 업무를 담당했습니다. 목표 30건 대비")
 
 
 def test_downward_edit_still_needs_evidence():

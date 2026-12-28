@@ -1642,6 +1642,44 @@ nav .entry > span {
   color: #64748b;
   font-size: 11px;
 }
+.goalLines {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.goalLines li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 4px 8px;
+  padding: 8px 12px;
+  border-left: 3px solid #cbd5e1;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.goalLines li[data-status="missing"] {
+  border-left-color: #f59e0b;
+}
+.goalLines b {
+  color: #64748b;
+  font-size: 11px;
+}
+.goalLines p {
+  margin: 0;
+  color: #334155;
+  white-space: pre-line;
+}
+.goalLines .lineNote {
+  color: #64748b;
+}
+.goalLines .lineMissing {
+  color: #8d4900;
+}
+.missingItems {
+  overflow-wrap: anywhere;
+}
 .classifyCardActions {
   display: flex;
   flex-wrap: wrap;

@@ -315,3 +315,59 @@ def test_unmet_goal_is_not_written_as_achieved():
 )
 def test_work_received_from_others_can_be_written(source, text):
     validate(text, source)
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "줄어듦", "줄어듬", "줄어들고 있음", "줄고 만족도가 오름", "줄어서 한가해짐", "줄음", "줄임",
+        "낮아짐", "짧아짐", "하락함", "절감함", "줄임으로 목표를 달성함",
+    ],
+)
+def test_written_reduction_is_evidence(ending):
+    validate("문의가 줄었습니다.", f"길을 묻는 문의가 {ending}")
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "줄어들 것으로 예상함", "줄어들지 않음", "줄지 않음", "줄어야 함", "줄이려고 함",
+        "줄어듦을 목표로 함", "줄어듦 여부를 확인함", "줄고 있는지 확인함", "감소 목표를 세움",
+        "줄어듦이 예상됨", "줄어듦이 목표임", "줄어듦으로 예상됨", "줄어듦이 없었음",
+        "줄고 있지 않음", "줄어들고 있지 않음", "줄고 있을 것으로 기대함", "줄어서는 안 됨",
+    ],
+)
+def test_reduction_that_has_not_happened_is_not_evidence(ending):
+    with pytest.raises(ValueError):
+        validate("문의가 줄었습니다.", f"길을 묻는 문의가 {ending}")
+
+
+def test_shortened_word_is_not_a_reduction():
+    with pytest.raises(ValueError):
+        validate("문의가 줄었습니다.", "문의에 쓴 줄임말을 정리함")
+
+
+@pytest.mark.parametrize("below", ["목표 50명 중 35명이 신청함", "  계획 단계부터 참여함"])
+@pytest.mark.parametrize("ending", ["줄임", "줄음", "줄어듦", "감소", "줄고"])
+def test_reduction_at_the_end_of_a_line_is_evidence(ending, below):
+    validate("문의가 줄었습니다.", f"길을 묻는 문의가 {ending}\n{below}")
+
+
+@pytest.mark.parametrize(
+    "fix", ["6월이 아니라 7월에 했습니다.", "주도한 게 아니라 지원했습니다."], ids=["period", "role"]
+)
+def test_period_or_role_written_twice_is_left_as_written(fix):
+    said = ["제가 6월에 대조를 주도했습니다.", "제가 6월에 안내문 작성도 주도했습니다."]
+    before = Experience(said=said)
+    assert said_after(before, before, fix)[:2] == said
+
+
+@pytest.mark.parametrize(("conflict", "month"), [(False, "6월"), (True, "7월")])
+def test_fix_in_a_rejected_answer_is_not_applied_again(conflict, month):
+    before = Experience(
+        said=["제가 6월에 안내문을 만들었습니다."],
+        unread=["6월이 아니라 7월입니다."],
+        conflict=conflict,
+    )
+    said = said_after(before, before, "홍보가 늦었습니다.")
+    assert said[0] == f"제가 {month}에 안내문을 만들었습니다."

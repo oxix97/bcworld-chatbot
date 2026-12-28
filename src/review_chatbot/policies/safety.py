@@ -470,8 +470,13 @@ _OVERSTATEMENT = re.compile(
 
 
 UNGROUNDED_MESSAGE = "근거를 먼저 확인하세요."
+# 아직 일어나지 않은 일을 가리는 뒷말은 같은 줄에서만 봅니다. 다음 줄은 다른 말입니다(#287).
 OBSERVED_REDUCTION = re.compile(
-    r"줄었|줄어들었|줄어든|줄였|감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
+    r"줄(?:었|였)|줄어(?:서(?!는)|\s?(?:든|들었))"
+    r"|(?:줄|줄어들)(?:고|며)(?![ \t]*있(?:는지|을|지[ \t]*않))"
+    r"|(?:줄임(?!말)|줄음|줄어[듦듬])"
+    r"(?!(?:을|를|이|은)?[ \t]*(?:목표|여부|계획|예정|예상|기대|위해|없)|으로[ \t]*(?:예상|예정|기대))|"
+    r"감소(?![ \t]*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
 )
 OFF_GOAL_MESSAGE = (
     "목표 외 업무에는 목표를 달성했다고 쓸 수 없습니다. 확인한 행동과 결과로 적어 주세요."
@@ -506,13 +511,15 @@ def _values(text):
     }
 
 
-def require_shortfall_sentence(text, facts, shortfall):
+def require_shortfall_sentence(text, facts, shortfall, claims=None):
+    """claims는 과장 표현을 볼 (글, 근거)입니다. 없으면 text와 facts를 봅니다(#289)."""
     goal, actual = (v.replace(",", "") for v in shortfall)
     if not any(
         {goal, actual} <= _values(sentence)
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text)
     ):
         raise ValueError("목표 미달 사례는 목표와 실적을 함께 적은 문장을 포함해 주세요.")
+    text, facts = claims or (text, facts)
     for m in _OVERSTATEMENT.finditer(text):
         if m.group() not in facts:
             raise ValueError("목표 미달 사실과 맞지 않는 과장 표현을 제거하세요.")
@@ -632,8 +639,8 @@ def check_claims(text, facts, claims):
         raise ValueError("제작 주체를 확인하세요.")
 
 
-def check_goal(text, facts, off_goal, shortfall):
+def check_goal(text, facts, off_goal, shortfall, claims=None):
     if off_goal and goal_claim(text, facts):
         raise ValueError(OFF_GOAL_MESSAGE)
     if shortfall:
-        require_shortfall_sentence(text, facts, shortfall)
+        require_shortfall_sentence(text, facts, shortfall, claims)

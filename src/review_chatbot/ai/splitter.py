@@ -11,7 +11,7 @@ from ..policies.grounding import (
 )
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
-from ..policies.safety import _TITLE, guard
+from ..policies.safety import _TITLE, OBSERVED_REDUCTION, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import formal, polite_sentence
 from .schemas import SplitCase, SplitResult
@@ -224,10 +224,6 @@ _NON_WORK_TODO_RE = re.compile(r"(?:필요|예정|해야|할\s*것|할\s*일|확
 _NON_WORK_MEAL_RE = re.compile(r"점심|저녁|식사|회식|간식")
 _SHORTFALL_PREFIX_RE = re.compile(r"^(.+?),\s*(.+)$", re.DOTALL)
 _TASK_ROLE_RE = re.compile(r"담당|맡았|책임")
-_OBSERVED_REDUCTION_RE = re.compile(
-    r"줄었|줄어들었|줄어든|줄였|줄임|"
-    r"감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
-)
 _FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
 
 
@@ -449,6 +445,18 @@ def _split_goal_line(line: str) -> tuple[str | None, str]:
     return name[:GOAL_NAME_MAX].strip(), " ".join(rest)
 
 
+def _is_inline_goal(line: str, below: str, bulleted: bool) -> bool:
+    """목표 줄이 업무에 이어 적은 '목표: 50명'이고 바로 아래에 실적이 있는지 봅니다.
+
+    앞에 이을 업무가 있는지는 부르는 쪽이 봅니다."""
+    return (
+        bulleted
+        and not _BULLET_RE.match(line)
+        and not _BULLET_RE.match(below)
+        and bool(_ACTUAL_LINE_RE.search(below))
+    )
+
+
 def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str]]:
     """메모를 (업무 글, 그 업무에 적용되는 목표 줄) 목록으로 나눕니다.
 
@@ -473,11 +481,8 @@ def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str
         below = raws[i + 1] if i + 1 < len(raws) else ""
         if (
             goal is not None
-            and bulleted
             and work_indent is not None
-            and not _BULLET_RE.match(raws[i])
-            and not _BULLET_RE.match(below)
-            and _ACTUAL_LINE_RE.search(below)
+            and _is_inline_goal(raws[i], below, bulleted)
         ):
             # 업무에 이어 적은 '목표: 50명' 바로 아래에 실적이 있으면 미달을 읽을 수 있게 업무 글에 둡니다.
             goal, work = None, raws[i].strip()
@@ -800,22 +805,81 @@ def _goal_periods(line: str) -> set[str]:
     return ai_grounding.periods(line[: match.start(2)]) if match else set()
 
 
+def _in_quote(line: str, quoted: list[str]) -> bool:
+    # 글자가 없는 '-' 줄은 모든 '- …' 인용에 들어 있어 뺍니다.
+    return bool(re.search(r"\w", line)) and any(line in q or q in line for q in quoted)
+
+
+def _quote_goal_lines(source_text: str, quote: str) -> list[str]:
+    """인용이 든 업무마다 그 업무에 적용되는 목표 줄입니다. 목표 줄이 없는 업무는 빈 문자열입니다."""
+    quoted = [_collapse_ws(line) for line in quote.splitlines() if line.strip()]
+    found = []
+    # AI는 Mock이 빼는 줄도 업무로 나눌 수 있어 모든 줄에서 찾습니다.
+    for block, goal_line in _segment_blocks(normalized(source_text), keep_all=True):
+        # 세부 줄 하나만 같은 다른 업무의 목표는 쓰지 않습니다.
+        first = _collapse_ws(block.splitlines()[0])
+        if _in_quote(first, quoted) or _collapse_ws(quote) in _collapse_ws(block):
+            found.append(goal_line)
+    return found
+
+
+# 목표 외 업무를 묶는 제목 줄입니다. '기타 문의 40건을 처리함'처럼 한 일을 적은 줄은 아닙니다.
+_OFF_GOAL_HEAD_RE = re.compile(
+    r"\W*(?:목표\s*(?:외|이외)|기타|그\s*[밖외])(?:의)?"
+    r"(?:\s*(?:업무|일|과제|활동|사항|실적))?(?:\s*\([^()]*\))?\W*"
+)
+
+
+def has_goal_line(source_text: str, name: str) -> bool:
+    """메모에 이 이름의 목표 줄이 있는지 봅니다."""
+    return _collapse_ws(name) in {
+        _collapse_ws(_split_goal_line(line.strip())[0] or "")
+        for line in normalized(source_text).splitlines()
+    }
+
+
+def _goal_indent(line: str) -> int | None:
+    """업무를 이어 쓰지 않은 목표 줄이면 들여쓰기 칸 수입니다."""
+    goal, work = _split_goal_line(line.strip())
+    return len(line) - len(line.lstrip()) if goal and not work else None
+
+
+def _certain_goals(text: str) -> str:
+    """어느 업무의 것인지 알 수 없는 목표를 빈 목표 줄 '목표:'로 바꾼 메모입니다(#287).
+
+    업무 없이 이어 적은 목표는 짝을 알 수 없고, 목표 외 업무 제목 아래의 업무에는 목표가 없습니다."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    indents = [_goal_indent(line) for line in lines]
+    for i, (line, indent) in enumerate(zip(lines, indents, strict=True)):
+        # 업무 아래 들여 쓴 목표는 들여쓰기가 달라 다음 목표 줄과 이어진 것으로 보지 않습니다.
+        if indent is not None and indent in indents[max(i - 1, 0) : i] + indents[i + 1 : i + 2]:
+            lines[i] = " " * indent + "목표:"
+        elif _OFF_GOAL_HEAD_RE.fullmatch(_BULLET_RE.sub("", line)):
+            lines[i] = "목표:"
+    return "\n".join(lines)
+
+
+def linked_goal(source_text: str, quote: str) -> str:
+    """인용한 업무의 목표 줄이 한 가지일 때 그 목표 이름입니다. 정할 수 없으면 비웁니다(#287)."""
+    names = {
+        _collapse_ws(_split_goal_line(line)[0] or "")
+        for line in _quote_goal_lines(_certain_goals(normalized(source_text)), quote)
+    }
+    return names.pop() if len(names) == 1 else ""
+
+
 def heading_periods(source_text: str, quote: str) -> str:
     """업무의 제목 줄과 목표 줄에 적은 기간입니다(#276·#280).
 
     제목은 다음 제목이 나올 때까지 그 아래 업무에, 목표 줄은 _segment_blocks가 정한 업무에 해당합니다."""
     quoted = [_collapse_ws(line) for line in quote.splitlines() if line.strip()]
 
-    def in_quote(line: str) -> bool:
-        # 글자가 없는 '-' 줄은 모든 '- …' 인용에 들어 있어 뺍니다.
-        return bool(re.search(r"\w", line)) and any(line in q or q in line for q in quoted)
-
     above: set[str] = set()
     group: set[str] = set()
     found: set[str] = set()
     for line in filter(None, map(_collapse_ws, source_text.splitlines())):
         goal = _split_goal_line(line)[0]
-        if in_quote(line):
+        if _in_quote(line, quoted):
             found |= above | group
         elif goal == "" and not _BULLET_RE.match(line):
             # '올해 목표:'만 적은 줄은 그 아래에 나눠 적은 목표를 묶는 제목입니다.
@@ -828,12 +892,8 @@ def heading_periods(source_text: str, quote: str) -> str:
             or _SENTENCE_END_RE.search(line)
         ):
             above = ai_grounding.periods(line) or above
-    # AI는 Mock이 빼는 줄도 업무로 나눌 수 있어 모든 줄에서 찾습니다.
-    for block, goal_line in _segment_blocks(normalized(source_text), keep_all=True):
-        # 세부 줄 하나만 같은 다른 업무의 목표는 쓰지 않습니다.
-        first = _collapse_ws(block.splitlines()[0])
-        if in_quote(first) or _collapse_ws(quote) in _collapse_ws(block):
-            found |= _goal_periods(goal_line)
+    for goal_line in _quote_goal_lines(source_text, quote):
+        found |= _goal_periods(goal_line)
     return " ".join(sorted(found))
 
 
@@ -898,6 +958,10 @@ def _check_field_grounding(
             raise ValueError("수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.")
 
 
+class NoWorkError(ValueError):
+    """메모에 실제로 수행한 업무가 없다는 답입니다."""
+
+
 def validate_split_result(
     result: SplitResult,
     source_text: str,
@@ -910,7 +974,7 @@ def validate_split_result(
     downward=True(하향 평가)면 원문의 '제가'·'저는'을 '평가자는'으로 읽은 사본도 수치 근거로 씁니다(#139).
     ai_written=True면 바꿔 쓴 문장을 받는 AI용 사실 검사를 씁니다(#230)."""
     if result.reject:
-        raise ValueError("실제로 수행한 업무를 입력하세요.")
+        raise NoWorkError("실제로 수행한 업무를 입력하세요.")
 
     for case in result.cases:
         if not _quote_in_source(case.source_quote, source_text):
@@ -967,7 +1031,7 @@ def validate_split_result(
 
         non_quote_text = " ".join(written)
         if re.search(r"감소|줄었|줄어들|줄어든|줄였", non_quote_text) and not (
-            _OBSERVED_REDUCTION_RE.search(case.source_quote)
+            OBSERVED_REDUCTION.search(case.source_quote)
         ):
             raise ValueError("근거를 먼저 확인하세요.")
 

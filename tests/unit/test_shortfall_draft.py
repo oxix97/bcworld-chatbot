@@ -245,3 +245,80 @@ def test_shortfall_title_drops_role_modifier_after_actor(head, title, stage):
         unit="건",
     )
     assert MockAIClient().generate_performance(x, stage=stage).title == title
+
+
+ROW = "별자리 교실 모집 목표 50명 중 실제 35명만 신청해 미달함"
+MISSED = " 목표 50명 대비 실적은 35명에 그쳐 목표에 미치지 못했습니다."
+
+
+def _recruit(title, source, situation="하반기 업무 기록입니다."):
+    return Experience(
+        title=title, situation=situation, goal="50", actual="35", unit="명", source_quote=source
+    )
+
+
+@pytest.mark.parametrize("situation", ["하반기 업무 기록입니다.", "하반기", "모집을 진행했습니다."])
+@pytest.mark.parametrize(
+    ("title", "source"),
+    [
+        ("별자리 교실 모집", f"- 별자리 교실 모집: {ROW}"),
+        ("별자리 교실 모집", ROW),
+    ],
+)
+def test_written_work_name_comes_before_the_situation(title, source, situation):
+    x = _recruit(title, source, situation)
+    assert shortfall_policy.goal_actual_sentence(x) == title + MISSED
+
+
+def test_finished_situation_is_its_own_sentence():
+    x = _recruit("모집", "", "별자리 교실을 모집했습니다.")
+    assert shortfall_policy.goal_actual_sentence(x) == "별자리 교실을 모집했습니다." + MISSED
+    assert shortfall_policy.draft_parts(x)[:2] == [
+        (None, "별자리 교실을 모집했습니다."),
+        ("목표·실적", MISSED.strip()),
+    ]
+    assert shortfall_policy.draft(x, "모집").achievement == "별자리 교실을 모집했습니다." + MISSED
+
+
+@pytest.mark.parametrize(
+    ("title", "said"),
+    [
+        ("2층 교실 모집", []),
+        ("두 곳 교실 모집", []),
+        ("한 곳 교실 모집", []),
+        ("상반기 교실 모집", []),
+        ("교실 모집 총괄", []),
+        ("교실 모집 책임", []),
+        ("별자리 교실 모집", ["별자리 교실이 아니라 별빛 교실입니다."]),
+        ("별자리 교실 모집", ["별자리 교실은 잘못 적었습니다."]),
+    ],
+)
+@pytest.mark.parametrize("situation", ["모집을 진행했습니다.", ""])
+def test_work_name_that_may_have_changed_does_not_come_first(title, said, situation):
+    x = _recruit(title, f"- {title}: 목표 50명 중 35명만 신청함", situation)
+    x.said = said
+    assert shortfall_policy.goal_actual_sentence(x) == (situation + MISSED).strip()
+
+
+def test_work_name_written_before_the_goal_is_still_the_last_resort():
+    x = _recruit("교실 모집 총괄", "- 교실 모집 총괄 목표 50명 중 35명만 신청함", "")
+    assert shortfall_policy.goal_actual_sentence(x) == "교실 모집 총괄" + MISSED
+
+
+MEMO = "- 별자리 교실 모집: 목표 50명 중 35명만 신청함"
+
+
+@pytest.mark.parametrize(
+    ("source", "said", "lead"),
+    [
+        (MEMO, [MEMO], "별자리 교실 모집"),
+        (MEMO, ["2026년 상반기", MEMO], "별자리 교실 모집"),
+        (MEMO, [MEMO, "홍보가 늦었기 때문입니다."], "하반기 업무 기록입니다."),
+        (f"{MEMO}. 안내가 아니라 상담도 함", None, "하반기 업무 기록입니다."),
+    ],
+    ids=["memo", "memo-under-heading", "memo-and-answer", "memo-with-correcting-word"],
+)
+def test_work_name_comes_first_only_while_the_memo_is_all_there_is(source, said, lead):
+    x = _recruit("별자리 교실 모집", source)
+    x.said = said or [source]
+    assert shortfall_policy.goal_actual_sentence(x) == lead + MISSED

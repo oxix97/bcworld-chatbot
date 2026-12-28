@@ -1,6 +1,6 @@
 from ..domain.models import criteria
 
-VERSION = "v16"
+VERSION = "v17"
 CRITERIA = "\n".join(f"- {k}: {v}" for k, v in criteria["active"].items())
 QUESTIONS = {
     "업무": "어떤 업무를 맡으셨나요?",
@@ -107,7 +107,8 @@ linked_goal은 사용자가 고른 연결 목표이며 사실 근거가 아니�
 OVERALL = """사용자가 확인한 성과와 역량 코멘트를 종합해 2~4문장으로 작성한다. 같은 묶음은 동일 업무이므로
 입력에 팀의 행동이 있으면 반드시 팀이 담당한 일과 관찰 결과를 명시하고 개인의 행동을 별도 문장으로 작성한다. 반복 사실 발견을 원인 규명으로 확대하지 않는다. 개인이 담당한 범위를 확대하지 않는다. 같은 결과는 표현을 바꿔 반복하지 않고 한 번만 기술한다. 실적을 중복 집계하지 말고 실제 기여와 역량을 연결한다. 평가 기간 전체로 확대 해석하지 않는다."""
 REVISE = """기존 문안을 제공된 근거 안에서 요청에 맞게 다시 작성한다. 요청이 없으면 추상적인 표현을 구체화한다.
-body에는 수정한 문안만, reason에는 수정 이유 한 가지를 쓴다."""
+body에는 수정한 문안만, reason에는 수정 이유 한 가지를 쓴다.
+facts에 번호가 있으면 번호마다 서로 다른 실적이다. 한 번호의 행동과 결과를 다른 번호와 섞거나 빼지 않고, 번호는 문안에 쓰지 않는다."""
 RETRY = """rejected는 앞서 쓴 답이 사실 검사에 막힌 이유(reason)와 막힌 글(text)이며 사실 근거가 아니다. 그 이유를 고쳐 답 전체를 다시 쓴다. 입력에 없는 수치, 기간, 역할을 쓰지 않는다."""
 SPLIT = """실적 메모(글머리표·번호·줄바꿈·다중 문장)를 업무 단위 목록(cases)으로 나눈다.
 목표가 같아도 대상, 한 일, 결과가 다르면 서로 다른 업무로 나눈다. 한 업무를 끝내려고 차례로 한 단계는 나누지 않고 1건으로 둔다.
@@ -123,3 +124,12 @@ SELF_SPLIT = """'내가/제가/저는/직접' 등 개인 수행은 action에, '�
 DOWNWARD_SPLIT = """하향 평가 규칙: action에는 피평가자가 직접 한 행동만 적는다. 평가자가 '제가', '저는'으로 적은 자기 행동은 '평가자는 ~', 팀이 한 일은 '팀은 ~'으로 바꿔 team_action에 적는다. source_quote는 예외다. '제가', '~함', 명사형 종결도 원문 그대로 둔다."""
 EXTRACT_IMPORTED = """input은 이미 업무 하나로 나눈 메모의 원문이고 previous는 그 메모에서 나눈 사실이다. 원문에 근거가 있는 previous의 사실은 지우지 말고, 칸이 잘못된 사실은 맞는 칸으로 옮기고 빠진 사실만 보탠다. multiple=false로 둔다.
 같은 일을 여러 번 해서 기간마다 수치가 다른 것은 충돌이 아니다. 같은 항목의 목표, 실적, 건수가 서로 맞지 않을 때만 conflict=true로 둔다."""
+EXTRACT_GOAL = """sources는 한 목표 아래에 적은 실적이고 number마다 서로 다른 일이다. 위의 action, result, team_action, achievement, comment 규칙을 number마다 따로 적용해 items에 number 하나당 하나만 쓴다. number를 빼거나 합치거나 나누지 않는다.
+answers는 사용자가 앞서 한 답을 적은 순서대로 담은 것이고 input은 이번 답이다. 각 item에는 같은 number의 text, answers, input에 있는 내용만 쓴다. 서로 다르면 input, 뒤에 적은 answers, 앞에 적은 answers, text 순서로 따른다.
+다른 number의 행동, 결과, 수치, 기간을 옮기지 않는다. answers와 input은 이미 있는 number에만 더하고 새 item을 만들지 않는다. period는 모든 sources에 걸리는 기간이다.
+previous.items는 answers까지 반영한 지금 정리다. input이 고치거나 보태지 않는 item은 previous.items의 내용을 그대로 두고, 빠진 text가 있으면 채운다. 정정한 옛 수치, 역할, 사실은 다시 쓰지 않는다.
+achievement와 comment는 각각 한 문장으로 쓰고 같은 내용을 되풀이하지 않는다. achievement는 무엇으로 얻은 결과인지 알 수 있게 쓴다. 결과가 없으면 achievement를, 본인의 행동이 없으면 comment를 비우되 둘 다 비우지는 않는다.
+text의 수치와 [N], [금액]처럼 대괄호로 가린 값은 achievement나 comment에 남긴다. answers나 input에서 정정한 수치는 새 수치로 쓴다. 가린 값을 추측해 채우지 않고, answers나 input에 실제 값이 있을 때만 바꾼다.
+아직 끝나지 않은 일만 적은 text는 unfinished=true로 두고 그 item의 다른 칸을 비운다. 끝난 일이 함께 있거나 answers나 input에서 끝났다고 했으면 끝난 일만 쓰고 unfinished=false로 둔다.
+goal, actual, unit, cause, response, plan은 목표 미달을 적은 첫 번째 text와 그 일을 말한 answers, input에서만 읽고 그 번호를 short_number에 쓴다. 없으면 short_number=0으로 둔다.
+number끼리, 또는 answers와 text의 수치가 다른 것은 충돌이 아니다. 한 number의 text 안에서 수치가 맞지 않거나, input이 정정한다는 말 없이 그 number의 지금 수치와 다른 수치를 말할 때만 conflict=true로 둔다. situation, competencies, feedback, title은 sources 전체를 보고 쓴다."""
