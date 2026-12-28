@@ -597,6 +597,44 @@ def test_reason_found_before_is_kept_when_a_later_answer_mixes_it():
     assert (work_of(s).cause, work_of(s).response) == ("홍보가 부족했습니다.", "안내 문자를 보냈습니다.")
 
 
+@pytest.mark.parametrize(
+    "name, said, wrong, question",
+    [
+        ("cause", "원인은 홍보 부족이 아니라 행사장이 좁았던 것입니다.",
+         "홍보 부족이 아니라 예산이 30% 줄어 행사장이 좁았습니다.", "원인"),
+        ("response", "대응은 안내 문자가 아니라 전화였습니다.", "문자 대신 전화를 30통 했습니다.", "대응"),
+        ("plan", "계획은 홍보를 앞당기는 것이 아니라 예산을 늘리는 것입니다.", "예산을 30% 늘리겠습니다.", "계획"),
+    ],
+)  # fmt: skip
+def test_corrected_reason_is_not_brought_back(name, said, wrong, question):
+    """사용자가 아니라고 한 내용은 AI가 새 내용을 틀리게 써도 초안에 남기지 않고 다시 묻습니다."""
+    fields = {**SHORT_FIELDS, "response": "안내 문자를 보냈습니다.", "plan": "홍보를 앞당기겠습니다."}
+    memo = f"{SHORT_LINES[1]}, 안내 문자를 보냄, 홍보를 앞당길 계획"
+    good = goal_answer(*SHORT_ITEMS, **fields)
+    # 같은 답에서 다른 업무의 행동 문장이 바뀌어도 묻습니다.
+    items = [wrote(1, "안내문 7부 정비를 마쳤습니다."), SHORT_ITEMS[1]]
+    s, sent = analyzed(good, {**good, "items": items, name: wrong}, lines=(SHORT_LINES[0], memo))
+    assert fields[name] in s.r.entries[P[0]].body
+    s.run(P[0], "chat", said)
+    e, x = s.r.entries[P[0]], work_of(s)
+    assert len(sent) == 2 and (getattr(x, name), getattr(x.analysis, name)) == ("", "")
+    assert fields[name] not in e.body and wrong not in e.body
+    assert questions.missing(x, None, []) == question
+    assert e.turns[-1].action == "ASK" and x.asked == [question]
+
+
+def test_correction_kept_for_the_next_answer_still_corrects():
+    good = goal_answer(*SHORT_ITEMS, **SHORT_FIELDS)
+    wrong = {**good, "cause": "예산이 30% 줄어 행사장이 좁았습니다."}
+    blocked = {**wrong, "items": [wrote(1, "안내문 9부를 정비했습니다."), SHORT_ITEMS[1]]}
+    s, sent = analyzed(good, blocked, blocked, wrong, lines=SHORT_LINES)
+    s.run(P[0], "chat", "원인은 홍보 부족이 아니라 행사장이 좁았던 것입니다.")
+    # 답 전체가 막히면 초안은 그대로이고, 답은 다음에 함께 보냅니다.
+    assert len(sent) == 3 and work_of(s).cause == SHORT_FIELDS["cause"]
+    s.run(P[0], "chat", "행사장은 작은 방이었습니다.")
+    assert work_of(s).cause == "" and SHORT_FIELDS["cause"] not in s.r.entries[P[0]].body
+
+
 def test_reasons_in_the_next_lines_do_not_block_the_draft():
     """미달의 대응과 계획을 다른 줄에 적은 메모입니다. 섞인 칸만 비우고 같은 문장은 한 번만 씁니다."""
     lines = (
@@ -657,13 +695,18 @@ REACHED = (
 )
 
 
-def reached(line, result, comment, *, fields=None):
+def reached(line, result, comment, *, fields=None, short=SHORT_MEMO, stage="", **updates):
     """1번은 미달, 2번은 line을 적은 성과와 그 답입니다."""
     answer = goal_answer(
         wrote(1, "", "설명회 목표 40명 중 28명이 참석했습니다."), wrote(2, comment, result),
-        **({**SHORT, "short_number": 1} if fields is None else fields),
+        **({**SHORT, "short_number": 1} if fields is None else fields), **updates,
     )  # fmt: skip
-    return imported(memo_of((GUIDE, (SHORT_MEMO, line))), answer, answer)
+    s, sent = live(answer, answer)
+    if stage:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    s.run(P[0], "import", memo_of((GUIDE, (short, line))))
+    return s, sent
 
 
 @pytest.mark.parametrize("line, result, comment", REACHED)
@@ -712,6 +755,76 @@ def test_false_claim_is_blocked_in_an_edit(claim, line):
     assert s.r.entries[P[0]].body == before
 
 
+@pytest.mark.parametrize("stage", ["", *STAGES[1:]])
+@pytest.mark.parametrize(
+    "short, line, claim",
+    [
+        # 업무 이름이 '설명회를 열어'로 읽혀도 미달을 적은 원문의 낱말로 찾습니다.
+        ("설명회를 열어 목표 40명 중 28명을 모집함", REACHED[1][0], "설명회 모집 목표를 달성했습니다."),
+        (SHORT_MEMO, REACHED[1][0], "참석 인원 목표를 달성했습니다."),
+        # 두 업무에 모두 있는 낱말뿐이라 어느 업무인지 알 수 없습니다.
+        (SHORT_MEMO, f"설명회 {REACHED[1][0]}", "설명회 목표를 달성했습니다."),
+        # 어느 업무인지 적지 않았습니다.
+        (SHORT_MEMO, REACHED[1][0], "목표를 모두 달성했습니다."),
+        (SHORT_MEMO, f"상반기 {REACHED[1][0]}", "상반기 목표를 모두 달성했습니다."),
+        (SHORT_MEMO, "안내문 배포 목표 30부를 모두 채웠음", "목표를 모두 채워 달성했습니다."),
+    ],
+)
+def test_claim_about_the_missed_goal_is_blocked(short, line, claim, stage):
+    for result, comment in ((claim, "안내문을 배포했습니다."), ("", claim)):
+        s, _ = reached(line, result, comment, short=short, stage=stage)
+        with pytest.raises(FactError):
+            s.run(P[0], "analyze")
+        assert s.r.entries[P[0]].body == ""
+
+
+@pytest.mark.parametrize(
+    "line, claim",
+    [
+        (REACHED[1][0], "안내문 배포 목표 30부를 달성했고 참석 인원 목표도 달성했습니다."),
+        ("안내문 배포 목표 30부 중 30부 배포해 달성함", "참석 목표를 100% 달성했습니다."),
+    ],
+)
+def test_claim_about_the_missed_goal_is_blocked_in_edits_and_revisions(line, claim):
+    first = goal_answer(
+        SHORT_ITEMS[1] | {"number": 1}, wrote(2, "안내문 30부를 배포했습니다."), **SHORT, short_number=1
+    )
+    bad = {"body": f"{SHORT_LINE} {claim}", "reason": ""}
+    s, _ = imported(memo_of((GUIDE, (SHORT_MEMO, line))), first, bad, bad)
+    s.run(P[0], "analyze")
+    for args in (("edit", bad["body"]), ("revise", "이어 주세요.")):
+        with pytest.raises(FactError):
+            s.run(P[0], *args)
+    e = s.r.entries[P[0]]
+    assert claim not in e.body and e.proposal == ""
+
+
+@pytest.mark.parametrize("comment", ["설명회 안내문 배포 목표를 달성했습니다.", "설명회 안내문 배포 목표 30부를 달성했습니다."])
+def test_reached_goal_that_shares_a_word_with_the_missed_one_passes(comment):
+    s, _ = reached(f"설명회 {REACHED[1][0]}", "", comment)
+    s.run(P[0], "analyze")
+    assert comment in s.r.entries[P[0]].body
+    s.run(P[0], "accept")
+
+
+@pytest.mark.parametrize("line, claim", [(REACHED[1][0], REACHED[1][1]), (REACHED[0][0], REACHED[0][2])])
+def test_reached_goal_passes_in_drafts_edits_and_competencies(line, claim):
+    note = {"name": C[1], "reason": line, "comment": claim}
+    s, sent = reached(line, "", claim, competencies=[note], cause="홍보가 부족했습니다.",
+                      response="안내 문자를 보냈습니다.", plan="홍보를 앞당기겠습니다.",
+                      short=f"{SHORT_MEMO}, 홍보가 부족해 안내 문자를 보냄, 홍보를 앞당길 계획")  # fmt: skip
+    s.run(P[0], "analyze")
+    assert len(sent) == 1 and claim in s.r.entries[P[0]].body
+    s.run(P[0], "edit", f"{SHORT_LINE} {claim}")
+    s.run(P[0], "accept")
+    s.run(C[1], "link", source=P[0])
+    # 역량 문안도 초안, 확정, 직접 수정, AI 수정에서 같은 기준을 씁니다.
+    assert s.r.entries[C[1]].body == claim
+    s.run(C[1], "accept")
+    assert s.r.entries[C[1]].status == "CONFIRMED"
+    s.run(C[1], "edit", f"일정을 확인했습니다. {claim}" if "일정" in line else f"{claim} 배포했습니다.")
+
+
 @pytest.mark.parametrize(
     "line",
     ["안내문 30부 배포, 목표 달성을 위해 노력함", "안내문 배포 목표 30부 달성 예정이었음",
@@ -749,6 +862,33 @@ def test_ai_revision_uses_the_same_rule():
     s.run(P[0], "revise", "한 문장으로 이어 주세요.")
     assert "과장 표현" in sent[2][0]["rejected"]["reason"]
     assert s.r.entries[P[0]].proposal == good
+
+
+@pytest.mark.parametrize(
+    "said, claim, written",
+    [
+        ("안내문 배포는 목표 30부를 달성했어요.", "안내문 배포 목표 30부를 달성했습니다.", True),
+        ("안내문 배포는 목표를 달성했습니다.", "안내문 배포 목표를 달성했습니다.", True),
+        # 다른 업무를 이뤘다는 답은 미달한 업무의 근거가 아닙니다.
+        ("안내문 배포는 목표를 달성했습니다.", "설명회 모집 목표를 달성했습니다.", False),
+        ("안내문 배포는 목표를 달성했습니다.", "목표를 모두 달성했습니다.", False),
+        ("안내문 배포는 목표를 달성했습니다.", "교육 목표를 달성했습니다.", False),
+        ("안내문 배포는 목표를 달성한 게 아닙니다.", "안내문 배포 목표를 달성했습니다.", False),
+    ],
+)
+def test_goal_reached_in_an_answer(said, claim, written):
+    works = (SHORT_ITEMS[1] | {"number": 1}, wrote(2, "안내문을 배포했습니다."), wrote(3, "교육을 진행했습니다."))
+    first = goal_answer(*works, **SHORT, short_number=1)
+    number = 3 if "교육" in claim else 2
+    claimed = [w | {"comment": claim} if w["number"] == number else w for w in works]
+    second = goal_answer(*claimed, **SHORT, short_number=1)
+    s, sent = imported(
+        memo_of((GUIDE, (SHORT_MEMO, "안내문을 배포함", "교육을 진행함"))), first, second, second
+    )
+    s.run(P[0], "analyze")
+    s.run(P[0], "chat", said)
+    assert (claim in s.r.entries[P[0]].body) == written
+    assert len(sent) == (2 if written else 3)
 
 
 def test_downward_goal_is_written_about_the_evaluatee():

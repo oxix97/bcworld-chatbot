@@ -135,7 +135,11 @@ def test_item_without_result_goes_to_the_comment_only():
 def test_achievement_without_a_result_is_not_lost():
     # AI가 결과 칸 없이 실적 문장만 쓴 답입니다.
     only = item(1, achievement="안내문을 정비했습니다.", result="")
-    for action, body in (("안내문 정비", "안내문 정비."), ("", "안내문을 정비했습니다.")):
+    for action, body in (
+        ("안내문 정비", "안내문 정비."),
+        ("", "안내문을 정비했습니다."),
+        ("신규 거래처 확보", "신규 거래처 확보. 안내문을 정비했습니다."),
+    ):
         d = goal_items.draft(work("안내문 정비함", items=(only.model_copy(update={"action": action}),)))
         assert (d.achievement, d.body) == ("", body)
 
@@ -203,11 +207,21 @@ def test_achievement_without_a_result_follows_the_comment():
         # 미달을 다시 말하는 문장입니다.
         ({"result": "설명회에 28명이 참석했습니다."}, ""),
         ({"result": "목표 40명 가운데 28명이 참석했습니다."}, ""),
+        ({"result": "목표 40명 가운데 신청한 28명이 참석했습니다."}, ""),
         ({"result": "목표에 12명이 부족했습니다."}, ""),
         ({"result": "목표에 미달했습니다."}, ""),
         ({"result": "모집 목표에 못 미쳤습니다."}, ""),
         ({"result": "모집 목표에 미치지 못했습니다."}, ""),
-        ({"result": "참석이 적은 수에 그쳐 아쉬웠습니다."}, ""),
+        ({"result": "설명회 참석이 목표에 미치지 못했습니다."}, ""),
+        # 미달 말고 다른 내용이 있는 문장입니다.
+        ({"result": "참석이 적은 수에 그쳐 아쉬웠습니다."}, "참석이 적은 수에 그쳐 아쉬웠습니다."),
+        ({"result": "참석한 28명의 만족도가 높아졌습니다."}, "참석한 28명의 만족도가 높아졌습니다."),
+        ({"team_action": "미달 원인을 정리해 팀에 공유했습니다."}, "미달 원인을 정리해 팀에 공유했습니다."),
+        # 미달한 목표를 이뤘다는 문장입니다.
+        ({"result": "설명회 목표를 채웠습니다."}, ""),
+        ({"result": "설명회 참석자 목표를 채웠습니다."}, ""),
+        ({"result": "목표 인원을 모두 모집했습니다."}, ""),
+        ({"result": "설명회에서 받은 신청으로 참석자를 모두 모집했습니다."}, ""),
     ],
 )
 def test_other_results_follow_the_shortfall_sentence(updates, kept):
@@ -268,6 +282,30 @@ def test_shortfall_goal_value_from_an_answer_is_not_a_reached_goal():
     )
     x.said[0] = x.said[2] = "신청 [N]명 달성"
     assert goal_items.reached(x, f"{right} {wrong}") == {right}
+
+
+def test_number_in_the_action_does_not_hide_the_achievement():
+    only = item(1, achievement="안내문 7부를 정비했습니다.", result="", action="안내문 정비")
+    assert goal_items.draft(work("안내문 7부 정비함", items=(only,))).body == "안내문 정비. 안내문 7부를 정비했습니다."
+
+
+def test_answer_about_the_missed_goal_does_not_prove_another_source():
+    claim = "설명회 신청 목표 50명을 달성했습니다."
+    x = short_work(items=[*ITEMS[:2], item(3, claim)], answers=(claim,))
+    assert goal_items.reached(x, claim) == set()
+
+
+def test_number_of_a_reached_goal_needs_no_name():
+    x = short_work()
+    x.said[2] = "표지판 교체 목표 6곳 달성"
+    assert goal_items.reached(x, "목표 6곳을 달성했습니다.") == {"목표 6곳을 달성했습니다."}
+
+
+def test_missed_goal_value_from_an_answer_without_a_name_is_not_reached():
+    # 업무 이름 없이 목표만 답하면 미달한 목표의 수치일 수 있습니다.
+    x = short_work(answers=("목표는 40명입니다.",))
+    x.said[2] = "표지판 교체 목표 6곳 달성"
+    assert goal_items.reached(x, "교체 목표 40명을 달성했습니다.") == set()
 
 
 def test_new_sentence_without_a_number_is_not_a_reached_goal():

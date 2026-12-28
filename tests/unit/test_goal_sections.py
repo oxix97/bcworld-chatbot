@@ -394,10 +394,35 @@ def test_goal_named_by_its_label_still_starts_a_section():
             "",
             id="기간이 같은 같은 목표",
         ),
+        pytest.param(
+            ("1~2분기 실적", "목표: 가", "1분기", "- 업무 1", "2분기", "- 업무 2"),
+            [("가", ["1분기 업무 1", "2분기 업무 2"], "")],
+            "",
+            id="제목과 같은 종류의 기간",
+        ),
+        pytest.param(
+            ("2026년 3~4월 업무", "목표: 가", "3월", "- 업무 1", "4월", "- 업무 2"),
+            [("가", ["3월 업무 1", "4월 업무 2"], "2026년")],
+            "",
+            id="제목과 같은 종류의 기간과 연도",
+        ),
+        pytest.param(
+            ("상반기 실적", "목표: 가", "상반기", "- 업무 1", "하반기", "- 업무 2", "목표: 나", "- 업무 3",
+             "기타 업무", "- 업무 4"),
+            [("가", ["상반기 업무 1", "하반기 업무 2"], ""), ("나", ["업무 3"], "상반기")],
+            "상반기 실적\n- 업무 4",
+            id="목표 바로 아래에서 나눈 기간은 다음 목표에 쓰지 않음",
+        ),
     ],
-)
+)  # fmt: skip
 def test_period_belongs_to_its_own_works(lines, sections, rest):
     assert split(*lines) == (sections, rest)
+
+
+def test_goal_with_only_periods_is_not_split():
+    # 업무가 없는 목표가 안내 없이 사라지지 않게 합니다.
+    lines = ("상반기 실적", "목표: 가", "상반기", "하반기", "목표: 나", "- 업무 1")
+    assert goal_sections("\n".join(lines)) is None
 
 
 # 글머리표 메모에서 목표 위에 글머리표 없이 적은 업무
@@ -475,6 +500,27 @@ def test_reasons_after_a_work_stay_in_its_source(bullet):
     assert split("목표: 가", f"- {work}", *reasons, "- 안내문을 정비함")[0] == [
         ("가", ["\n".join([work, *reasons]), "안내문을 정비함"], "")
     ]
+
+
+@pytest.mark.parametrize(
+    "above, stays",
+    [
+        (["- 설명회 모집: 목표 [N]명 중 [N]명 참석해 미달함"], True),
+        (["- 설명회 모집: 40명 중 28명 참석에 그침"], True),
+        (["- 설명회 모집 목표에 못 미침"], True),
+        (["- 별자리 교실 모집", "목표: 50명", "실적: 35명"], True),
+        (["- 별자리 교실 모집", "목표: 30명", "실적: 35명"], False),
+        (["- 안내문 배포 목표 30부 중 30부 배포, 미달 없음"], False),
+        (["- 재고 미달 품목을 정리함"], False),
+        (["- 안내문을 정비함"], False),
+    ],
+)
+@pytest.mark.parametrize("bullet", ["", "- "])
+def test_reasons_stay_only_after_a_shortfall(above, stays, bullet):
+    plan = "향후 계획: 표지판 6곳 교체"
+    source = "\n".join(line.removeprefix("- ") for line in above)
+    ((_, quotes, _),), _ = split("목표: 가", *above, f"{bullet}{plan}")
+    assert quotes == ([f"{source}\n{bullet}{plan}"] if stays else [source, plan])
 
 
 def test_reason_without_a_work_above_is_a_source():
