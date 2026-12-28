@@ -1348,7 +1348,7 @@ class ReviewService:
                             dict.fromkeys(filter(None, [*before.unread, unnumbered(t)]))
                         )
                     else:
-                        said = said_after(known, answer, t, downward=self.downward)
+                        said = said_after(before, answer, t, downward=self.downward)
                         unread = []
                     self._check_analysis(before, answer, said, unread)
 

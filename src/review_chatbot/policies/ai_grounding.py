@@ -652,22 +652,21 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
     """이번 답을 더한 사용자의 글입니다. 정정한 옛 수치, 기간, 역할은 기준에서 뺍니다.
 
     무엇을 고치는지 하나로 정할 수 없으면 원문을 바꾸지 않습니다."""
-    said = [_plain(t) for t in (*before.said, *before.unread)]
-    text = _plain(text)
-
-    # 반영하지 못하고 둔 답의 역할·기간 정정도 이번 답의 것과 같이 적용합니다.
-    for source in [*said, text]:
+    said = [_plain(t) for t in before.said]
+    # 나중에 적은 답의 역할·기간 정정은 그보다 먼저 적은 글에만 적용합니다.
+    for source in map(_plain, [*before.unread, text]):
         for pattern in (_PERIOD, _MORE_PERIODS):
             for m in re.finditer(
                 rf"({pattern.pattern})(?:{_NOT}|에서\s*(?=\S+로\s*{_FIX}))({pattern.pattern})",
                 source,
             ):
-                stale = rf"(?<!\d){re.escape(m[1])}"
-                said = [re.sub(stale, m[2], t.replace(m[0], m[2])) for t in said]
-                text = text.replace(m[0], m[2])
+                said = [re.sub(rf"(?<!\d){re.escape(m[1])}", m[2], t) for t in said]
+                source = source.replace(m[0], m[2])
         for m in _ROLE_FIX.finditer(source):
-            said = [_drop_role(t.replace(m[0], ""), m["old"], downward) for t in said]
-            text = text.replace(m[0], "")
+            said = [_drop_role(t, m["old"], downward) for t in said]
+            source = source.replace(m[0], "")
+        said.append(source)
+    text = said.pop()
 
     old_fields, new_fields = _field_quantities(before), _field_quantities(after)
     names = {_label(t[: q.start]) for t in said for q in quantities(t)} - {""}
@@ -700,16 +699,11 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             ):
                 continue  # 다음 수치로 바뀔 옛 수치입니다.
             elif (
-                _FIX_TO.match(sentence, new.end)
+                (takes := before.conflict and _takes_place(old_fields, new_fields, label, new, text))
+                or _FIX_TO.match(sentence, new.end)
                 or _renumbered(old_fields, new_fields, label, new)
-                # 충돌을 물은 뒤의 '9건입니다'는 정정한다는 말이 없어도 정정입니다.
-                or (
-                    before.conflict
-                    and not label
-                    and _takes_place(old_fields, new_fields, new, text)
-                )
             ):
-                gone = None if label else _dropped(old_fields, new_fields, new)
+                gone = None if label and not takes else _dropped(old_fields, new_fields, new)
                 if _replace(said, label, gone, new, written):
                     removed.append((new.start, end))
         for start, end in reversed(removed):
@@ -786,12 +780,18 @@ def _dropped(before: Fields, after: Fields, new: Quantity) -> Quantity | None:
     return next(iter(gone.values())) if len(gone) == 1 else None
 
 
-def _takes_place(before: Fields, after: Fields, new: Quantity, text: str) -> bool:
+def _takes_place(
+    before: Fields, after: Fields, label: str, new: Quantity, text: str
+) -> bool:
     """AI의 새 답에서 사라진 옛 수치의 항목 이름을 이 수치가 이어받았는지 봅니다."""
     gone = _dropped(before, after, new)
     if not gone:
         return False
     names = {name for name, q in before if (q.value, q.unit) == (gone.value, gone.unit)}
+    written = {name for name, q in after if (q.value, q.unit) == (new.value, new.unit)}
+    # '안내문 9건'처럼 AI가 다른 항목의 수치로 적은 말은 그 항목의 것입니다.
+    if label in written - names:
+        return False
     # 이름이 없는 옛 수치는 답에 그 단위의 수치가 하나뿐일 때만 어느 것인지 알 수 있습니다.
     alone = sum(q.unit == new.unit for q in quantities(text)) == 1
     return any(
