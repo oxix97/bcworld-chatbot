@@ -245,3 +245,37 @@ def test_shortfall_title_drops_role_modifier_after_actor(head, title, stage):
         unit="건",
     )
     assert MockAIClient().generate_performance(x, stage=stage).title == title
+
+
+ROW = "별자리 교실 모집 목표 50명 중 실제 35명만 신청해 미달함"
+MISSED = " 목표 50명 대비 실적은 35명에 그쳐 목표에 미치지 못했습니다."
+
+
+def _recruit(title, source, situation="하반기 업무 기록입니다."):
+    return Experience(
+        title=title, situation=situation, goal="50", actual="35", unit="명", source_quote=source
+    )
+
+
+@pytest.mark.parametrize("situation", ["하반기 업무 기록입니다.", "하반기", "모집을 진행했습니다."])
+@pytest.mark.parametrize(
+    ("title", "source"),
+    [
+        ("별자리 교실 모집", f"- 별자리 교실 모집: {ROW}"),
+        ("별자리 교실 모집", ROW),
+        ("2층 별자리 교실 모집", "- 2층 별자리 교실 모집: 목표 50명 중 35명만 신청함"),
+    ],
+)
+def test_written_work_name_comes_before_the_situation(title, source, situation):
+    x = _recruit(title, source, situation)
+    assert shortfall_policy.goal_actual_sentence(x) == title + MISSED
+
+
+def test_finished_situation_is_its_own_sentence():
+    x = _recruit("모집", "", "별자리 교실을 모집했습니다.")
+    assert shortfall_policy.goal_actual_sentence(x) == "별자리 교실을 모집했습니다." + MISSED
+    assert shortfall_policy.draft_parts(x)[:2] == [
+        (None, "별자리 교실을 모집했습니다."),
+        ("목표·실적", MISSED.strip()),
+    ]
+    assert shortfall_policy.draft(x, "모집").achievement == "별자리 교실을 모집했습니다." + MISSED
