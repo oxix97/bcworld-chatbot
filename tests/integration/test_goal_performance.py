@@ -425,6 +425,15 @@ def test_only_three_names_are_told():
     assert s.notice == left(4, "가, 나, 다 외 1건")
 
 
+def test_works_without_a_title_are_told_by_their_source():
+    s = ReviewService()
+    s.run(P[0], "import", "- 안내문을 살펴봄\n- 창고를 둘러봄\n- 전시 상자를 옮김\n2. 전시실을 둘러봄")
+    assert s.notice == left(2, "전시 상자를 옮김, 전시실을 둘러봄")
+    for x in s.r.experiences.values():
+        x.source_quote = ""
+    assert s._import_notice("", []) == left(2, "업무 수행 내역, 업무 수행 내역")
+
+
 def test_long_names_are_cut():
     s, _ = imported(memo_of((RENT, RENT_LINES), (BUY, LINES), ("관람 안내 " * 10, REST)))
     assert s.notice == left(1, f"{('관람 안내 ' * 10)[:39]}…")
@@ -1101,6 +1110,177 @@ def test_correction_that_fits_two_sources_is_not_told_as_missing():
     assert told(s) == [] and len(sent) == 2
 
 
+TIDY = ("안내문 7부를 정비함", "공동 구매로 전환함")
+TIDIED = (wrote(1, "안내문 7부를 정비했습니다."), wrote(2, "공동 구매로 전환했습니다."))
+CUT = "공동 구매로 구입비가 줄었습니다."
+TALKED = "거래처와 직접 협의했습니다."
+LOWER = buying(n1=moved(1, "320만원", "300만원"))
+# (원문, 첫 분석, 정정이나 답, 그 답의 정리, 다음 답, 다음 답의 정리, 다음 초안에 남아야 할 말)
+FOLLOWED = {
+    "number": (LINES, buying(), FIXED, LOWER, TALKED, LOWER, "300만원"),
+    "role": (
+        TIDY,
+        goal_answer(*TIDIED),
+        "안내문은 제가 아니라 팀이 정비했습니다.",
+        goal_answer(TEAM := wrote(1, "", "안내문 7부가 정비됐습니다.", team_action="팀은 안내문 7부를 정비했습니다."), TIDIED[1]),
+        CUT,
+        goal_answer(TEAM, wrote(2, "공동 구매로 전환했습니다.", "구입비가 줄었습니다.")),
+        "안내문 7부가 정비됐습니다.",
+    ),
+    "fact": (
+        TIDY,
+        goal_answer(*TIDIED),
+        "공동 구매가 아니라 개별 구매로 전환했습니다.",
+        goal_answer(TIDIED[0], wrote(2, "개별 구매로 전환했습니다.")),
+        "구입비가 줄었습니다.",
+        goal_answer(TIDIED[0], wrote(2, "개별 구매로 전환했습니다.", "구입비가 줄었습니다.")),
+        "개별 구매",
+    ),
+    "added": (
+        TIDY,
+        goal_answer(*TIDIED),
+        TALKED,
+        goal_answer(TIDIED[0], wrote(2, "거래처와 직접 협의해 공동 구매로 전환했습니다.")),
+        "확인 시간이 줄었습니다.",
+        goal_answer(
+            wrote(1, TIDIED[0]["action"], "확인 시간이 줄었습니다."),
+            wrote(2, "거래처와 직접 협의해 공동 구매로 전환했습니다."),
+        ),
+        "거래처와 직접 협의",
+    ),
+    "finished": (
+        (TIDY[0], "신규 거래처와 계약할 예정"),
+        goal_answer(TIDIED[0], item(2, action="", unfinished=True)),
+        "신규 거래처와 계약했습니다.",
+        goal_answer(TIDIED[0], wrote(2, "신규 거래처와 계약했습니다.")),
+        "안내문 정비로 문의가 줄었습니다.",
+        goal_answer(
+            wrote(1, TIDIED[0]["action"], "안내문 정비로 문의가 줄었습니다."),
+            wrote(2, "신규 거래처와 계약했습니다."),
+        ),
+        "신규 거래처와 계약했습니다.",
+    ),
+    "masked": (
+        RENT_LINES,
+        RENT_ANSWER,
+        "연체는 12건 줄였습니다.",
+        goal_answer(
+            FILLED := wrote(1, RENT_MASKED["action"], "연체 12건을 줄였습니다."),
+            RENT_ANSWER["items"][1],
+        ),
+        "기준표 정비로 문의가 줄었습니다.",
+        goal_answer(FILLED, wrote(2, "대여 기준표를 정비했습니다.", "문의가 줄었습니다.")),
+        "12건",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", FOLLOWED.values(), ids=FOLLOWED)
+def test_earlier_answers_are_sent_with_the_next_answer(case):
+    lines, first, told_first, after_first, told_next, after_next, kept = case
+    s, sent = analyzed(first, after_first, after_next, lines=lines)
+    assert sent[0][0]["answers"] == []
+    s.run(P[0], "chat", told_first)
+    assert (sent[1][0]["answers"], sent[1][0]["input"]) == ([], told_first)
+    s.run(P[0], "chat", told_next)
+    assert (sent[2][0]["answers"], sent[2][0]["input"]) == ([told_first], told_next)
+    e = s.r.entries[P[0]]
+    assert kept in f"{e.achievement}\n{e.body}" and told(s) == [] and len(sent) == 3
+    assert "반영하지 못했습니다" not in e.turns[-1].reply
+
+
+BACK = buying(n2=wrote(2, "거래처와 직접 협의해 신규 거래처를 확보했습니다.", ITEMS[1]["result"]))
+KEPT = {**BACK, "items": [LOWER["items"][0], *BACK["items"][1:]]}
+
+
+def corrected(*answers, **settings):
+    """구입비를 300만원으로 정정한 성과입니다."""
+    s, sent = analyzed(buying(), LOWER, *answers, **settings)
+    s.run(P[0], "chat", FIXED)
+    return s, sent
+
+
+def test_corrected_number_that_comes_back_is_rewritten_once():
+    s, sent = corrected(BACK, KEPT)
+    s.run(P[0], "chat", TALKED)
+    e = s.r.entries[P[0]]
+    assert "300만원" in sent[3][0]["rejected"]["reason"] and len(sent) == 4
+    assert "300만원" in e.achievement and "320만원" not in e.achievement
+    assert "거래처와 직접 협의" in e.body
+
+
+def test_corrected_number_that_comes_back_twice_is_not_used():
+    s, sent = corrected(BACK, BACK, KEPT, KEPT)
+    e = s.r.entries[P[0]]
+    before = (e.achievement, e.body)
+    assert s.run(P[0], "chat", TALKED) == "PARTIAL"
+    e = s.r.entries[P[0]]
+    assert (e.achievement, e.body) == before and "300만원" in e.achievement
+    assert "초안에 반영하지 못했습니다" in e.turns[-1].reply and len(sent) == 4
+    # 반영하지 못한 답은 이번 답과 함께 보내고, 반영한 답처럼 보내지 않습니다.
+    s.run(P[0], "chat", "확인 절차도 함께 봤습니다.")
+    assert sent[4][0]["answers"] == [FIXED]
+    assert sent[4][0]["input"] == f"{TALKED}\n확인 절차도 함께 봤습니다."
+    s.run(P[0], "chat", "정리한 내용이 전부입니다.")
+    assert sent[5][0]["answers"] == [FIXED, TALKED, "확인 절차도 함께 봤습니다."]
+
+
+def test_number_can_be_corrected_again():
+    lowest = buying(n1=moved(1, "320만원", "280만원"))
+    s, sent = corrected(lowest, lowest)
+    again = "구입비는 280만원으로 정정합니다."
+    s.run(P[0], "chat", again)
+    assert "280만원" in s.r.entries[P[0]].achievement and len(sent) == 3
+    s.run(P[0], "chat", TALKED)
+    assert sent[3][0]["answers"] == [FIXED, again] and len(sent) == 4
+    assert "280만원" in s.r.entries[P[0]].achievement
+
+
+def test_answers_after_a_conflict_are_sent_in_order():
+    s, sent = corrected({**LOWER, "conflict": True}, KEPT, KEPT)
+    s.run(P[0], "chat", "거래처와 협의했습니다. 거래처는 3곳입니다.")
+    assert s.r.entries[P[0]].turns[-1].reply == CONFLICT_REPLY
+    # 충돌을 묻는 중인 답은 반영한 답으로 보내지 않습니다.
+    s.run(P[0], "chat", TALKED)
+    assert sent[3][0]["answers"] == [FIXED]
+    assert sent[3][0]["input"].split("\n") == ["거래처와 협의했습니다.", TALKED]
+    assert not work_of(s).conflict and "300만원" in s.r.entries[P[0]].achievement
+    s.run(P[0], "chat", "정리한 내용이 전부입니다.")
+    assert sent[4][0]["answers"][0] == FIXED and TALKED in sent[4][0]["answers"][-1]
+    assert len(sent) == 5 and "300만원" in s.r.entries[P[0]].achievement
+
+
+def test_corrected_number_comes_back_in_a_downward_review():
+    def about(answer):
+        items = [
+            {**i, "comment": f"피평가자는 {i['comment']}", "action": f"피평가자는 {i['action']}"}
+            for i in answer["items"]
+        ]
+        return {**answer, "items": items}
+
+    s, sent = live(*map(about, (buying(), LOWER, buying(), LOWER)))
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", STAGES[1])
+    s.run(P[0], "import", memo_of((BUY, LINES)))
+    s.run(P[0], "analyze")
+    s.run(P[0], "chat", FIXED)
+    s.run(P[0], "chat", "피평가자가 거래처와 협의했습니다.")
+    assert sent[2][0]["answers"] == [FIXED] and "300만원" in sent[3][0]["rejected"]["reason"]
+    assert "300만원" in s.r.entries[P[0]].achievement and len(sent) == 4
+
+
+def test_removed_information_is_not_sent_again_as_an_earlier_answer():
+    s, sent = analyzed(buying(), BACK, BACK)
+    s.run(P[0], "chat", "김가상 대리와 직접 협의했습니다. 연락처는 010-1234-5678입니다.")
+    s.run(P[0], "chat", "메일은 gasang@example.com입니다.")
+    assert len(sent) == 2
+    s.run(P[0], "chat", TALKED)
+    (answer,) = sent[2][0]["answers"]
+    assert "협의했습니다" in answer
+    everything = json.dumps(sent, ensure_ascii=False)
+    assert not [word for word in ("김가상", "1234", "gasang") if word in everything]
+
+
 def test_blocked_answer_keeps_the_draft_and_the_items():
     s, _ = analyzed(buying(), SWAPPED, SWAPPED)
     body, items = s.r.entries[P[0]].body, work_of(s).items
@@ -1435,6 +1615,21 @@ def test_off_goal_keeps_a_line_for_each_source():
     s, _ = analyzed(buying(n1={**ITEMS[0], "achievement": claim}))
     s.run(P[0], "goal", "", OFF_GOAL)
     assert s.r.entries[P[0]].achievement.split("\n") == [i["achievement"] for i in ITEMS[:3]]
+
+
+def test_off_goal_keeps_an_applied_revision():
+    claim = "공동 구매로 구입비 320만원을 절감해 목표를 달성했습니다."
+    revised = " ".join(["여러 부서와 물품을 함께 구입했습니다.", *(i["comment"] for i in ITEMS[1:])])
+    for body in (revised, f"{revised} {claim}"):
+        s, _ = analyzed(buying(n1={**ITEMS[0], "achievement": claim}), {"body": body, "reason": ""})
+        s.run(P[0], "revise", "짧게 다듬어 주세요.")
+        s.run(P[0], "apply")
+        assert s.r.entries[P[0]].body == body
+        s.run(P[0], "goal", "", OFF_GOAL)
+        e = s.r.entries[P[0]]
+        assert e.body == revised and e.proposal == ""
+        assert e.achievement.split("\n") == [i["achievement"] for i in ITEMS[:3]]
+        s.run(P[0], "confirm")
 
 
 # 합치기와 묶기
