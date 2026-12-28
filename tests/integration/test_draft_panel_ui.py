@@ -124,11 +124,11 @@ def test_missing_content_is_told_under_the_draft_and_the_proposal():
     # 운영 API가 아직 missing_items를 주지 않으면 보여 주지 않습니다.
     assert "if (!items?.length) return null;" in notice
     use = "<MissingItems items={data.missing_items?.[key]} />"
-    assert MAIN_TSX.count(use) == 2
     panel = block(MAIN_TSX, '"draftPanel"', "</article>")
     assert panel.index("<DraftText") < panel.index(use) < panel.index("draftActions")
-    editing = block(MAIN_TSX, 'className="compare"', "개선 제안 이유")
-    assert editing.index("AI 개선 제안") < editing.index(use)
+    request = block(MAIN_TSX, "function ReviseRequest", "\n}\n")
+    assert request.index("AI 개선 제안") < request.index("<MissingItems items={missing} />")
+    assert "missing={data.missing_items?.[key]}" in block(MAIN_TSX, "<ReviseRequest", "/>")
     # 확정은 막지 않습니다.
     assert "missing_items" not in panel.replace(use, "")
 
@@ -150,9 +150,9 @@ def test_draft_panel_has_one_primary_and_secondary_actions_with_more_menu():
         "현재 내용으로 완료",
         'act(e.quality === "PARTIAL" ? "accept" : "confirm")',
         'go(key, "edit")',
-        'act("revise")',
     ):
         assert text in primary, text
+    assert 'act("revise"' not in panel
     assert "<summary>더보기</summary>" in more
     for text in ("코멘트 복사", "성과 전체 복사", "AI 피드백 받기"):
         assert text in more and text not in primary, text
@@ -226,3 +226,37 @@ def test_fixed_requests_pass_the_input_screen():
         assert len(request) <= 200, request
         for downward in (False, True):
             assert tuple(safety.screen(request, downward=downward)) == (request, None, "")
+
+
+def test_opening_the_edit_screen_does_not_ask_ai():
+    assert MAIN_TSX.count('act("revise"') == 1
+    assert 'act("revise"' in block(MAIN_TSX, "<ReviseRequest", "/>")
+    card = block(MAIN_TSX, "const reviewCard", "const gradePicker")
+    assert re.search(r'go\(k, "edit"\)\}>\s*AI 개선 요청\s*</button>', card)
+
+
+def test_revise_request_copy():
+    request = " ".join(block(MAIN_TSX, "function ReviseRequest", "\n}\n").split())
+    for text in (
+        "AI에게 수정 요청",
+        "예) 두 문장으로 줄여 주세요",
+        "수정 요청 직접 입력",
+        "maxLength={200}",
+        "제안 받기",
+        "확인된 사실 안에서만 고칩니다. 새 내용은 더하지 않습니다.",
+        "적용하지 않은 편집은 제안에 들어가지 않습니다.",
+        "요청으로 고치고 있습니다…",
+        "직접 입력",
+        "기존 코멘트",
+        "AI 개선 제안",
+        "제안 적용",
+        "제안 거절",
+        "개선 제안 이유",
+    ):
+        assert text in request, text
+    assert "추가로 제안할 표현이 없습니다" not in MAIN_TSX
+    assert "적용하지 않은 편집은 사라집니다. 제안을 적용할까요?" in MAIN_TSX
+    assert (
+        "고칠 방향을 골라 AI 제안을 받거나, 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
+        in MAIN_TSX
+    )
