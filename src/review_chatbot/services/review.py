@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from ..ai.client import AIClient
 from ..ai.config import ProviderError
-from ..ai.goal_sections import GoalSection, goal_sections
+from ..ai.goal_sections import GoalSection, goal_sections, unused_lines
 from ..ai.mock import MockAIClient
 from ..ai.prompts import DOWNWARD_FOLLOWUPS, DOWNWARD_QUESTIONS, QUESTIONS
 from ..ai.schemas import Draft, SplitCase, SplitResult
@@ -77,6 +77,8 @@ GOAL_WORK_MESSAGE = (
 )
 # 사용자가 글을 적어 보내는 요청입니다.
 SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution")
+# 붙여넣기 안내에 이름과 줄을 몇 개까지 적을지입니다.
+NOTICE_NAMES = 3
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
 TITLE_GUIDE = (
     "피평가자가 한 일이면 ‘피평가자가’로 적어 주세요."
@@ -100,6 +102,12 @@ def chat_intent(e: Entry, text: str) -> str:
     ):
         return "revise"
     return "chat"
+
+
+def _listed(names: list[str]) -> str:
+    shown = ", ".join(goal_items.clipped(name).rstrip(".") for name in names[:NOTICE_NAMES])
+    more = len(names) - NOTICE_NAMES
+    return f"{shown} 외 {more}건" if more > 0 else shown
 
 
 def activity_only(text):
@@ -446,7 +454,7 @@ class ReviewService:
             # 사용자의 답은 버리지 않고 초안만 그대로 둡니다(#231).
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             result = work._keep_answer(k, text.strip(), str(error))
-        self.notice = f"{self.notice} {guide}".strip()
+        self.notice = " ".join(filter(None, (self.notice, work.notice, guide)))
         self.r = work.r
         return result
 
@@ -663,7 +671,31 @@ class ReviewService:
                 self._clear_performance(slot)
             elif e.extras:
                 self._regroup(slot, [e.source])
+        self.notice = self._import_notice(
+            loose if self.ai.uses_user_text else "",
+            [case.source_quote for case in split_result.cases],
+        )
         return "IMPORT"
+
+    def _import_notice(self, sent: str, quotes: list[str]) -> str:
+        """성과에 배정하지 못한 업무와 AI가 어느 업무에도 넣지 않은 줄을 알립니다(#289).
+
+        sent는 AI가 나눈 글입니다."""
+        notices = []
+        if unused := [
+            self.r.experiences[i].title or "업무 수행 내역"
+            for i in self.r.import_ids
+            if self._slot_of(i) is None
+        ]:
+            # 빈 성과가 있으면 자리가 모자라서 빠진 것이 아닙니다.
+            full = all(self.works(p) for p in P)
+            reason = f"성과는 {len(P)}개까지 쓸 수 있어 " if full else ""
+            notices.append(
+                f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {_listed(unused)}."
+            )
+        if lines := unused_lines(sent, quotes):
+            notices.append(f"업무로 정리하지 못한 줄 {len(lines)}건: {_listed(lines)}.")
+        return " ".join(notices)
 
     def pending_analysis(self) -> list[str]:
         """붙여넣은 업무 가운데 AI 분석이 남은 성과입니다. Mock은 항상 비어 있습니다."""

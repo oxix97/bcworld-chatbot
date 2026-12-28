@@ -380,14 +380,18 @@ def problems(x: Experience, *, downward: bool = False) -> list[str]:
     return reasons
 
 
+def clipped(text: str) -> str:
+    """화면 안내에 쓰도록 한 줄로 줄인 글입니다."""
+    text = " ".join(text.split())
+    return text if len(text) <= QUOTE_MAX else f"{text[: QUOTE_MAX - 1]}…"
+
+
 def missing_items(x: Experience, text: str) -> list[str]:
     """초안에 넣지 못했다고 화면에 알릴 내용입니다."""
     dropped, lost = _dropped(x, _texts(x)), missing_values(x, text)
     found = []
     for n, unit in enumerate(x.memo_units, 1):
-        quote = " ".join(unit.quote.split())
-        if len(quote) > QUOTE_MAX:
-            quote = f"{quote[: QUOTE_MAX - 1]}…"
+        quote = clipped(unit.quote)
         if n in dropped:
             found.append(quote)
         elif n in lost:
