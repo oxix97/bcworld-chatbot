@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from test_ai_fact_check import SAID, answer, live
-from test_grouped_works import GOAL, analysis, imported
+from test_grouped_works import GOAL, LINES, analysis, imported
 
 from review_chatbot.api import app
 from review_chatbot.domain.models import P
@@ -52,7 +52,10 @@ def test_blocked_request_is_not_sent(text, code):
     assert len(sent) == 1 and s.r == before
 
 
-@pytest.mark.parametrize("reason", ["중복 표현을 줄였습니다.", "문장 길이를 단축했습니다."])
+@pytest.mark.parametrize(
+    "reason",
+    ["중복 표현을 줄였습니다.", "문장 길이를 단축했습니다.", "겹치는 말을 줄였습니다."],
+)
 def test_reason_about_shorter_text_is_not_a_claim_of_reduction(reason):
     s, sent = drafted({**SHORT, "reason": reason})
     s.run(P[0], "revise", "짧게")
@@ -67,9 +70,14 @@ def test_reason_about_shorter_text_is_not_a_claim_of_reduction(reason):
         {"body": "신청서 40건을 점검해 처리 시간을 줄였습니다.", "reason": ""},
         {**SHORT, "reason": "처리 시간을 30분 줄였습니다."},
         {**SHORT, "reason": "A로 판정합니다."},
+        {**SHORT, "reason": "처리 시간을 단축했습니다."},
+        {**SHORT, "reason": "신청서 누락이 크게 감소했습니다."},
+        {**SHORT, "reason": "중복 접수를 줄였습니다."},
+        {**SHORT, "reason": "연말을 줄였습니다."},
+        {**SHORT, "reason": "중복 표현을 줄였습니다. 처리 시간도 단축했습니다."},
     ],
 )
-def test_ungrounded_body_and_numbers_in_the_reason_are_still_rejected(bad):
+def test_ungrounded_body_and_reason_are_still_rejected(bad):
     s, _ = drafted(bad, bad)
     before = s.r.model_copy(deep=True)
     with pytest.raises(ValueError):
@@ -98,6 +106,21 @@ def test_unchanged_answer_keeps_the_earlier_proposal_and_its_reason():
     assert s.notice == KEPT
 
 
+def test_same_proposal_again_is_told_and_keeps_the_first_reason():
+    s, _ = drafted(SHORT, {**SHORT, "reason": "문장을 다듬었습니다."})
+    s.run(P[0], "revise", "짧게")
+    s.run(P[0], "revise", "문장 다듬기")
+    entry = s.r.entries[P[0]]
+    assert (entry.proposal, entry.feedback.suggestion) == (SHORT["body"], SHORT["reason"])
+    assert s.notice == KEPT
+
+
+def test_new_line_is_a_change_when_works_are_not_grouped():
+    s, _ = drafted({"body": answer()["comment"].replace(" ", "\n", 1), "reason": ""})
+    s.run(P[0], "revise", "줄을 나눠 주세요.")
+    assert "\n" in s.r.entries[P[0]].proposal and s.notice == ""
+
+
 def test_new_proposal_does_not_show_the_reason_of_an_older_answer():
     s, _ = drafted({"body": "점검 방법을 보완하세요."}, {**SHORT, "reason": ""})
     s.run(P[0], "feedback")
@@ -112,3 +135,26 @@ def test_unchanged_grouped_work_is_told():
     s.ai.revise_draft = lambda body, *args, **kw: {"body": body, "reason": ""}
     s.run(P[0], "revise", "짧게")
     assert (s.r.entries[P[0]].proposal, s.notice) == ("", SAME)
+
+
+def test_grouped_work_with_user_line_breaks_is_still_unchanged():
+    s, _ = imported((GOAL, GOAL, ""), analysis(0), analysis(1))
+    for x in s.works(P[0]):
+        s.run(P[0], "analyze", source=x.id)
+    parts = [part.split("\n", 1) for part in s.r.entries[P[0]].body.split("\n\n")]
+    body = "\n\n".join(f"{title}\n{text.replace(' ', chr(10), 1)}" for title, text in parts)
+    s.run(P[0], "edit", body)
+    s.ai.revise_draft = lambda body, *args, **kw: {"body": body, "reason": ""}
+    s.run(P[0], "revise", "짧게")
+    entry = s.r.entries[P[0]]
+    assert (entry.body, entry.proposal, s.notice) == (body, "", SAME)
+
+
+def test_grouped_works_each_get_the_request():
+    revised = [{"body": f"{LINES[i].removeprefix('제가 ')} 확인도 마쳤습니다.", "reason": ""} for i in range(2)]
+    s, sent = imported((GOAL, GOAL, ""), analysis(0), analysis(1), *revised)
+    for x in s.works(P[0]):
+        s.run(P[0], "analyze", source=x.id)
+    s.run(P[0], "revise", "더 짧게 써 주세요.")
+    assert len(sent) == 5
+    assert all("더 짧게 써 주세요." in message["request"] for message in sent[3:])

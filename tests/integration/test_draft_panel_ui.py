@@ -260,3 +260,17 @@ def test_revise_request_copy():
         "고칠 방향을 골라 AI 제안을 받거나, 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
         in MAIN_TSX
     )
+
+
+def test_typed_request_is_cleared_only_when_the_proposal_changes():
+    request = " ".join(block(MAIN_TSX, "function ReviseRequest", "\n}\n").split())
+    kept = "if (proposal === undefined || proposal === entry.proposal) return false;"
+    assert request.index(kept) < request.index("setProposedBy(label)")
+    assert 'if (await ask("직접 입력", text.trim())) setText("");' in request
+
+
+def test_apply_button_looks_primary_on_the_proposal_card():
+    # .actions button이 .primary의 색을 덮으므로 카드에서 다시 줍니다.
+    rule = block(STYLE_CSS, ".suggest .primary {", "}")
+    assert "background: #11172b;" in rule and "color: white;" in rule
+    assert ".suggest .primary:hover:not(:disabled) {" in STYLE_CSS
