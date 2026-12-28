@@ -111,7 +111,7 @@ def plan_sentence(sentence: str) -> str:
 
 
 def _written_name(x) -> str:
-    """원문이 행위자·꾸밈말을 뺀 '제목 목표'로 시작할 때만 제목을 업무명으로 씁니다(#156).
+    """원문이 행위자·꾸밈말을 뺀 '제목 목표'나 '제목:'으로 시작할 때만 제목을 업무명으로 씁니다(#156).
 
     제목은 첫 문장의 행동으로 만들거나 기간을 지운 것일 수 있어 그대로 믿지 않습니다."""
     if not x.title or _TITLE_FRAGMENT.search(x.title):
@@ -122,13 +122,15 @@ def _written_name(x) -> str:
         if updated == head:
             break
         head = updated
-    return x.title if re.match(rf"{re.escape(x.title)}\s*목표", head) else ""
+    return x.title if re.match(rf"{re.escape(x.title)}\s*(?::|목표)", head) else ""
 
 
 def subject(x) -> str:
-    """목표·실적 문장의 앞부분(업무명)을 사례의 상황·업무·제목에서 찾습니다."""
-    # 머리말 없는 붙여넣기 줄은 업무명이 title에만 있습니다(#156).
-    for source in (x.situation, x.task, _written_name(x)):
+    """목표·실적 문장의 앞부분(업무명)을 사례의 제목·상황·업무에서 찾습니다."""
+    # 메모에 적은 업무명이 상황보다 앞섭니다(#287). 원문에 적힌 이름이라 숫자가 있어도 됩니다.
+    if name := _written_name(x):
+        return name
+    for source in (x.situation, x.task):
         sentences = _sentences(source)
         if not sentences:
             continue
@@ -153,6 +155,9 @@ def goal_actual_sentence(x) -> str:
         return ""
     _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
     head = subject(x)
+    # 앞부분이 끝맺은 문장이면 목표 문장과 잇지 않고 끊습니다.
+    if head.endswith("니다"):
+        head += "."
     prefix = f"{head} " if head else ""
     return (
         f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
@@ -196,7 +201,8 @@ def _activities(x) -> list[str]:
 def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
     if not is_shortfall(x):
         return []
-    parts: list[tuple[str | None, str]] = [("목표·실적", goal_actual_sentence(x))]
+    *lead, main = _sentences(goal_actual_sentence(x))
+    parts: list[tuple[str | None, str]] = [(None, s) for s in lead] + [("목표·실적", main)]
     if downward:
         parts += [(None, s) for s in observed_own_sentences(_activities(x))]
         parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
@@ -227,7 +233,7 @@ def draft(x, title: str, *, downward: bool = False) -> Draft:
     parts = draft_parts(x, downward=downward)
     return Draft(
         title=title or "업무 수행 내역",
-        achievement=parts[0][1],
+        achievement=goal_actual_sentence(x),
         body=" ".join(text for _, text in parts),
     )
 
