@@ -150,6 +150,20 @@ export type Data = {
   // 이번 요청에서 빼고 읽은 것을 알리는 안내입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
   notice?: string;
 };
+// '결과를 앞에'를 보일지 정합니다. lines는 목표 하나로 만든 성과의 원문이며, 실적이 여럿이면 첫 문장을 하나로 정할 수 없습니다.
+export function resultCanLead(
+  works: Experience[],
+  shortfall: boolean,
+  lines: ImportLine[] = [],
+): boolean {
+  const finished = lines.filter((line) => line.status !== "unfinished").length;
+  return (
+    !shortfall &&
+    works.length > 0 &&
+    works.every((work) => Boolean(work.result.trim())) &&
+    (!lines.length || finished === 1)
+  );
+}
 export const joinNotice = (...parts: (string | undefined)[]) =>
   parts.filter(Boolean).join(" ");
 export class SessionExpired extends Error {}

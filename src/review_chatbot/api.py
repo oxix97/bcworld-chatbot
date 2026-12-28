@@ -205,6 +205,7 @@ async def update(c: Command, req: Request, res: Response):
                 "link_all",
                 "goal",
                 "contribution",
+                "revise",
             )
         )
         or (c.source and op not in ("link", "assign", "merge", "goal", "group", "analyze"))
