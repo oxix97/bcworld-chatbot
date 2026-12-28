@@ -54,7 +54,12 @@ def test_blocked_request_is_not_sent(text, code):
 
 @pytest.mark.parametrize(
     "reason",
-    ["중복 표현을 줄였습니다.", "문장 길이를 단축했습니다.", "겹치는 말을 줄였습니다."],
+    [
+        "중복 표현을 줄였습니다.",
+        "문장 길이를 단축했습니다.",
+        "겹치는 말을 줄였습니다.",
+        "두 문장으로 줄였습니다.",
+    ],
 )
 def test_reason_about_shorter_text_is_not_a_claim_of_reduction(reason):
     s, sent = drafted({**SHORT, "reason": reason})
@@ -158,3 +163,23 @@ def test_grouped_works_each_get_the_request():
     s.run(P[0], "revise", "더 짧게 써 주세요.")
     assert len(sent) == 5
     assert all("더 짧게 써 주세요." in message["request"] for message in sent[3:])
+
+
+def test_same_grouped_proposal_again_is_told_and_keeps_the_first_reason():
+    def revised(reason):
+        return [
+            {"body": f"{LINES[i].removeprefix('제가 ')} 확인도 마쳤습니다.", "reason": reason}
+            for i in range(2)
+        ]
+
+    first, again = revised("문장을 다듬었습니다."), revised("표현을 고쳤습니다.")
+    s, _ = imported((GOAL, GOAL, ""), analysis(0), analysis(1), *first, *again)
+    for x in s.works(P[0]):
+        s.run(P[0], "analyze", source=x.id)
+    s.run(P[0], "revise", "짧게")
+    proposal = s.r.entries[P[0]].proposal
+    assert proposal and s.notice == ""
+    s.run(P[0], "revise", "문장 다듬기")
+    entry = s.r.entries[P[0]]
+    assert (entry.proposal, entry.feedback.suggestion) == (proposal, "문장을 다듬었습니다.")
+    assert s.notice == KEPT
