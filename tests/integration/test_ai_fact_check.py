@@ -351,3 +351,68 @@ def test_wrong_goal_cells_are_emptied_without_losing_the_memo(fields):
     x = s.r.experiences[s.r.import_ids[0]]
     assert (x.goal, x.actual, x.unit) == ("", "", "")
     assert x.action == quote
+
+
+COUNTED = "제가 가상 반납 기록을 대조해 누락 7건을 찾았습니다."
+CONFLICT = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
+
+
+def counted(n, **updates):
+    own, found = "반납 기록을 대조했습니다.", f"누락 {n}건을 찾았습니다."
+    fields = {"action": own, "result": found, "achievement": found, "competencies": []}
+    return answer(own, **(fields | updates))
+
+
+def work(s):
+    return s.r.experiences[s.r.entries[P[0]].source]
+
+
+@pytest.mark.parametrize(
+    "fixes",
+    [
+        ("5건으로 정정합니다.", "4건으로 정정합니다."),
+        ("5건으로 정정합니다.", "누락은 4건으로 정정합니다."),
+        ("누락은 5건이 맞습니다.", "4건으로 정정합니다."),
+        ("7건이 아니라 5건입니다.", "5건이 아니라 4건입니다."),
+    ],
+)
+def test_second_correction_is_applied(fixes):
+    s, sent = live(counted(7), counted(5), counted(4))
+    for text in (COUNTED, *fixes):
+        s.run(P[0], text=text)
+    assert s.r.entries[P[0]].achievement == "누락 4건을 찾았습니다."
+    assert work(s).said == [COUNTED.replace("7건", "4건")]
+    assert len(sent) == 3
+
+
+def test_corrected_number_is_no_longer_evidence():
+    s, _ = live(counted(7), counted(5), counted(5), counted(4))
+    for text in (COUNTED, "5건으로 정정합니다.", "누락은 4건으로 정정합니다."):
+        s.run(P[0], text=text)
+    assert s.r.entries[P[0]].achievement == "누락 4건을 찾았습니다."
+
+
+def test_second_correction_of_amount_is_applied():
+    def cost(amount):
+        text = f"안내판 제작 비용 {amount}을 정리했습니다."
+        return answer(text, action=text, result="", achievement="", competencies=[])
+
+    s, _ = live(cost("5만원"), cost("3만원"), cost("20,000원"))
+    for text in (
+        "제가 안내판 제작 비용 5만원을 정리했습니다.",
+        "3만원으로 정정합니다.",
+        "20,000원으로 정정합니다.",
+    ):
+        s.run(P[0], text=text)
+    assert work(s).said == ["제가 안내판 제작 비용 20,000원을 정리했습니다."]
+
+
+def test_other_fact_next_to_a_correction_is_kept():
+    both = "반납 기록을 대조했습니다. 안내문도 새로 만들었습니다."
+    s, _ = live(counted(7), counted(5, action=both), counted(4, action=both))
+    for text in (COUNTED, "5건으로 정정하고 안내문도 새로 만들었습니다.", "4건으로 정정합니다."):
+        s.run(P[0], text=text)
+    assert [t.strip() for t in work(s).said] == [
+        COUNTED.replace("7건", "4건"),
+        "안내문도 새로 만들었습니다.",
+    ]
