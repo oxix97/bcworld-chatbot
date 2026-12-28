@@ -122,7 +122,7 @@ npm --prefix web run dev
 
 ### 개발 주소
 
-[bcworldchatbot.vercel.app](https://bcworldchatbot.vercel.app)은 Vercel에 배포된 화면을 확인하는 주소이며 Vercel 로그인이 필요합니다. API 요청은 운영 서버로 가므로 작성 기능이나 백엔드 변경을 테스트하는 데 쓰지 않습니다. 확인 범위는 [Vercel 배포](#vercel-배포)의 Preview 항목을 따릅니다.
+[bcworldchatbot.vercel.app](https://bcworldchatbot.vercel.app)은 `main`에 병합한 화면과 기능을 운영에 배포하기 전에 써 보는 주소이며 Vercel 로그인이 필요합니다. 이 주소의 API 요청만 운영과 따로 띄운 시험용 서버로 갑니다. 시험용 서버도 실제 OpenAI를 호출하므로 가상 사례만 넣습니다. 서버를 올리는 방법은 [Vercel 배포](#vercel-배포)의 시험용 API 항목을 봅니다.
 
 ### 환경 변수
 
@@ -193,7 +193,7 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 
 ## Vercel 배포
 
-프로젝트 루트는 저장소 최상위로 설정합니다. 웹이 공용 파일 `data/grades.json`을 참조하므로 `web`만 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)은 `web`을 빌드해 `web/dist`만 제공하고, `/api/review`만 운영 리뷰 API로 전달합니다. 같은 경로의 Dashboard Routing Rule은 추가하지 않습니다.
+프로젝트 루트는 저장소 최상위로 설정합니다. 웹이 공용 파일 `data/grades.json`을 참조하므로 `web`만 지정하면 빌드에 실패합니다. [vercel.json](vercel.json)은 `web`을 빌드해 `web/dist`만 제공하고, `/api/review`만 운영 리뷰 API로 전달합니다. 주소가 `bcworldchatbot.vercel.app`이면 시험용 API로 전달합니다. 같은 경로의 Dashboard Routing Rule은 추가하지 않습니다.
 
 - **브랜치(#149):** 개발 PR은 `develop`에 병합하고 [CI](.github/workflows/ci.yml)(`pytest`, `ruff`, `mypy`, 웹 테스트와 빌드)로 검증합니다. 운영에 낼 변경은 `develop`을 `main`에 반영하는 PR로 모읍니다. `main`에 병합하면 Vercel 배포가 하나 만들어지지만 운영 주소는 바뀌지 않습니다.
 - **웹 운영 배포(#170):** `main`의 커밋에 `production-`으로 시작하는 태그를 붙여 push하면 [GitHub Actions](.github/workflows/production-tag.yml)가 운영에 배포합니다. 태그 이름은 `production-YYYY-MM-DD`로 쓰고, 같은 날 다시 배포하면 뒤에 `-2`, `-3`을 붙입니다.
@@ -206,8 +206,9 @@ docker run --rm -p 127.0.0.1:8520:8520 review-chatbot
 
 - **웹 되돌리기:** 급하면 정상이던 `main` 커밋에 새 태그(`git tag production-YYYY-MM-DD-2 <커밋>`)를 붙여 push하고, 코드는 `develop`에서 고쳐 다시 반영합니다. `main`에서 반영 PR을 Revert하면 다음에 `develop`을 반영해도 그 변경이 돌아오지 않으므로, Revert했다면 그 Revert를 먼저 되돌립니다.
 - **백엔드 API:** 태그로 배포되지 않습니다. 위 `Docker` 절의 수동 배포를 유지합니다.
+- **시험용 API:** 운영 서버와 같은 장비에 컨테이너를 따로 띄웁니다. `main`에 병합해도 자동으로 바뀌지 않으므로, 백엔드가 바뀌면 새 소스로 다시 빌드해 띄웁니다. 세션과 하루 호출 한도는 운영과 따로 셉니다.
 - **배포 전 확인:** `npm --prefix web ci`와 `npm --prefix web run build`를 실행하고 `web/dist/index.html`과 참조된 `/assets/` 파일이 있는지 봅니다.
-- **Preview:** `git.deploymentEnabled`는 `main`만 켜 두었지만 작업 브랜치에도 Preview가 만들어질 수 있습니다(2026-12-22 확인). Preview도 운영 API를 향하고 `GET /api/review`만으로 세션이 생기므로, 정적 HTML과 번들만 확인하고 앱의 자동 초기 요청을 포함해 운영 API를 호출하지 않습니다. 세션 유지·작성·초기화는 모의 API나 격리된 스테이징에서 가상 데이터로 검증합니다.
+- **Preview:** `git.deploymentEnabled`는 `main`만 켜 두었지만 작업 브랜치에도 Preview가 만들어질 수 있습니다(2026-12-22 확인). `bcworldchatbot.vercel.app`이 아닌 Preview 주소는 운영 API를 향하고 `GET /api/review`만으로 세션이 생기므로, 정적 HTML과 번들만 확인하고 앱의 자동 초기 요청을 포함해 운영 API를 호출하지 않습니다. 세션 유지·작성·초기화는 모의 API나 격리된 스테이징에서 가상 데이터로 검증합니다.
 
 ## 테스트와 평가
 
