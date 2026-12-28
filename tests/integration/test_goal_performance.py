@@ -18,6 +18,7 @@ from review_chatbot.domain.models import (
     UNUSED_SLOT,
     C,
     Experience,
+    O,
     P,
 )
 from review_chatbot.policies import goal_items, questions
@@ -1023,6 +1024,272 @@ def test_period_of_another_source_is_blocked():
     s.run(P[0], "import", "목표: 안내 개선\n1분기\n- 안내문을 정비함\n2분기\n- 표지판을 교체함")
     with pytest.raises(FactError, match="입력하지 않은 기간"):
         s.run(P[0], "analyze")
+
+
+# 답변, 정정, AI 수정
+
+
+def told(s, key=P[0]):
+    return s.missing_items(key)
+
+
+RENT_MASKED = wrote(1, "반납 안내 시점을 바꿨습니다.", "연체 [N]건을 줄였습니다.")
+RENT_ANSWER = goal_answer(RENT_MASKED, wrote(2, "대여 기준표를 정비했습니다."))
+
+
+def test_answer_goes_to_its_own_source():
+    filled = wrote(1, RENT_MASKED["action"], "연체 12건을 줄였습니다.")
+    second = {**RENT_ANSWER, "items": [filled, RENT_ANSWER["items"][1]]}
+    s, sent = analyzed(RENT_ANSWER, second, lines=RENT_LINES, name=RENT)
+    s.run(P[0], "chat", "연체는 12건 줄였습니다.")
+    payload = sent[1][0]
+    assert [i["text"] for i in payload["sources"]] == list(RENT_LINES)
+    assert [i["number"] for i in payload["previous"]["items"]] == [1, 2]
+    assert payload["input"] == "연체는 12건 줄였습니다."
+    x = work_of(s)
+    assert len(sent) == 2 and s.r.entries[P[0]].achievement == filled["result"]
+    assert x.said == [*RENT_LINES, "연간", "연체는 12건 줄였습니다."]
+    assert told(s) == []
+
+
+def test_answer_written_as_a_new_number_adds_no_line():
+    extra = {**RENT_ANSWER, "items": [*RENT_ANSWER["items"], wrote(9, "연체 12건을 줄였습니다.")]}
+    s, sent = analyzed(RENT_ANSWER, extra, extra, lines=RENT_LINES, name=RENT)
+    before = s.r.entries[P[0]].body
+    s.run(P[0], "chat", "연체는 12건 줄였습니다.")
+    # 한 번 다시 쓰게 하고, 그래도 넣지 못하면 알립니다.
+    assert "답의 12건이(가) 문장에 없습니다." in sent[2][0]["rejected"]["reason"]
+    assert s.r.entries[P[0]].body == before and told(s) == ["12건 (답변)"]
+
+
+ONE_PRICE = (LINES[0], LINES[1])
+FIXED = "구입비는 300만원으로 정정합니다."
+
+
+def test_correction_changes_only_its_source():
+    good = goal_answer(*ITEMS[:2])
+    fixed = goal_answer(moved(1, "320만원", "300만원"), ITEMS[1])
+    s, sent = analyzed(good, good, fixed, lines=ONE_PRICE)
+    s.run(P[0], "chat", FIXED)
+    e, x = s.r.entries[P[0]], work_of(s)
+    # 옛 수치를 다시 쓴 답은 막힙니다.
+    assert len(sent) == 3
+    assert x.said[:2] == [LINES[0].replace("320만원", "300만원"), LINES[1]]
+    assert "320만원" not in f"{e.achievement}{e.body}" and "300만원" in e.achievement
+    assert told(s) == []
+
+
+def test_correction_that_fits_two_sources_is_not_told_as_missing():
+    s, sent = analyzed(buying(), buying(n1=moved(1, "320만원", "300만원")))
+    s.run(P[0], "chat", FIXED)
+    assert work_of(s).said[:4] == list(LINES)
+    assert told(s) == [] and len(sent) == 2
+
+
+def test_blocked_answer_keeps_the_draft_and_the_items():
+    s, _ = analyzed(buying(), SWAPPED, SWAPPED)
+    body, items = s.r.entries[P[0]].body, work_of(s).items
+    assert s.run(P[0], "chat", "거래처와 직접 협의했습니다.") == "PARTIAL"
+    assert (s.r.entries[P[0]].body, work_of(s).items) == (body, items)
+    assert "초안에 반영하지 못했습니다" in s.r.entries[P[0]].turns[-1].reply
+
+
+def test_conflict_is_cleared_by_the_right_value():
+    s, _ = analyzed({**buying(), "conflict": True}, buying(n1=moved(1, "320만원", "300만원")))
+    assert s.r.entries[P[0]].turns[-1].reply == CONFLICT_REPLY and told(s) == []
+    s.run(P[0], "chat", "공동 구매 구입비는 300만원으로 정정합니다.")
+    assert not work_of(s).conflict and "300만원" in s.r.entries[P[0]].achievement
+
+
+def test_revision_keeps_the_pairs_and_tells_what_is_missing():
+    short = " ".join(i["comment"] for i in ITEMS)
+    s, sent = analyzed(buying(n1=wrote(1, LINES[0].replace("절감함", "절감했습니다."))), {"body": short, "reason": ""})
+    assert told(s) == []
+    s.run(P[0], "revise", "짧게 다듬어 주세요.")
+    payload, system = sent[1]
+    lines = payload["facts"].split("\n")
+    assert [line[:3] for line in lines] == ["1. ", "2. ", "3. ", "4. "]
+    assert ITEMS[2]["action"] in lines[2] and ITEMS[2]["result"] in lines[2]
+    assert "번호마다 서로 다른 실적" in system
+    # 제안을 받아들이기 전에도, 받아들인 뒤에도 빠진 값을 알립니다.
+    assert s.r.entries[P[0]].proposal == short
+    want = [f"320만원 ({LINES[0]})"]
+    assert told(s) == want
+    s.run(P[0], "apply")
+    assert told(s) == want
+    # 직접 고친 글에서는 일부러 지웠을 수 있습니다.
+    s.run(P[0], "edit", f"{short} 끝냈습니다.")
+    assert told(s) == []
+
+
+def test_facts_have_the_shortfall_and_the_answers():
+    s, _ = analyzed(goal_answer(*SHORT_ITEMS, **SHORT_FIELDS), lines=SHORT_LINES)
+    s.run(P[0], "contribution", "관람 안내에 도움이 됐습니다.")
+    assert goal_items.facts(work_of(s)).split("\n") == [
+        "1. 안내문 7부를 정비했습니다.",
+        "2. 설명회에 28명이 참석했습니다.",
+        SHORT_LINE,
+        "홍보가 부족했습니다.",
+        "관람 안내에 도움이 됐습니다.",
+    ]
+
+
+def test_missing_items_only_for_an_analyzed_goal():
+    s, _ = imported(memo_of((BUY, LINES), rest=REST[:1]), split_answer(REST[0]), buying(2), buying(2))
+    assert [told(s, key) for key in (*P, C[0])] == [[], [], []]
+    s.run(P[0], "analyze")
+    assert [told(s, key) for key in P] == [[LINES[1]], []]
+
+
+def test_same_fields_keep_the_old_items():
+    reworded = buying(n2={**ITEMS[1], "comment": "신규 거래처를 확보하였습니다."})
+    s, _ = analyzed(buying(), reworded)
+    body, items = s.r.entries[P[0]].body, work_of(s).items
+    s.run(P[0], "chat", "앞에 적은 내용이 전부입니다.")
+    assert (s.r.entries[P[0]].body, work_of(s).items) == (body, items)
+
+
+def test_same_fields_take_the_new_items_when_they_miss_less():
+    # 행동과 결과 칸은 같고 빠졌던 값만 문장에 들어온 답입니다.
+    lost = {**ITEMS[0], "achievement": "공동 구매로 구입비를 절감했습니다."}
+    s, _ = analyzed(buying(n1=lost), buying(n1=lost), buying())
+    assert told(s) == [f"320만원 ({LINES[0]})"]
+    s.run(P[0], "chat", "앞에 적은 내용이 전부입니다.")
+    assert told(s) == [] and "320만원" in s.r.entries[P[0]].achievement
+
+
+# 종합평가
+
+
+def overall(memo, *answers, bodies):
+    """두 성과와 역량 하나를 확인한 뒤 종합평가를 만들 수 있는 상태입니다."""
+    s, sent = live(*answers, *({"body": body} if isinstance(body, str) else body for body in bodies))
+    s.run(P[0], "import", memo)
+    for p in P:
+        if s.r.entries[p].source:
+            s.run(p, "analyze")
+            s.run(p, "accept")
+    s.run(C[1], "link", source=P[0])
+    s.run(C[1], "accept")
+    return s, sent
+
+
+def noted(answer, text):
+    return {**answer, "competencies": [{"name": C[1], "reason": text, "comment": text}]}
+
+
+def test_two_goals_reach_the_overall():
+    memo = memo_of(("대여 기한 준수율 95% 달성", RENT_LINES), (BUY, LINES))
+    body = "연체 [N]건을 줄였습니다. 공동 구매로 구입비 320만원을 절감했습니다."
+    s, sent = overall(memo, noted(RENT_ANSWER, "대여 기준표를 정비했습니다."), buying(), bodies=[body])
+    s.run(O, "overall")
+    given = "\n".join(sent[-1][0])
+    assert "연체 [N]건" in given and "320만원" in given and "95%" not in given
+    assert s.r.entries[O].body == body and s.r.entries[O].sources == [*P, C[1]]
+    s.run(O, "accept")
+
+
+SHORT_ANSWER = goal_answer(
+    SHORT_ITEMS[1] | {"number": 1}, wrote(2, "안내문을 배포했습니다.", "안내문 배포 목표 30부를 달성했습니다."),
+    **SHORT, short_number=1,
+)  # fmt: skip
+SHORT_GOAL = (GUIDE, (SHORT_MEMO, REACHED[1][0]))
+NOTE = "안내문을 배포했습니다."
+TRUE_CLAIM = "안내문 배포는 목표 30부를 달성했습니다."
+FALSE_CLAIM = "설명회 모집 목표 40명을 달성했습니다."
+TRAINING = ("교육 이수율 개선", ("교육 이수 목표 20명 달성",))
+TRAINED = goal_answer(wrote(1, "교육을 진행했습니다.", "교육 이수 목표 20명을 달성했습니다."))
+TRAIN_CLAIM = "교육 이수는 목표 20명을 달성했습니다."
+
+
+@pytest.mark.parametrize(
+    "memo, answers, claim",
+    [
+        (memo_of(SHORT_GOAL), [], TRUE_CLAIM),
+        (memo_of(SHORT_GOAL, TRAINING), [TRAINED], TRUE_CLAIM),
+        # 미달이 없는 다른 성과에서 이룬 목표입니다.
+        (memo_of(SHORT_GOAL, TRAINING), [TRAINED], TRAIN_CLAIM),
+    ],
+)
+def test_reached_goal_passes_in_the_overall(memo, answers, claim):
+    revised = f"{claim} 안내문을 배포했습니다."
+    s, _ = overall(
+        memo, noted(SHORT_ANSWER, NOTE), *answers, bodies=[claim, {"body": revised, "reason": claim}]
+    )
+    s.run(O, "overall")
+    assert s.r.entries[O].body == claim
+    s.run(O, "revise", "이어 주세요.")
+    assert s.r.entries[O].proposal == revised
+    s.run(O, "apply")
+    s.run(O, "edit", f"{claim} {SHORT_LINE}")
+    s.run(O, "accept")
+    with pytest.raises(FactError):
+        s.run(O, "edit", f"{claim} {FALSE_CLAIM}")
+
+
+@pytest.mark.parametrize("claim", [FALSE_CLAIM, "모집 목표 40명을 달성했습니다.", "설명회 목표 20명을 달성했습니다."])
+def test_missed_goal_is_still_blocked_in_the_overall(claim):
+    s, _ = overall(
+        memo_of(SHORT_GOAL, TRAINING), noted(SHORT_ANSWER, NOTE), TRAINED, bodies=[claim, claim]
+    )
+    with pytest.raises(FactError):
+        s.run(O, "overall")
+    assert (s.r.entries[O].body, s.r.entries[O].sources) == ("", [])
+
+
+def plain_answer(action, result, **updates):
+    return {
+        "situation": "", "task": "", "team_action": "", "action": action, "result": result,
+        "conflict": False, "multiple": False, "reject": False, "competencies": [],
+        "title": "모집", "achievement": result, "comment": action, "feedback": "", **updates,
+    }  # fmt: skip
+
+
+def test_one_goal_and_one_plain_work_in_the_overall():
+    """목표 외 업무가 미달이어도 목표 단위에서 이룬 목표는 쓰고, 미달한 목표는 막습니다."""
+    split = {"cases": [{"title": "설명회 모집", "source_quote": SHORT_MEMO, **SHORT}], "reject": False}
+    plain = plain_answer("안내 문자를 보냈습니다.", "", **SHORT)
+    first = noted(TRAINED, "교육을 진행했습니다.")
+    # 답은 나누기, 성과 1, 성과 2 순서로 씁니다.
+    quote = f"{SHORT_MEMO}, 안내 문자를 보냄"
+    split["cases"][0]["source_quote"] = quote
+    for claim, passes in ((TRAIN_CLAIM, True), (FALSE_CLAIM, False)):
+        s, _ = overall(memo_of(TRAINING, rest=(quote,)), split, first, plain, bodies=[claim, claim])
+        if passes:
+            s.run(O, "overall")
+            assert s.r.entries[O].body == claim
+            s.run(O, "accept")
+        else:
+            with pytest.raises(FactError):
+                s.run(O, "overall")
+
+
+def test_overall_without_goals_is_unchanged():
+    works = (f"설명회: {SHORT_MEMO}, 안내 문자를 보냄", "교육: 교육을 진행함, 이수 목표 20명 달성")
+    answers = (
+        split_works(*works),
+        noted(plain_answer("안내 문자를 보냈습니다.", "", **SHORT), "안내 문자를 보냈습니다."),
+        plain_answer("교육을 진행했습니다.", "이수 목표 20명을 달성했습니다."),
+    )
+    memo = "\n".join(f"- {work}" for work in works)
+    s, _ = overall(memo, *answers, bodies=[TRAIN_CLAIM, TRAIN_CLAIM])
+    with pytest.raises(FactError, match="목표를 모두 이루지"):
+        s.run(O, "overall")
+
+
+def test_team_sentence_of_one_source_is_added_to_the_overall():
+    lines = ("팀이 안내문을 정비하고 문의 15건이 감소함", "팀이 표지판 6곳을 교체함, 문의를 분류함")
+    answer = goal_answer(
+        wrote(1, "안내문 문구를 썼습니다.", "문의 15건이 감소했습니다.", achievement="",
+              team_action="팀은 안내문을 정비했습니다."),
+        wrote(2, "문의를 분류했습니다.", team_action="팀은 표지판 6곳을 교체했습니다."),
+    )  # fmt: skip
+    memo = memo_of((GUIDE, (f"{lines[0]}, 안내문 문구를 씀", lines[1])))
+    s, _ = overall(memo, noted(answer, "문의를 분류했습니다."), bodies=["문의를 분류했습니다."])
+    s.run(O, "overall")
+    assert s.r.entries[O].body == (
+        "팀은 안내문을 정비했습니다. 문의 15건이 감소했습니다. 문의를 분류했습니다."
+    )
 
 
 # 제목
