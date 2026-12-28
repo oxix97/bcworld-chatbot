@@ -59,6 +59,8 @@ def test_blocked_request_is_not_sent(text, code):
         "문장 길이를 단축했습니다.",
         "겹치는 말을 줄였습니다.",
         "두 문장으로 줄였습니다.",
+        "반복되는 단어를 줄였습니다.",
+        "겹치는 낱말을 줄였습니다.",
     ],
 )
 def test_reason_about_shorter_text_is_not_a_claim_of_reduction(reason):
