@@ -901,6 +901,14 @@ def test_downward_goal_is_written_about_the_evaluatee():
     assert "안내문 7부" in s.r.entries[P[0]].body
 
 
+def test_other_work_finished_in_the_missed_source_is_written():
+    done = "안내 문자 발송을 완료했습니다."
+    s, sent = analyzed(
+        goal_answer(wrote(1, "", done), **SHORT, short_number=1), lines=(f"{SHORT_MEMO}. 안내 문자 발송을 완료함",)
+    )
+    assert len(sent) == 1 and s.r.entries[P[0]].body == f"{SHORT_LINE} {done}"
+
+
 def test_goal_line_period_is_grounded():
     """목표 줄의 기간은 그 아래 모든 원문의 근거입니다(#280)."""
     body = "하반기에 신청서 40건을 점검했습니다."
