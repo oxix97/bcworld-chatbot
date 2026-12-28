@@ -32,6 +32,19 @@ GOAL = "가상 전시 물품 구입비 절감"
 TEXTS = ("team_action", "action", "result", "achievement", "comment")
 
 
+@pytest.fixture(autouse=True)
+def nothing_is_left_out_of_a_new_draft(monkeypatch):
+    """이 파일에서 만드는 초안마다 봅니다. AI가 만든 초안 그대로면 통째로 빠졌다는 원문이 없어야 합니다."""
+    draft = goal_items.draft
+
+    def checked(x, **options):
+        d = draft(x, **options)
+        assert goal_items._left_out(x, goal_items._texts(x, **options), f"{d.achievement}\n{d.body}") == set()
+        return d
+
+    monkeypatch.setattr(goal_items, "draft", checked)
+
+
 def goal_work(*quotes, name=GOAL, periods=""):
     """목표 단위 성과입니다. said는 원문 단위, 기간, 답 순서입니다."""
     return Experience(
@@ -1121,6 +1134,34 @@ def test_revision_keeps_the_pairs_and_tells_what_is_missing():
     assert told(s) == want
     # 직접 고친 글에서는 일부러 지웠을 수 있습니다.
     s.run(P[0], "edit", f"{short} 끝냈습니다.")
+    assert told(s) == []
+
+
+# 수치도 결과도 없는 실적입니다.
+REUSED = "재고를 재사용함"
+REUSE_LINES = (LINES[0], REUSED, LINES[3])
+REUSE = goal_answer(ITEMS[0], wrote(2, "재고를 재사용했습니다."), {**ITEMS[3], "number": 3})
+
+
+@pytest.mark.parametrize(
+    "kept, want",
+    [
+        ("", [REUSED]),
+        ("재고 물품을 다시 활용해 전시를 준비했습니다.", []),
+    ],
+    ids=["left out", "reworded"],
+)
+def test_revision_that_leaves_out_a_whole_source_is_told(kept, want):
+    body = " ".join(filter(None, (ITEMS[0]["comment"], kept, ITEMS[3]["comment"])))
+    s, _ = analyzed(REUSE, {"body": body, "reason": ""}, lines=REUSE_LINES)
+    assert told(s) == []
+    s.run(P[0], "revise", "짧게 다듬어 주세요.")
+    assert s.r.entries[P[0]].proposal == body and told(s) == want
+    # 카드는 AI가 정리한 문장을 보여 주므로 그대로입니다.
+    assert [i["status"] for i in goal_items.view(work_of(s))] == ["included"] * 3
+    s.run(P[0], "apply")
+    assert told(s) == want
+    s.run(P[0], "edit", f"{body} 끝냈습니다.")
     assert told(s) == []
 
 

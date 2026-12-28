@@ -68,7 +68,10 @@ def short_work(**updates):
 
 def text_of(x):
     d = goal_items.draft(x)
-    return f"{d.achievement}\n{d.body}"
+    text = f"{d.achievement}\n{d.body}"
+    # AI가 만든 초안 그대로면 통째로 빠졌다는 원문이 없어야 합니다.
+    assert goal_items._left_out(x, goal_items._texts(x), text) == set()
+    return text
 
 
 # 초안
@@ -604,6 +607,40 @@ def test_missing_items_text():
     quote = third.removeprefix("7부 (").removesuffix(")")
     assert len(quote) == 40 and quote.startswith("구입 요청서와") and quote.endswith("…")
     assert answer == "12건 (답변)"
+
+
+def test_source_left_out_of_the_text_is_missing():
+    signs = item(3, "표지판 6곳을 교체했습니다.")
+    x = short_work(items=(*ITEMS[:2], signs))
+    text = text_of(x)
+    assert goal_items.missing_items(x, text) == []
+    # 값이 함께 빠져도 원문만 한 번 알립니다.
+    without = text.replace(signs.comment, "")
+    assert goal_items.missing_items(x, without) == [SOURCES[2]]
+    # 다시 쓰게 할 이유와 카드는 그대로입니다.
+    assert goal_items.problems(x) == []
+    assert goal_items.view(x)[2]["status"] == "included"
+    # 미달한 업무도 말만 바꾸면 알리지 않습니다.
+    reworded = f"{ITEMS[0].achievement} 설명회는 목표 40명 가운데 28명이 왔습니다. {signs.comment}"
+    assert goal_items.missing_items(x, reworded) == []
+
+
+def test_source_that_cannot_be_told_apart_is_not_missing():
+    # 견줄 낱말이 다른 원문에도 있거나, 기간과 '실적' 같은 말뿐입니다.
+    x = work(
+        "안내문 정비",
+        "안내문 정비, 표지판 교체",
+        "상반기 실적 달성",
+        items=(
+            item(1, "안내문을 정비했습니다."),
+            item(2, "안내문을 정비하고 표지판을 교체했습니다."),
+            item(3, "상반기 실적을 달성했습니다."),
+        ),
+    )
+    assert goal_items.missing_items(x, "표지판을 교체했습니다.") == []
+    # 초안의 문장에는 없고 원문에만 있는 낱말로는 판단하지 않습니다.
+    x = work("확인표 도입", "창구 정비", items=(item(1, "정비했습니다."), item(2, "창구를 정비했습니다.")))
+    assert goal_items.missing_items(x, text_of(x)) == []
 
 
 # 화면
