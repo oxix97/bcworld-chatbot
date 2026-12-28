@@ -6,15 +6,23 @@ import httpx
 import pytest
 from provider_fakes import OpenAIFake
 
-from review_chatbot.ai import prompts
-from review_chatbot.ai.config import Settings
+from review_chatbot.ai import llm, prompts
+from review_chatbot.ai.config import ProviderError, Settings
 from review_chatbot.ai.llm import LLMClient
 from review_chatbot.ai.response_format import wire_schema
 from review_chatbot.ai.schemas import GoalAnalysis, MemoUnit
-from review_chatbot.domain.models import SECOND_STAGE, C, Experience
+from review_chatbot.domain.models import (
+    OFF_GOAL,
+    SECOND_STAGE,
+    STAGES,
+    UNUSED_SLOT,
+    C,
+    Experience,
+    P,
+)
 from review_chatbot.policies import goal_items
 from review_chatbot.policies.ai_grounding import FactError
-from review_chatbot.services.review import ReviewService
+from review_chatbot.services.review import CONFLICT_REPLY, ReviewService
 
 FAKE = OpenAIFake()
 GOAL = "가상 전시 물품 구입비 절감"
@@ -233,3 +241,411 @@ def test_goal_schema_is_strict():
 
 def test_goal_fields_stay_out_of_responses():
     assert not {"memo_units", "items", "short_number"} & goal_work("안내문 정비함").model_dump().keys()
+
+
+# 붙여넣기와 배정
+
+HEAD = "가상 물안개 천문관 연간 실적"
+RENT, BUY, GUIDE = "대여 기한 준수율 개선", "전시 물품 구입비 절감", "관람 안내 개선"
+RENT_LINES = ("반납 안내 시점을 바꿔 연체 [N]건을 줄임", "대여 기준표를 정비함")
+MASKED = (
+    "공동 구매로 전환해 구입비 [금액]을 절감함",
+    "신규 거래처를 확보해 단가를 낮춤",
+    "재고를 재사용해 구입비 [금액]을 절감함",
+    "구입 요청서와 확인 절차 통합",
+)
+LINES = (
+    MASKED[0].replace("[금액]", "320만원"),
+    MASKED[1],
+    MASKED[2].replace("[금액]", "150만원"),
+    MASKED[3],
+)
+REST = ("관람 문의 40건에 답변함", "안내문 7부를 교체함")
+
+
+def memo_of(*goals, rest=()):
+    lines = [HEAD]
+    for name, quotes in goals:
+        lines += [f"목표: {name}", *(f"- {quote}" for quote in quotes)]
+    return "\n".join([*lines, *(["기타 업무", *(f"- {quote}" for quote in rest)] if rest else [])])
+
+
+def split_answer(*quotes, **updates):
+    cases = [{"title": q.split()[1], "action": q, "source_quote": q} for q in quotes]
+    return {"cases": cases, "reject": False, **updates}
+
+
+def imported(memo, *answers, **settings):
+    s, sent = live(*answers, **settings)
+    s.run(P[0], "import", memo)
+    return s, sent
+
+
+def works_of(s, key):
+    return [x.title for x in s.works(key)]
+
+
+def test_each_goal_becomes_one_performance_without_asking_the_ai():
+    s, sent = imported(memo_of((RENT, RENT_LINES), (BUY, MASKED)))
+    assert sent == []
+    assert [works_of(s, p) for p in P] == [[RENT], [BUY]]
+    first, second = (s.r.experiences[i] for i in s.r.import_ids)
+    assert s.pending_works() == [first.id, second.id]
+    assert [u.quote for u in second.memo_units] == list(MASKED)
+    assert (first.said, first.goal_name) == ([*RENT_LINES, "연간"], RENT)
+    assert first.source_quote == "\n".join(RENT_LINES)
+    for p in P:
+        entry = s.r.entries[p]
+        assert (entry.extras, entry.body, entry.quality) == ([], "", "EMPTY")
+
+
+def test_one_goal_leaves_the_second_performance():
+    s, _ = imported(memo_of((RENT, RENT_LINES), (BUY, LINES)))
+    s.run(P[0], "import", memo_of((BUY, LINES)))
+    assert [works_of(s, p) for p in P] == [[BUY], []]
+    # 대화로 쓴 내용은 남습니다.
+    x = Experience(title="신청서 점검", action="신청서를 점검했습니다.")
+    s.r.experiences[x.id] = x
+    s.r.entries[P[1]].source, s.r.entries[P[1]].body = x.id, x.action
+    s.run(P[0], "import", memo_of((RENT, RENT_LINES)))
+    assert [works_of(s, p) for p in P] == [[RENT], ["신청서 점검"]]
+    assert s.r.entries[P[1]].body == x.action
+
+
+def test_third_goal_is_not_assigned():
+    s, sent = imported(memo_of((RENT, RENT_LINES), (BUY, LINES), (GUIDE, REST)))
+    assert [works_of(s, p) for p in P] == [[RENT], [BUY]]
+    assert [(i["title"], i["slot"]) for i in s.imports_view()][2] == (GUIDE, UNUSED_SLOT)
+    assert sent == []
+
+
+def test_works_outside_the_goals_fill_the_empty_performance():
+    s, sent = imported(memo_of((BUY, LINES), rest=REST), split_answer(*REST))
+    # 목표 아래 업무는 보내지 않습니다.
+    assert sent[0][0]["input"] == "\n".join([HEAD, *(f"- {quote}" for quote in REST)])
+    assert [works_of(s, p) for p in P] == [[BUY], ["문의"]]
+    assert [i["title"] for i in s.imports_view()] == [BUY, "문의", "7부를"]
+    assert s.imports_view()[2]["slot"] == UNUSED_SLOT
+    # 머리말의 기간은 목표 외 업무에도 근거입니다.
+    assert s.works(P[1])[0].said == ["연간", REST[0]]
+
+
+@pytest.mark.parametrize(
+    "answer, error", [(503, ProviderError), (split_answer("없는 업무를 함"), ValueError)]
+)
+def test_failed_split_undoes_the_whole_import(answer, error):
+    s, _ = live(answer)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(error):
+        s.run(P[0], "import", memo_of((BUY, LINES), rest=REST))
+    assert s.r == before
+
+
+NO_WORK = [split_answer(), split_answer(reject=True), split_answer(*REST, reject=True)]
+
+
+@pytest.mark.parametrize("answer", NO_WORK)
+def test_goals_are_kept_when_the_rest_has_no_work(answer):
+    s, _ = imported(memo_of((BUY, LINES), rest=REST), answer)
+    assert [works_of(s, p) for p in P] == [[BUY], []]
+    assert len(s.r.import_ids) == 1 and s.r.entries[P[0]].turns == []
+
+
+def test_memo_without_goals_still_refuses_or_asks():
+    memo = "\n".join(f"- {quote}" for quote in REST)
+    for answer in NO_WORK[1:]:
+        s, _ = live(answer)
+        with pytest.raises(ValueError, match="실제로 수행한 업무를 입력하세요"):
+            s.run(P[0], "import", memo)
+        assert s.r.import_ids == []
+    s, _ = live(NO_WORK[0])
+    assert s.run(P[0], "import", memo) == "ASK"
+    assert "찾지 못했습니다" in s.r.entries[P[0]].turns[-1].reply
+
+
+# 분석과 한 번 다시 쓰기
+
+
+def wrote(number, action, result="", **updates):
+    return item(number, **{"action": action, "result": result, "achievement": result,
+                           "comment": action, **updates})  # fmt: skip
+
+
+ITEMS = (
+    wrote(1, "물품 구입을 공동 구매로 전환했습니다.", "공동 구매로 구입비 320만원을 절감했습니다."),
+    wrote(2, "신규 거래처를 확보했습니다.", "신규 거래처에서 단가를 낮췄습니다."),
+    wrote(3, "재고를 재사용했습니다.", "재고 재사용으로 구입비 150만원을 절감했습니다."),
+    wrote(4, "구입 요청서와 확인 절차를 통합했습니다."),
+)
+
+
+def buying(*skip, **changed):
+    """번호를 빼거나(skip) 바꾼(n3=…) 구입비 목표의 답입니다."""
+    return goal_answer(
+        *(changed.get(f"n{i['number']}", i) for i in ITEMS if i["number"] not in skip)
+    )
+
+
+def moved(number, old, new):
+    """그 번호의 문장에서 수치만 바꾼 답입니다."""
+    return {k: v.replace(old, new) if isinstance(v, str) else v for k, v in ITEMS[number - 1].items()}
+
+
+SWAPPED = buying(n1=moved(1, "320만원", "150만원"), n3=moved(3, "150만원", "320만원"))
+MIXED = buying(n3=moved(3, "150만원", "320만원"))
+TWICE = goal_answer(*ITEMS, wrote(1, "공동 구매를 했습니다."))
+
+
+def analyzed(*answers, lines=LINES, name=BUY, **settings):
+    s, sent = imported(memo_of((name, lines)), *answers, **settings)
+    s.run(P[0], "analyze")
+    return s, sent
+
+
+def work_of(s, key=P[0]):
+    return s.r.experiences[s.r.entries[key].source]
+
+
+def missing(s, key=P[0]):
+    e = s.r.entries[key]
+    return goal_items.missing_items(work_of(s, key), f"{e.achievement}\n{e.body}")
+
+
+def test_goal_draft_has_every_source():
+    s, sent = analyzed(buying())
+    e = s.r.entries[P[0]]
+    assert e.title == BUY
+    assert e.achievement.split("\n") == [i["achievement"] for i in ITEMS[:3]]
+    assert e.body == " ".join(i["comment"] for i in ITEMS)
+    assert len(sent) == 1 and missing(s) == [] and s.pending_works() == []
+    assert s.evidence_sources(P[0]) == {"action": "memo", "result": "memo"}
+    s.run(P[0], "confirm")
+
+
+def test_contribution_written_before_the_analysis_stays_an_answer():
+    s, _ = imported(memo_of((BUY, LINES)), buying())
+    s.run(P[0], "contribution", "가상 전시 준비에 도움이 됐습니다.")
+    s.run(P[0], "analyze")
+    assert s.evidence_sources(P[0])["contribution"] == "answer"
+
+
+EMPTY = "원문 2번의 실적 문장과 코멘트 문장이 모두 비었습니다."
+
+
+def test_dropped_source_is_asked_again_once():
+    s, sent = analyzed(buying(2), buying())
+    assert len(sent) == 2 and "rejected" not in sent[0][0]
+    assert sent[1][0]["rejected"] == {"reason": EMPTY, "text": ""}
+    assert ITEMS[1]["comment"] in s.r.entries[P[0]].body
+
+
+@pytest.mark.parametrize(
+    "second",
+    [buying(2), MIXED, 503, buying(2, 3), {**buying(), "reject": True}],
+    ids=["same", "mixed", "503", "worse", "refused"],
+)
+def test_first_answer_is_used_when_the_second_is_not_better(second):
+    s, sent = analyzed(buying(2), second)
+    assert len(sent) == 2
+    e = s.r.entries[P[0]]
+    assert e.achievement.split("\n") == [ITEMS[0]["achievement"], ITEMS[2]["achievement"]]
+    # 빠진 것은 알릴 수 있게 남습니다.
+    assert missing(s) == [LINES[1]]
+
+
+def test_swapped_amounts_are_rewritten():
+    s, sent = analyzed(SWAPPED, buying())
+    reason = sent[1][0]["rejected"]["reason"]
+    assert reason.startswith("원문 1번 문장: 입력하지 않은 수치입니다")
+    assert s.r.entries[P[0]].achievement.split("\n")[0] == ITEMS[0]["achievement"]
+
+
+def test_reasons_are_sent_together():
+    both = {**SWAPPED, "items": [i for i in SWAPPED["items"] if i["number"] != 2]}
+    _, sent = analyzed(both, buying())
+    first, second = sent[1][0]["rejected"]["reason"].split("\n")
+    assert first.startswith("원문 1번 문장: ") and second == EMPTY
+    assert "150만원" in sent[1][0]["rejected"]["text"]
+
+
+def test_amounts_swapped_twice_change_nothing():
+    s, _ = imported(memo_of((BUY, LINES)), SWAPPED, SWAPPED)
+    before = s.r.model_copy(deep=True)
+    with pytest.raises(FactError) as error:
+        s.run(P[0], "analyze")
+    # 화면에는 번호를 보이지 않습니다.
+    assert str(error.value).startswith("입력하지 않은 수치입니다")
+    assert s.r == before and s.pending_works() == s.r.import_ids
+
+
+def test_repeated_number_keeps_the_first():
+    s, sent = analyzed(TWICE, TWICE)
+    assert "원문 1번이 두 번 나왔습니다." in sent[1][0]["rejected"]["reason"]
+    assert s.r.entries[P[0]].body == " ".join(i["comment"] for i in ITEMS)
+
+
+def test_unfinished_work_is_not_asked_again():
+    lines = (LINES[0], "2분기에 거래처 3곳을 더 찾을 예정")
+    s, sent = analyzed(goal_answer(ITEMS[0], item(2, action="", unfinished=True)), lines=lines)
+    assert len(sent) == 1 and missing(s) == []
+    assert [i["status"] for i in goal_items.view(work_of(s))] == ["included", "unfinished"]
+
+
+def test_no_rewrite_without_time(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(llm, "monotonic", lambda: now[0])
+    dropped = buying(n1=moved(1, "구입비 320만원", "구입비"), n3=moved(3, "구입비 150만원", "구입비"))
+    s, sent = imported(memo_of((BUY, MASKED)), dropped, buying())
+    ask = s.ai.ask
+
+    def slow(*args, **kw):
+        result = ask(*args, **kw)
+        now[0] += s.ai.config.timeout
+        return result
+
+    monkeypatch.setattr(s.ai, "ask", slow)
+    s.run(P[0], "analyze")
+    assert len(sent) == 1 and ITEMS[3]["comment"] in s.r.entries[P[0]].body
+    assert missing(s) == [f"[금액] ({MASKED[0]})", f"[금액] ({MASKED[2]})"]
+
+
+def test_conflict_is_asked_without_a_rewrite():
+    s, sent = analyzed({**buying(2), "conflict": True})
+    assert len(sent) == 1
+    assert s.r.entries[P[0]].turns[-1].reply == CONFLICT_REPLY
+    assert work_of(s).conflict and s.r.entries[P[0]].body == ""
+
+
+SHORT_LINES = (
+    "안내문 7부를 정비함",
+    "설명회 모집: 목표 40명 중 실제 28명만 참석해 미달함, 홍보가 부족했음",
+)
+SHORT_ITEMS = (
+    wrote(1, "안내문 7부를 정비했습니다."),
+    wrote(2, "", "설명회에 28명이 참석했습니다."),
+)
+SHORT_FIELDS = {**SHORT, "short_number": 2, "cause": "홍보가 부족했습니다."}
+
+
+def test_shortfall_reason_from_another_source_is_blocked():
+    mixed = {**SHORT_FIELDS, "cause": "안내문 7부만 정비해 홍보가 부족했습니다."}
+    s, sent = analyzed(
+        goal_answer(*SHORT_ITEMS, **mixed), goal_answer(*SHORT_ITEMS, **SHORT_FIELDS), lines=SHORT_LINES
+    )
+    assert sent[1][0]["rejected"]["reason"].startswith("원문 2번 문장: 입력하지 않은 수치입니다")
+    e = s.r.entries[P[0]]
+    line = "설명회 모집 목표 40명 대비 실적은 28명에 그쳐 목표에 미치지 못했습니다."
+    assert e.achievement == line
+    assert e.body == f"{line} 홍보가 부족했습니다. 안내문 7부를 정비했습니다."
+
+
+def test_wrong_short_number_is_rewritten():
+    good = goal_answer(*SHORT_ITEMS, **SHORT_FIELDS)
+    s, sent = analyzed({**good, "short_number": 1}, good, lines=SHORT_LINES)
+    assert len(sent) == 2 and work_of(s).short_number == 2
+
+
+def test_draft_that_cannot_be_shown_is_rewritten():
+    # 칸마다 보면 맞지만 미달한 성과의 초안에는 쓸 수 없는 말입니다.
+    boast = wrote(1, "안내문 7부를 성공적으로 정비했습니다.")
+    s, sent = analyzed(
+        goal_answer(boast, SHORT_ITEMS[1], **SHORT_FIELDS),
+        goal_answer(*SHORT_ITEMS, **SHORT_FIELDS),
+        lines=SHORT_LINES,
+    )
+    assert "과장 표현" in sent[1][0]["rejected"]["reason"]
+    assert "성공적" not in s.r.entries[P[0]].body
+
+
+def test_downward_goal_is_written_about_the_evaluatee():
+    s, sent = live(goal_answer(*SHORT_ITEMS[1:]), goal_answer(*SHORT_ITEMS, **SHORT_FIELDS))
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", STAGES[1])
+    s.run(P[0], "import", memo_of((GUIDE, SHORT_LINES)))
+    s.run(P[0], "analyze")
+    assert prompts.DOWNWARD_EXTRACT in sent[1][1]
+    assert "안내문 7부" in s.r.entries[P[0]].body
+
+
+def test_goal_line_period_is_grounded():
+    """목표 줄의 기간은 그 아래 모든 원문의 근거입니다(#280)."""
+    body = "하반기에 신청서 40건을 점검했습니다."
+    s, sent = live(goal_answer(wrote(1, body)))
+    s.run(P[0], "import", "하반기 목표: 안내 개선\n- 신청서 40건을 점검함")
+    s.run(P[0], "analyze")
+    assert s.r.entries[P[0]].body == body and len(sent) == 1
+
+
+def test_period_of_another_source_is_blocked():
+    s, _ = live(*[goal_answer(wrote(1, "2분기에 안내문을 정비했습니다."), wrote(2, "표지판을 교체했습니다."))] * 2)
+    s.run(P[0], "import", "목표: 안내 개선\n1분기\n- 안내문을 정비함\n2분기\n- 표지판을 교체함")
+    with pytest.raises(FactError, match="입력하지 않은 기간"):
+        s.run(P[0], "analyze")
+
+
+# 제목
+
+
+def test_goal_name_is_the_title_but_not_a_fact():
+    name = "대여 기한 준수율 95% 달성"
+    s, _ = analyzed(buying(), name=name)
+    assert s.r.entries[P[0]].title == name
+    s.run(P[0], "confirm")
+    claim = buying(n4=wrote(4, "준수율 95%를 달성하도록 절차를 통합했습니다."))
+    s, _ = imported(memo_of((name, LINES)), claim, claim)
+    with pytest.raises(FactError, match="95%"):
+        s.run(P[0], "analyze")
+
+
+def test_title_follows_the_goal():
+    s, _ = analyzed(buying())
+    for args, title in (
+        ((GUIDE,), GUIDE),
+        (("",), "물품 구입 개선"),
+        ((RENT,), RENT),
+        (("", OFF_GOAL), "물품 구입 개선"),
+    ):
+        s.run(P[0], "goal", *args)
+        assert (work_of(s).title, s.r.entries[P[0]].title) == (title, title)
+    s.run(P[0], "confirm")
+
+
+def test_goal_removed_before_the_analysis_leaves_the_ai_title():
+    s, _ = imported(memo_of((BUY, LINES)), buying())
+    s.run(P[0], "goal", "")
+    assert (work_of(s).title, s.r.entries[P[0]].title) == ("", "")
+    s.run(P[0], "analyze")
+    assert s.r.entries[P[0]].title == "물품 구입 개선"
+
+
+def test_off_goal_keeps_a_line_for_each_source():
+    claim = "공동 구매로 구입비 320만원을 절감해 목표를 달성했습니다."
+    s, _ = analyzed(buying(n1={**ITEMS[0], "achievement": claim}))
+    s.run(P[0], "goal", "", OFF_GOAL)
+    assert s.r.entries[P[0]].achievement.split("\n") == [i["achievement"] for i in ITEMS[:3]]
+
+
+# 합치기와 묶기
+
+
+def test_goal_work_cannot_be_grouped_or_merged():
+    s, _ = imported(memo_of((BUY, LINES), rest=REST), split_answer(*REST))
+    goal, first, second = s.r.import_ids
+    message = (
+        "목표로 정리한 성과에는 다른 업무를 합치거나 묶을 수 없습니다."
+        " 메모에서 그 목표 아래로 옮겨 다시 붙여넣어 주세요."
+    )
+    before = s.r.model_copy(deep=True)
+    for args in (
+        (P[0], "group", "", second),
+        (P[1], "group", "", goal),
+        (P[0], "merge", second, goal),
+        (P[0], "merge", goal, first),
+    ):
+        with pytest.raises(ValueError) as error:
+            s.run(*args)
+        assert str(error.value) == message
+    assert s.r == before
+    s.run(UNUSED_SLOT, "assign", source=first)
+    s.run(P[1], "assign", source=goal)
+    assert [works_of(s, p) for p in P] == [[], [BUY]]
