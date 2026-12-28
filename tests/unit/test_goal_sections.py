@@ -262,3 +262,222 @@ def test_title_above_the_goal_is_a_header_without_bullets(line, periods):
     lines = (line, "목표: 가", "안내문 정비함")
     assert split(*lines) == ([("가", ["안내문 정비함"], periods)], "")
     assert unused_lines("\n".join(lines), ["안내문 정비함"]) == []
+
+
+# 업무 아래 적은 수치뿐인 목표
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("- 별자리 교실 모집", "  목표: 50명", "  35명 모집"),
+        ("- 별자리 교실 모집", "  - 목표: 50명", "  - 모집: 35명"),
+        ("- 별자리 교실 모집", "목표: 50명", "홍보 후 35명 모집"),
+        ("- 별자리 교실 모집", "모집 목표: 50명", "홍보 후 35명 모집"),
+        ("별자리 교실 모집", "  목표: 50명", "  35명 모집"),
+    ],
+)
+def test_number_only_goal_stays_in_the_work_above(lines):
+    memo = ("목표: 안내 개선", *lines, "목표: 물품 관리", "- 상자를 정리함")
+    quote = "\n".join(line.strip() for line in lines).removeprefix("- ")
+    assert split(*memo) == (
+        [("안내 개선", [quote], ""), ("물품 관리", ["상자를 정리함"], "")],
+        "",
+    )
+    # 다른 목표가 없으면 지금 방식(AI로 나누기)으로 보냅니다.
+    assert goal_sections("\n".join(lines)) is None
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("- 별자리 교실 모집", "- 목표: 50명", "- 홍보 후 35명 모집"),
+        # 글머리표가 없으면 어디까지 한 업무인지 알 수 없습니다.
+        ("별자리 교실 모집", "목표: 50명", "35명 모집"),
+        ("- 별자리 교실 모집", "1분기", "목표: 50명", "- 홍보 후 35명 모집"),
+    ],
+)
+def test_number_only_goal_in_an_unclear_place_is_left_alone(lines):
+    assert goal_sections("\n".join(lines)) is None
+    assert goal_sections("\n".join(("목표: 안내 개선", *lines))) is None
+
+
+def test_goal_named_by_its_label_still_starts_a_section():
+    # '매출 목표'는 이름이 있는 목표이고, 아래에 글머리표 업무가 있으면 제목입니다.
+    assert split("모집 목표: 50명", "- 홍보함", "매출 목표: 30억", "- 단가를 협의함") == (
+        [("모집 목표: 50명", ["홍보함"], ""), ("매출 목표: 30억", ["단가를 협의함"], "")],
+        "",
+    )
+
+
+# 기간은 그 기간의 실적에만
+
+
+@pytest.mark.parametrize(
+    "lines, sections, rest",
+    [
+        pytest.param(
+            ("1분기", "목표: 가", "- 업무 1", "2분기", "목표: 나", "- 업무 2", "목표: 다", "- 업무 3"),
+            [("가", ["업무 1"], "1분기"), ("나", ["업무 2"], "2분기"), ("다", ["업무 3"], "2분기")],
+            "",
+            id="목표 위의 기간은 다음 기간까지",
+        ),
+        pytest.param(
+            ("가상 천문관 2026년 1분기 실적", "목표: 가", "- 업무 1", "2분기 실적", "목표: 나", "- 업무 2"),
+            [("가", ["업무 1"], "1분기 2026년"), ("나", ["업무 2"], "2026년 2분기")],
+            "",
+            id="연도는 남고 분기만 바뀜",
+        ),
+        pytest.param(
+            ("목표: 가", "1분기 실적", "- 업무 1", "2분기 업무", "- 업무 2"),
+            [("가", ["1분기 업무 1", "2분기 업무 2"], "")],
+            "",
+            id="분기 실적과 분기 업무도 소제목",
+        ),
+        pytest.param(
+            ("목표: 가", "1~3월", "- 업무 1", "3~4분기 실적", "- 업무 2"),
+            [("가", ["1~3월 업무 1", "3~4분기 업무 2"], "")],
+            "",
+            id="범위로 적은 기간",
+        ),
+        pytest.param(
+            ("1분기", "목표: 가", "- 업무 1", "2분기", "- 업무 2", "목표: 나", "- 업무 3"),
+            [("가", ["1분기 업무 1", "2분기 업무 2"], ""), ("나", ["업무 3"], "2분기")],
+            "",
+            id="목표 안에서 바뀐 기간",
+        ),
+        pytest.param(
+            ("상반기", "목표: 가", "1월", "- 업무 1", "목표: 나", "- 업무 2"),
+            [("가", ["1월 업무 1"], "상반기"), ("나", ["업무 2"], "상반기")],
+            "",
+            id="더 짧은 기간은 그 목표 안에서만",
+        ),
+        pytest.param(
+            ("1분기", "성과 1", "- 업무 1", "2분기", "- 업무 2", "성과 2", "- 업무 3"),
+            [("", ["1분기 업무 1", "2분기 업무 2"], ""), ("", ["업무 3"], "2분기")],
+            "",
+            id="이름 없는 성과 안에서 바뀐 기간",
+        ),
+        pytest.param(
+            ("1분기", "목표: 가", "- 업무 1", "2분기", "목표: 나", "- 업무 2", "기타 업무", "- 업무 3"),
+            [("가", ["업무 1"], "1분기"), ("나", ["업무 2"], "2분기")],
+            "1분기\n2분기\n- 업무 3",
+            id="목표 외 업무도 마지막 기간",
+        ),
+        pytest.param(
+            ("목표: 가", "- 업무 1", "2분기"),
+            [("가", ["업무 1"], "")],
+            "",
+            id="아래에 업무가 없는 기간",
+        ),
+        pytest.param(
+            ("1분기", "목표: 가", "- 업무 1", "2분기", "기타 업무", "1분기", "- 업무 2"),
+            [("가", ["업무 1"], "1분기")],
+            "1분기\n2분기\n1분기\n- 업무 2",
+            id="업무 없이 끝난 기간",
+        ),
+        pytest.param(
+            ("상반기 목표: 가", "- 업무 1", "하반기 목표: 가", "- 업무 2", "- 하반기 업무 3"),
+            [("가", ["상반기 업무 1", "하반기 업무 2", "하반기 업무 3"], "")],
+            "",
+            id="기간이 다른 같은 목표",
+        ),
+        pytest.param(
+            ("올해 상반기 목표: 가", "- 업무 1", "올해 목표: 가", "- 업무 2"),
+            [("가", ["상반기 업무 1", "업무 2"], "올해")],
+            "",
+            id="함께 쓰는 기간은 그대로",
+        ),
+        pytest.param(
+            ("상반기 목표: 가", "- 업무 1", "상반기 목표: 가", "- 업무 2"),
+            [("가", ["업무 1", "업무 2"], "상반기")],
+            "",
+            id="기간이 같은 같은 목표",
+        ),
+    ],
+)
+def test_period_belongs_to_its_own_works(lines, sections, rest):
+    assert split(*lines) == (sections, rest)
+
+
+# 글머리표 메모에서 목표 위에 글머리표 없이 적은 업무
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "신규 거래처 확보", "거래처 단가 비교표 정비", "재고 목록 정리", "전시 안내판 교체",
+        "상반기 문의 답변 정리", "신입 직원 교육 지원", "성과 지표 정비", "재고정리",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("above", [(), ("가상 천문관 연간 실적",)])
+def test_work_without_a_bullet_above_the_goal_is_kept(line, above):
+    lines = (*above, line, "목표: 가", "- 안내문을 정비함")
+    assert split(*lines)[1] == "\n".join([*above, line])
+    assert unused_lines("\n".join(lines), ["안내문을 정비함"]) == [line]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "가상 물안개 천문관", "운영 업무", "운영", "상반기 업무 정리", "판매 실적 정리",
+        "업무정리", "성과 기록", "가상 천문관 실적",
+    ],
+)  # fmt: skip
+def test_title_above_the_goal_is_a_header_with_bullets(line):
+    lines = (line, "목표: 가", "- 안내문을 정비함")
+    assert split(*lines)[1] == ""
+    assert unused_lines("\n".join(lines), ["안내문을 정비함"]) == []
+
+
+# 글머리표 모양이 섞인 메모
+
+
+def test_lines_without_bullets_are_separate_when_the_line_above_has_none():
+    assert split(
+        "목표: 가", "- 안내문을 정비함", "목표: 나",
+        "공동 구매로 구입비 320만원 절감", "재고 재사용으로 구입비 150만원 절감",
+    )[0][1] == (
+        "나", ["공동 구매로 구입비 320만원 절감", "재고 재사용으로 구입비 150만원 절감"], "",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("bullet", ["–", "▪", "○", "■", "□"])
+def test_other_bullets_start_a_source(bullet):
+    lines = (
+        f"{bullet} 문의에 답변함", "목표: 가", "- 안내문을 정비함", f"{bullet} 표지판을 교체함",
+        f"  {bullet} 오타를 고침", f"{bullet} 목표: 나", f"{bullet} 벽보를 부착함",
+    )  # fmt: skip
+    assert split(*lines) == (
+        [("가", ["안내문을 정비함", "표지판을 교체함\n- 오타를 고침"], ""), ("나", ["벽보를 부착함"], "")],
+        # AI에 보내는 글은 적은 그대로입니다.
+        f"{bullet} 문의에 답변함",
+    )
+    assert unused_lines("\n".join(lines[:3]), []) == ["문의에 답변함", "안내문을 정비함"]
+
+
+def test_masked_word_is_not_a_bullet():
+    assert split("목표: 가", "- 안내문을 정비함", "○○기관 방문")[0] == [
+        ("가", ["안내문을 정비함\n○○기관 방문"], "")
+    ]
+
+
+# 미달의 원인, 대응, 계획을 다음 줄에 적은 메모
+
+
+@pytest.mark.parametrize("bullet", ["", "- "])
+def test_reasons_after_a_work_stay_in_its_source(bullet):
+    reasons = [
+        f"{bullet}{label}: 내용"
+        for label in ("원인", "대응", "대책", "조치", "계획", "향후 계획", "개선 계획")
+    ]
+    work = "설명회 모집: 목표 40명 중 실제 28명만 참석해 미달함"
+    assert split("목표: 가", f"- {work}", *reasons, "- 안내문을 정비함")[0] == [
+        ("가", ["\n".join([work, *reasons]), "안내문을 정비함"], "")
+    ]
+
+
+def test_reason_without_a_work_above_is_a_source():
+    assert split("목표: 가", "- 계획: 안내를 앞당김", "- 원인 분석표를 정비함")[0] == [
+        ("가", ["계획: 안내를 앞당김", "원인 분석표를 정비함"], "")
+    ]

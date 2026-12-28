@@ -164,6 +164,79 @@ def test_only_achievements_leave_the_actions_in_the_body():
     assert goal_items.draft(x).body == "안내문을 정비했습니다."
 
 
+def test_action_is_written_when_the_comment_is_empty():
+    x = work(
+        "신규 거래처를 확보해 단가를 낮춤",
+        SOURCES[2],
+        items=(
+            item(1, "", "신규 거래처에서 단가를 낮췄습니다.", action="신규 거래처를 확보했습니다."),
+            SIGN,
+        ),
+    )
+    assert goal_items.draft(x).body == f"신규 거래처를 확보했습니다. {SIGN.comment}"
+
+
+def test_action_already_in_the_achievement_is_not_repeated():
+    line = "신규 거래처를 확보했습니다."
+    x = work("신규 거래처 확보", SOURCES[2], items=(item(1, "", line, action=line), SIGN))
+    assert goal_items.draft(x).body == SIGN.comment
+
+
+def test_achievement_without_a_result_follows_the_comment():
+    line, comment = "신규 거래처에서 단가를 낮췄습니다.", "신규 거래처를 확보했습니다."
+    x = work("신규 거래처를 확보해 단가를 낮춤", items=(item(1, comment, line, result=""),))
+    assert (goal_items.draft(x).achievement, goal_items.draft(x).body) == ("", f"{comment} {line}")
+    x.items = [item(1, comment, comment, result="")]
+    assert goal_items.draft(x).body == comment
+
+
+@pytest.mark.parametrize(
+    "updates, kept",
+    [
+        ({"result": "참석자 만족도가 높아졌습니다."}, "참석자 만족도가 높아졌습니다."),
+        ({"result": "온라인 신청 9건을 받았습니다."}, "온라인 신청 9건을 받았습니다."),
+        ({"team_action": "팀은 참석자를 모집했습니다."}, "팀은 참석자를 모집했습니다."),
+        (
+            {"team_action": "팀은 참석자를 모집함", "result": "만족도가 높아짐"},
+            "팀은 참석자를 모집함. 만족도가 높아짐.",
+        ),
+        # 미달을 다시 말하는 문장입니다.
+        ({"result": "설명회에 28명이 참석했습니다."}, ""),
+        ({"result": "목표 40명 가운데 28명이 참석했습니다."}, ""),
+        ({"result": "목표에 12명이 부족했습니다."}, ""),
+        ({"result": "목표에 미달했습니다."}, ""),
+        ({"result": "모집 목표에 못 미쳤습니다."}, ""),
+        ({"result": "모집 목표에 미치지 못했습니다."}, ""),
+        ({"result": "참석이 적은 수에 그쳐 아쉬웠습니다."}, ""),
+    ],
+)
+def test_other_results_follow_the_shortfall_sentence(updates, kept):
+    short = item(2, "", "", action="안내 문자를 다시 보냈습니다.", **{"result": "", **updates})
+    d = goal_items.draft(short_work(items=[ITEMS[0], short, ITEMS[2]]))
+    rest = "안내 문자를 다시 보냈습니다. 홍보가 부족했습니다."
+    assert d.body.startswith(" ".join(filter(None, (SHORT, kept, rest))))
+    assert d.achievement.split("\n")[0] == SHORT
+
+
+def test_shortfall_outside_a_goal_is_unchanged():
+    # 목표 단위가 아닌 미달 초안에는 다른 결과를 잇지 않습니다.
+    x = Experience(
+        title="설명회 모집", goal="40", actual="28", unit="명", action="안내 문자를 보냈습니다.",
+        result="참석자 만족도가 높아졌습니다.", source_quote=SOURCES[1],
+    )  # fmt: skip
+    assert "만족도" not in shortfall_policy.draft(x, "").body
+
+
+def test_same_sentence_from_two_sources_is_written_once_in_the_body():
+    again = "안내 문자를 다시 보냈습니다."
+    x = short_work(response=again)
+    x.items = [ITEMS[0], ITEMS[1].model_copy(update={"action": ""}), item(3, again)]
+    d = goal_items.draft(x)
+    assert d.body.count(again) == 1
+    # 화면의 원문별 문장은 그대로입니다.
+    assert again in goal_items.view(x)[2]["text"]
+
+
 def test_title_without_a_goal_name_is_from_the_ai():
     assert goal_items.draft(work(SOURCES[0], items=ITEMS[:1], title="")).title == "안내 정비"
 
@@ -181,6 +254,34 @@ def test_off_goal_claims_are_replaced_inside_each_item():
     d = goal_items.draft(x)
     assert d.achievement.split("\n") == ["문의가 15건 감소함.", SIGN.achievement]
     assert d.body == "안내문을 정비함. 표지판 6곳을 교체했습니다."
+
+
+# 다른 원문에서 이룬 목표
+
+
+def test_shortfall_goal_value_from_an_answer_is_not_a_reached_goal():
+    # 답은 모든 번호의 근거라 번호별 대조로는 미달한 목표의 수치를 가려내지 못합니다.
+    right, wrong = "신청 35명을 달성했습니다.", "신청 40명을 달성했습니다."
+    x = short_work(
+        items=[ITEMS[1], item(3, right), item(1, wrong)],
+        answers=("설명회 목표는 40명입니다.", "신청은 35명입니다."),
+    )
+    x.said[0] = x.said[2] = "신청 [N]명 달성"
+    assert goal_items.reached(x, f"{right} {wrong}") == {right}
+
+
+def test_new_sentence_without_a_number_is_not_a_reached_goal():
+    x = short_work()
+    x.said[2] = "표지판 교체 목표 6곳 달성"
+    named, bare = "표지판 교체 목표 6곳을 달성했습니다.", "표지판 교체 목표를 달성했습니다."
+    assert goal_items.reached(x, f"{named} {bare}") == {named}
+    # 번호별로 대조한 문장이면 수치가 없어도 됩니다.
+    x.items = [item(3, bare)]
+    assert goal_items.reached(x, bare) == {bare}
+
+
+def test_nothing_is_reached_without_a_shortfall():
+    assert goal_items.reached(work("이수율 90% 달성"), "이수율 90%를 달성했습니다.") == set()
 
 
 # 빠진 것
@@ -255,6 +356,108 @@ def test_missing_values_ignores_periods_and_labels(quote):
     x = work("안내문을 정비함", items=(item(1, "안내문을 정비했습니다."),))
     x.said[0] = quote
     assert goal_items.missing_values(x, text_of(x)) == {}
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "10:30 회의에서 안내문을 정비함",
+        "3.5. 안내문을 정비함",
+        "26.3.5 안내문을 정비함",
+        "2026.3.5. 안내문을 정비함",
+        "2026. 3. 5. 안내문을 정비함",
+        "3.5.부터 안내문을 정비함",
+        "3.5.~3.7. 안내문을 정비함",
+        "'26년 안내문을 정비함",
+        "‘26년 안내문을 정비함",
+        "1Q 안내문을 정비함",
+        "2~3분기 안내문을 정비함",
+        "안내문을 정비함\n① 표지를 고침\n② 문구를 고침",
+        "B2B 안내문을 정비함",
+        "A4 안내문을 정비함",
+        "[홍보]안내문 정비함",
+        "[홍보][상반기] 안내문 정비함",
+        "[홍보] [상반기]안내문 정비함",
+    ],
+)
+def test_missing_values_ignores_dates_names_and_tags(quote):
+    x = work("안내문을 정비함", items=(item(1, "안내문을 정비했습니다."),))
+    x.said[0] = quote
+    assert goal_items.missing_values(x, text_of(x)) == {}
+
+
+@pytest.mark.parametrize(
+    "quote, missing",
+    [
+        ("[N]건을 줄임", ["[N]"]),
+        ("[홍보][N]건을 줄임", ["[N]"]),
+        ("[금액]을 줄임", ["[금액]"]),
+        ("[인원]명에게 안내함", ["[인원]"]),
+        ("[이수율]% 달성", ["[이수율]"]),
+        ("[금액]절감함", ["[금액]"]),
+        ("[거래처 A]와 단가를 협의함", ["[거래처 A]"]),
+        ("A4 용지 50장을 아낌", ["50장"]),
+        ("B2B 거래처 3곳을 찾음", ["3곳"]),
+        ("만족도 4.5. 안내문을 정비함", ["4.5"]),
+        ("이수율 95.5. 만족도 3.2점", ["95.5", "3.2점"]),
+        ("이수율 95.5. 3.2점 상승", ["95.5", "3.2점"]),
+        ("점검 시간을 10:30에서 20분 줄임", ["20분"]),
+        ("1Q 문의 15건을 줄임", ["15건"]),
+        # 이름에 든 숫자는 다른 수치를 대신하지 못합니다.
+        ("문의 4건을 줄임", ["4건"]),
+    ],
+)
+def test_real_values_next_to_dates_and_names_are_still_missing(quote, missing):
+    x = work("안내문을 정비함", items=(item(1, "A4 안내문을 정비했습니다."),))
+    x.said[0] = quote
+    assert goal_items.missing_values(x, text_of(x)) == {1: missing}
+
+
+def test_same_number_with_another_unit_is_missing():
+    x = work(
+        "안내문 5부 정비", "표지판 5곳 교체",
+        items=(item(1, "안내문 5부를 정비했습니다."), item(2, "표지판을 교체했습니다.")),
+    )  # fmt: skip
+    assert goal_items.missing_values(x, text_of(x)) == {2: ["5곳"]}
+
+
+@pytest.mark.parametrize("quote, text", [("3%p", "3%포인트"), ("3%포인트", "3%p")])
+def test_percent_point_is_one_unit(quote, text):
+    x = work(f"만족도 {quote} 상승", items=(item(1, f"만족도가 {text} 올랐습니다."),))
+    assert goal_items.missing_values(x, text_of(x)) == {}
+    x.items = [item(1, "만족도가 3% 올랐습니다.")]
+    assert goal_items.missing_values(x, text_of(x)) == {1: ["3%p"]}
+
+
+@pytest.mark.parametrize(
+    "tail, missing",
+    [
+        ("달성률 70%", {}),
+        ("달성률은 70.0%", {}),
+        ("70% 달성", {}),
+        ("12명 부족", {}),
+        ("12명이 모자람", {}),
+        ("목표와 차이 12명", {}),
+        # 틀리게 계산했거나 다른 수치입니다.
+        ("달성률 75%", {1: ["75%"]}),
+        ("13명 부족", {1: ["13명"]}),
+        ("만족도 70%", {1: ["70%"]}),
+        ("대기자 12명에게 안내함", {1: ["12명"]}),
+    ],
+)
+def test_values_calculated_from_the_goal_are_not_missing(tail, missing):
+    x = work(
+        f"설명회 모집: 목표 40명 중 실제 28명만 참석함, {tail}", SOURCES[2],
+        items=(item(1, "안내 문자를 보냈습니다."), SIGN),
+        goal="40", actual="28", unit="명", short_number=1,
+    )  # fmt: skip
+    assert goal_items.missing_values(x, text_of(x)) == missing
+
+
+def test_calculated_values_count_only_in_the_shortfall_source():
+    x = short_work()
+    x.said[2] = "표지판 6곳 교체, 12명 부족"
+    assert goal_items.missing_values(x, text_of(x)) == {3: ["12명"]}
 
 
 def test_missing_values_ignores_unfinished_work():

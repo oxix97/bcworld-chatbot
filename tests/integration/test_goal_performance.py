@@ -20,7 +20,7 @@ from review_chatbot.domain.models import (
     Experience,
     P,
 )
-from review_chatbot.policies import goal_items
+from review_chatbot.policies import goal_items, questions
 from review_chatbot.policies.ai_grounding import FactError
 from review_chatbot.services.review import CONFLICT_REPLY, ReviewService
 
@@ -363,6 +363,16 @@ def test_memo_without_goals_still_refuses_or_asks():
     assert "찾지 못했습니다" in s.r.entries[P[0]].turns[-1].reply
 
 
+def test_number_only_goal_in_an_unclear_place_is_split_by_the_ai():
+    """글머리표 없는 메모의 '목표: 50명'은 어디까지 한 업무인지 몰라 지금 방식으로 나눕니다(#289)."""
+    memo = "목표: 안내 개선\n별자리 교실 모집\n목표: 50명\n35명 모집"
+    quote = "별자리 교실 모집\n목표: 50명\n35명 모집"
+    s, sent = imported(memo, split_answer(quote))
+    assert sent[0][0]["input"] == memo
+    (x,) = (s.r.experiences[i] for i in s.r.import_ids)
+    assert x.memo_units == [] and x.source_quote == quote
+
+
 # 분석과 한 번 다시 쓰기
 
 
@@ -453,6 +463,43 @@ def test_first_answer_is_used_when_the_second_is_not_better(second):
     assert missing(s) == [LINES[1]]
 
 
+def without_amounts(*numbers):
+    """그 번호의 문장에서 금액만 뺀 답입니다."""
+    return buying(**{f"n{n}": moved(n, {1: " 320만원", 3: " 150만원"}[n], "") for n in numbers})
+
+
+def test_answer_that_drops_a_whole_source_loses_to_missing_values():
+    # 이유는 2개와 1개지만 통째로 빠진 실적이 더 큰 문제입니다.
+    s, sent = analyzed(without_amounts(1, 3), buying(2))
+    assert len(sent) == 2
+    assert ITEMS[1]["comment"] in s.r.entries[P[0]].body
+    assert missing(s) == [f"320만원 ({LINES[0]})", f"150만원 ({LINES[2]})"]
+
+
+def test_answer_with_every_source_wins_over_fewer_reasons():
+    s, _ = analyzed(buying(2), without_amounts(1, 3))
+    assert ITEMS[1]["comment"] in s.r.entries[P[0]].body
+
+
+@pytest.mark.parametrize("first, second, lost", [(1, 3, LINES[2]), (3, 1, LINES[0])])
+def test_second_answer_is_used_when_both_miss_as_much(first, second, lost):
+    s, _ = analyzed(without_amounts(first), without_amounts(second))
+    assert [m.split("(")[1] for m in missing(s)] == [f"{lost})"]
+
+
+def test_conflict_in_the_second_answer_does_not_replace_a_usable_first():
+    s, sent = analyzed(buying(2), {**buying(), "conflict": True})
+    assert len(sent) == 2
+    assert not work_of(s).conflict
+    assert ITEMS[0]["achievement"] in s.r.entries[P[0]].achievement
+    assert missing(s) == [LINES[1]]
+
+
+def test_conflict_after_a_blocked_first_answer_is_asked():
+    s, _ = analyzed(SWAPPED, {**buying(), "conflict": True})
+    assert work_of(s).conflict and s.r.entries[P[0]].turns[-1].reply == CONFLICT_REPLY
+
+
 def test_swapped_amounts_are_rewritten():
     s, sent = analyzed(SWAPPED, buying())
     reason = sent[1][0]["rejected"]["reason"]
@@ -527,16 +574,58 @@ SHORT_ITEMS = (
 SHORT_FIELDS = {**SHORT, "short_number": 2, "cause": "홍보가 부족했습니다."}
 
 
-def test_shortfall_reason_from_another_source_is_blocked():
+SHORT_LINE = "설명회 모집 목표 40명 대비 실적은 28명에 그쳐 목표에 미치지 못했습니다."
+
+
+def test_shortfall_reason_from_another_source_is_left_empty():
     mixed = {**SHORT_FIELDS, "cause": "안내문 7부만 정비해 홍보가 부족했습니다."}
+    s, sent = analyzed(goal_answer(*SHORT_ITEMS, **mixed), lines=SHORT_LINES)
+    assert len(sent) == 1
+    e, x = s.r.entries[P[0]], work_of(s)
+    assert (x.cause, x.analysis.cause) == ("", "")
+    assert e.achievement == SHORT_LINE
+    assert e.body == f"{SHORT_LINE} 안내문 7부를 정비했습니다."
+    # 비운 칸은 지금의 질문이 다시 묻습니다.
+    assert questions.missing(x, None, []) == "원인" and e.quality == "PARTIAL"
+
+
+def test_reason_found_before_is_kept_when_a_later_answer_mixes_it():
+    good = goal_answer(*SHORT_ITEMS, **SHORT_FIELDS)
+    mixed = {**good, "cause": "안내문 7부만 정비해 홍보가 부족했습니다.", "response": "안내 문자를 보냈습니다."}
+    s, _ = analyzed(good, mixed, lines=SHORT_LINES)
+    s.run(P[0], "chat", "안내 문자를 보냈습니다.")
+    assert (work_of(s).cause, work_of(s).response) == ("홍보가 부족했습니다.", "안내 문자를 보냈습니다.")
+
+
+def test_reasons_in_the_next_lines_do_not_block_the_draft():
+    """미달의 대응과 계획을 다른 줄에 적은 메모입니다. 섞인 칸만 비우고 같은 문장은 한 번만 씁니다."""
+    lines = (
+        "설명회 모집: 목표 40명 중 실제 28명만 참석해 미달함",
+        "안내를 다시 보냄",
+        "다음 분기에는 홍보를 2주 앞당길 계획",
+    )
+    again = "안내를 다시 보냈습니다."
+    answer = goal_answer(
+        wrote(1, "", "설명회에 28명이 참석했습니다."), wrote(2, again), item(3, action="", unfinished=True),
+        **SHORT, short_number=1, response=again, plan="다음 분기에는 홍보를 2주 앞당기겠습니다.",
+    )  # fmt: skip
+    s, sent = analyzed(answer, lines=lines)
+    assert len(sent) == 1 and work_of(s).plan == ""
+    assert s.r.entries[P[0]].body == f"{SHORT_LINE} {again}"
+    assert missing(s) == []
+
+
+@pytest.mark.parametrize("field", ["action", "result", "team_action", "achievement", "comment"])
+def test_sentences_from_another_source_are_still_blocked(field):
+    mixed = {**SHORT_ITEMS[1], field: "안내문 7부를 정비했습니다."}
+    fields = {**SHORT_FIELDS, "cause": "안내문 7부만 정비해 홍보가 부족했습니다."}
     s, sent = analyzed(
-        goal_answer(*SHORT_ITEMS, **mixed), goal_answer(*SHORT_ITEMS, **SHORT_FIELDS), lines=SHORT_LINES
+        goal_answer(SHORT_ITEMS[0], mixed, **fields),
+        goal_answer(*SHORT_ITEMS, **SHORT_FIELDS),
+        lines=SHORT_LINES,
     )
     assert sent[1][0]["rejected"]["reason"].startswith("원문 2번 문장: 입력하지 않은 수치입니다")
-    e = s.r.entries[P[0]]
-    line = "설명회 모집 목표 40명 대비 실적은 28명에 그쳐 목표에 미치지 못했습니다."
-    assert e.achievement == line
-    assert e.body == f"{line} 홍보가 부족했습니다. 안내문 7부를 정비했습니다."
+    assert s.r.entries[P[0]].body == f"{SHORT_LINE} 홍보가 부족했습니다. 안내문 7부를 정비했습니다."
 
 
 def test_wrong_short_number_is_rewritten():
@@ -555,6 +644,111 @@ def test_draft_that_cannot_be_shown_is_rewritten():
     )
     assert "과장 표현" in sent[1][0]["rejected"]["reason"]
     assert "성공적" not in s.r.entries[P[0]].body
+
+
+# 한 줄은 미달이고 다른 줄은 목표를 이룬 성과
+
+SHORT_MEMO = "설명회 모집: 목표 40명 중 실제 28명만 참석해 미달함"
+REACHED = (
+    ("교육 일정을 조정해 이수율 90% 달성함", "", "교육 일정을 조정해 이수율 90%를 달성했습니다."),
+    ("안내문 배포 목표 30부 달성", "안내문 배포 목표 30부를 달성했습니다.", "안내문을 배포했습니다."),
+    ("교육 이수 목표를 초과 달성함", "교육 이수 목표를 초과 달성했습니다.", "교육을 진행했습니다."),
+    ("시연회를 성공적으로 마침", "", "시연회를 성공적으로 마쳤습니다."),
+)
+
+
+def reached(line, result, comment, *, fields=None):
+    """1번은 미달, 2번은 line을 적은 성과와 그 답입니다."""
+    answer = goal_answer(
+        wrote(1, "", "설명회 목표 40명 중 28명이 참석했습니다."), wrote(2, comment, result),
+        **({**SHORT, "short_number": 1} if fields is None else fields),
+    )  # fmt: skip
+    return imported(memo_of((GUIDE, (SHORT_MEMO, line))), answer, answer)
+
+
+@pytest.mark.parametrize("line, result, comment", REACHED)
+@pytest.mark.parametrize("fields", [None, {}], ids=["short", "blank"])
+def test_goal_reached_in_another_source_is_written(line, result, comment, fields):
+    s, sent = reached(line, result, comment, fields=fields)
+    s.run(P[0], "analyze")
+    e = s.r.entries[P[0]]
+    assert len(sent) == 1 and (result or comment) in f"{e.achievement}\n{e.body}"
+    s.run(P[0], "accept")
+    assert s.r.entries[P[0]].status == "CONFIRMED"
+
+
+FALSE_CLAIMS = (
+    "설명회 모집 목표 40명을 달성했습니다.",
+    "설명회 모집 목표를 달성했습니다.",
+    "설명회 목표를 달성했습니다.",
+    "모집 목표 40명을 달성했습니다.",
+    "목표를 초과 달성했습니다.",
+    "설명회를 성공적으로 마쳤습니다.",
+)
+
+
+# 원문에 적은 '달성했습니다'가 다른 업무의 달성까지 뒷받침하지는 않습니다.
+CLAIM_LINES = (REACHED[1][0], "안내문 배포 목표 30부를 달성했습니다.")
+
+
+@pytest.mark.parametrize("line", CLAIM_LINES)
+@pytest.mark.parametrize("claim", FALSE_CLAIMS)
+def test_false_claim_is_blocked_as_a_sentence_of_another_source(claim, line):
+    for result, comment in ((claim, "안내문을 배포했습니다."), ("", claim)):
+        s, sent = reached(line, result, comment)
+        with pytest.raises(FactError):
+            s.run(P[0], "analyze")
+        assert len(sent) == 2 and s.r.entries[P[0]].body == ""
+
+
+@pytest.mark.parametrize("line", CLAIM_LINES)
+@pytest.mark.parametrize("claim", [*FALSE_CLAIMS, "설명회 목표 30부를 달성했습니다."])
+def test_false_claim_is_blocked_in_an_edit(claim, line):
+    s, _ = reached(line, *REACHED[1][1:])
+    s.run(P[0], "analyze")
+    before = s.r.entries[P[0]].body
+    with pytest.raises(FactError):
+        s.run(P[0], "edit", f"{before} {claim}")
+    assert s.r.entries[P[0]].body == before
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["안내문 30부 배포, 목표 달성을 위해 노력함", "안내문 배포 목표 30부 달성 예정이었음",
+     "안내문 배포 목표 30부 미달성", "안내문 배포 목표 30부를 달성하지 못함"],
+)  # fmt: skip
+def test_goal_that_was_only_aimed_at_is_not_reached(line):
+    s, _ = reached(line, "안내문 배포 목표 30부를 달성했습니다.", "안내문을 배포했습니다.")
+    with pytest.raises(FactError):
+        s.run(P[0], "analyze")
+
+
+def test_new_sentence_about_a_reached_goal_passes_in_edits_and_revisions():
+    s, _ = reached(*REACHED[1])
+    s.run(P[0], "analyze")
+    new = f"{s.r.entries[P[0]].body} 안내문 배포는 목표 30부를 달성했습니다."
+    s.run(P[0], "edit", new)
+    assert s.r.entries[P[0]].body == new
+    # 미달 문장을 지우면 다른 줄의 목표를 이뤘어도 막습니다.
+    with pytest.raises(FactError, match="목표와 실적을 함께"):
+        s.run(P[0], "edit", new.replace(SHORT_LINE, "").strip())
+
+
+def test_ai_revision_uses_the_same_rule():
+    first = goal_answer(
+        wrote(1, "", "설명회에 28명이 참석했습니다."),
+        wrote(2, "안내문을 배포했습니다.", REACHED[1][1]), **SHORT, short_number=1,
+    )  # fmt: skip
+    good = f"{SHORT_LINE} 안내문을 배포해 목표 30부를 달성했습니다."
+    bad = f"{SHORT_LINE} 설명회 모집 목표를 달성했습니다."
+    s, sent = imported(
+        memo_of((GUIDE, (SHORT_MEMO, REACHED[1][0]))),
+        first, {"body": bad, "reason": ""}, {"body": good, "reason": ""},
+    )  # fmt: skip
+    s.run(P[0], "analyze")
+    s.run(P[0], "revise", "한 문장으로 이어 주세요.")
+    assert "과장 표현" in sent[2][0]["rejected"]["reason"]
+    assert s.r.entries[P[0]].proposal == good
 
 
 def test_downward_goal_is_written_about_the_evaluatee():
@@ -649,3 +843,23 @@ def test_goal_work_cannot_be_grouped_or_merged():
     s.run(UNUSED_SLOT, "assign", source=first)
     s.run(P[1], "assign", source=goal)
     assert [works_of(s, p) for p in P] == [[], [BUY]]
+
+
+BAD_TITLE = {"title": "구입비 999만원 절감"}
+
+
+def test_unused_ai_title_does_not_block_the_analysis():
+    s, sent = analyzed({**buying(), **BAD_TITLE})
+    assert len(sent) == 1 and s.r.entries[P[0]].title == BUY
+    assert work_of(s).analysis.title == ""
+    s.run(P[0], "goal", "")
+    assert s.r.entries[P[0]].title == "업무 수행 내역"
+    s.run(P[0], "confirm")
+
+
+def test_ai_title_is_still_checked_without_a_goal_name():
+    s, sent = imported(memo_of((BUY, LINES)), {**buying(), **BAD_TITLE}, buying())
+    s.run(P[0], "goal", "")
+    s.run(P[0], "analyze")
+    assert "9,990,000원" in sent[1][0]["rejected"]["reason"]
+    assert s.r.entries[P[0]].title == "물품 구입 개선"
