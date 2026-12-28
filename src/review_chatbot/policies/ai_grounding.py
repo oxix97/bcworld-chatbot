@@ -148,9 +148,12 @@ _PARTICLE = re.compile(r"(?<=[가-힣]{2})(?:은|는|이|가|을|를|에서|에|
 _NOT_LABEL = _COMMON | {"다시", "전체", "합계", "각각", "매일", "하루", "평균", "이상", "이하", "그중"}
 
 
+_NAME_BEFORE = re.compile(r"(?<![\d가-힣A-Za-z])([가-힣A-Za-z]{2,})\s*[(:]?\s*$")
+
+
 def _label(before: str) -> str:
     """수치나 늘고 줄었다는 말 바로 앞의 낱말입니다('전표 12건에서 누락 3건'의 '누락')."""
-    word = re.search(r"(?<![\d가-힣A-Za-z])([가-힣A-Za-z]{2,})\s*[(:]?\s*$", before[-40:])
+    word = _NAME_BEFORE.search(before[-40:])
     name = _PARTICLE.sub("", word[1])[:2] if word else ""
     return "" if name in _NOT_LABEL else name
 
@@ -548,15 +551,21 @@ def validate(
         raise FactError(str(error), text) from None
 
 
+def _cell(value: str, unit: str) -> list[Quantity]:
+    """목표·실적 칸의 수치입니다. 값에 단위를 적지 않았으면 단위 칸의 것을 붙여 읽습니다."""
+    found = quantities(value)
+    if len(found) == 1 and not found[0].unit:
+        found = quantities(value + unit)
+    return found
+
+
 def check_goal_fields(goal: str, actual: str, unit: str, source: str) -> None:
     """목표·실적 칸의 숫자와 단위가 입력한 글에 있는지 봅니다."""
     if any(safety.guard(value) for value in (goal, actual, unit)):
         raise FactError("민감정보나 허용되지 않는 요청을 제거하세요.")
     allowed = quantities(source)
     for value in filter(str.strip, (goal, actual)):
-        found = quantities(value)
-        if len(found) == 1 and not found[0].unit:
-            found = quantities(value + unit)
+        found = _cell(value, unit)
         if len(found) != 1 or not any(
             found[0].value == a.value and a.unit in (found[0].unit, "") for a in allowed
         ):
@@ -586,6 +595,7 @@ _NOT = r"\s*(?:이|가|은|는)?\s*아니(?:라|고)\s*"
 _FIX_END = re.compile(
     r"\s*(?:합니다|할게요|하겠습니다|해\s*주세요|하고|하며|했고|세요|입니다|이에요|예요|이었습니다|였습니다)"
 )
+_CORRECTING = re.compile(rf"{_FIX}|{_NOT}|맞(?:습니다|아요)")
 _ROLE_FIX = re.compile(
     rf"(?P<old>주도|총괄|전담|리드)(?:(?:한\s*(?:것|게|건))?{_NOT}|했다기보다는?\s*)"
 )
@@ -593,24 +603,30 @@ _ROLE_FIX = re.compile(
 
 def changed_without_correction(before, after, text: str) -> bool:
     """정정한다는 말 없이 적은 수치로 AI가 앞의 수치를 바꿨는지 봅니다. 바꿨으면 먼저 물어야 합니다."""
-    if re.search(rf"{_FIX}|{_NOT}|맞(?:습니다|아요)", text):
-        return False
-    spoken = {q.value for q in quantities(text)}
-    for pair in ((before.goal, after.goal), (before.actual, after.actual)):
-        was, now = ({q.value for q in quantities(value)} for value in pair)
-        if was and now and was != now and now <= spoken:
+    sentences = _sentences(text)
+    # 정정한다고 적은 수치는 다른 문장에 되풀이해도 다시 묻지 않습니다.
+    fixed = {q.value for s in sentences if _CORRECTING.search(s) for q in quantities(s)}
+    # '2건으로 줄었습니다'는 앞 수치를 고친 말이 아니라 그 뒤의 변화입니다.
+    plain = [s for s in sentences if not (_CORRECTING.search(s) or _TREND.search(s))]
+    spoken = {q.value for s in plain for q in quantities(s)} - fixed
+    cells = {
+        (q.value, q.unit)
+        for value in (after.goal, after.actual)
+        for q in _cell(value, after.unit)
+    }
+    for old, new in ((before.goal, after.goal), (before.actual, after.actual)):
+        was = {(q.value, q.unit) for q in _cell(old, before.unit)}
+        now = {q.value for q in _cell(new, after.unit)}
+        # 옛 값이 두 칸 가운데 어디에 남았으면 자리를 옮긴 것입니다.
+        if was and now and {v for v, _ in was} != now and not was <= cells and now <= spoken:
             return True
 
     old_fields, new_fields = _field_quantities(before), _field_quantities(after)
     written = {(q.value, q.unit) for _, q in new_fields}
-    left = {q.value for _, q in new_fields}
-    left |= {q.value for value in (after.goal, after.actual) for q in quantities(value)}
-    for sentence in _sentences(text):
-        # '2건으로 줄었습니다'는 앞 수치를 고친 말이 아니라 그 뒤의 변화입니다.
-        if _TREND.search(sentence):
-            continue
+    left = {q.value for _, q in new_fields} | {value for value, _ in cells}
+    for sentence in plain:
         for q in quantities(sentence):
-            if (q.value, q.unit) not in written:
+            if q.value in fixed or (q.value, q.unit) not in written:
                 continue
             label = _label(sentence[: q.start])
             if _renumbered(old_fields, new_fields, label, q):
@@ -621,7 +637,8 @@ def changed_without_correction(before, after, text: str) -> bool:
                 if old.unit == q.unit and old.value not in left
             }
             # '제가 안내문 9건을 만들었습니다'처럼 누가 다른 항목을 했다고 적으면 새 일입니다.
-            new_work = _ACTOR.search(sentence) and label not in {name for _, name in gone}
+            names = {name for _, name in gone}
+            new_work = label and _ACTOR.search(sentence) and label not in names
             if len({value for value, _ in gone}) == 1 and not new_work:
                 return True
     return False
@@ -645,6 +662,7 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
         text = text.replace(m[0], "")
 
     old_fields, new_fields = _field_quantities(before), _field_quantities(after)
+    names = {_label(t[: q.start]) for t in said for q in quantities(t)} - {""}
     kept = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
         found = quantities(sentence)
@@ -673,19 +691,39 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
                 _NOT, sentence[new.end : found[i + 1].start]
             ):
                 continue  # 다음 수치로 바뀔 옛 수치입니다.
-            elif _FIX_TO.match(sentence, new.end) or _renumbered(
-                old_fields, new_fields, label, new
+            elif (
+                _FIX_TO.match(sentence, new.end)
+                or _renumbered(old_fields, new_fields, label, new)
+                # 충돌을 물은 뒤의 '9건입니다'는 정정한다는 말이 없어도 정정입니다.
+                or (before.conflict and not label and _dropped(old_fields, new_fields, new))
             ):
                 gone = None if label else _dropped(old_fields, new_fields, new)
                 if _replace(said, label, gone, new, written):
                     removed.append((new.start, end))
         for start, end in reversed(removed):
+            # 항목 이름만 남기면 다음 수치의 이름으로 읽히므로 함께 뺍니다.
+            name = _NAME_BEFORE.search(sentence, 0, start)
+            if name and _label(sentence[:start]) in names:
+                start = name.start()
             sentence = sentence[:start] + sentence[end:]
-        # 정정만 적은 문장은 항목 이름밖에 남지 않아 버립니다.
-        if not removed or len(_words(sentence)) > 1:
+        # 정정 구절을 빼고 사실이 남지 않은 문장은 버립니다.
+        if (
+            not removed
+            or len(_words(sentence)) > 1
+            or quantities(sentence)
+            or periods(sentence)
+            or _ROLE.search(sentence)
+        ):
             kept.append(sentence)
     rest = " ".join(kept)
     return [*said, rest] if rest else said
+
+
+def unnumbered(text: str) -> str:
+    """수치가 없는 문장만 남깁니다."""
+    return " ".join(
+        s for s in re.split(r"(?<=[.!?])\s+|\n", text) if s.strip() and not quantities(s)
+    )
 
 
 def _drop_role(text: str, role: str, downward: bool) -> str:
