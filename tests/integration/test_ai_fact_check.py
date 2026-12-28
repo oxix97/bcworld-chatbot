@@ -533,7 +533,7 @@ def test_downward_change_without_correction_is_asked():
     assert not work(s).conflict and "9건" in s.r.entries[P[0]].achievement
 
 
-# 작업 1·2 리뷰에서 나온 입력입니다. 이름 끝의 번호는 리뷰 보고서의 번호입니다.
+# 충돌을 묻고 답하는 동안 함께 적은 사실은 지키고, 달라지지 않은 수치는 묻지 않습니다.
 MISSED = "제가 별자리 교실을 모집했습니다. 목표 50명 중 실제 35명만 신청했습니다."
 LED = {"action": "반납 기록 대조를 총괄했습니다."}
 
@@ -555,7 +555,7 @@ def recruit(goal="50", actual="35", unit="명", own="별자리 교실을 모집�
         ("제가 총괄했고 7건이 아니라 5건입니다.", "누락 5건을 찾았습니다.", LED, "총괄"),
     ],
 )
-def test_short_fact_next_to_a_correction_is_kept_1(text, result, extra, kept):
+def test_short_fact_next_to_a_correction_is_kept(text, result, extra, kept):
     s, _ = live(counted(7), counted(5, result=result, achievement=result, **extra))
     s.run(P[0], text=COUNTED)
     s.run(P[0], text=text)
@@ -563,7 +563,7 @@ def test_short_fact_next_to_a_correction_is_kept_1(text, result, extra, kept):
     assert any(kept in t for t in work(s).said)
 
 
-def test_change_told_as_a_trend_is_not_a_conflict_2():
+def test_change_told_as_a_trend_is_not_a_conflict():
     cause, response = "홍보가 늦었습니다.", "추가 안내를 보냈습니다."
     s, _ = live(recruit(), recruit(cause=cause), recruit(actual="40", cause=cause, response=response))
     for t in (MISSED, "홍보가 늦었기 때문입니다.", "추가 안내를 보내 신청이 40명으로 늘었습니다."):
@@ -572,7 +572,7 @@ def test_change_told_as_a_trend_is_not_a_conflict_2():
     assert not x.conflict and (x.actual, x.response) == ("40", response)
 
 
-def test_number_moved_to_the_goal_is_not_a_conflict_2():
+def test_number_moved_to_the_goal_is_not_a_conflict():
     s, _ = live(recruit(goal="", actual="50"), recruit())
     s.run(P[0], text="제가 별자리 교실을 50명 모집했습니다.")
     s.run(P[0], text="50명은 목표이고 실제 신청은 35명입니다.")
@@ -580,7 +580,7 @@ def test_number_moved_to_the_goal_is_not_a_conflict_2():
     assert not x.conflict and (x.goal, x.actual) == ("50", "35")
 
 
-def test_same_amount_in_another_unit_is_not_a_conflict_2():
+def test_same_amount_in_another_unit_is_not_a_conflict():
     own = "안내판을 만들었습니다."
     s, _ = live(recruit("5", "3", "만원", own), recruit("50000", "30000", "원", own))
     s.run(P[0], text=f"제가 {own} 비용 목표 5만원 중 실제 3만원을 썼습니다.")
@@ -589,7 +589,7 @@ def test_same_amount_in_another_unit_is_not_a_conflict_2():
 
 
 @pytest.mark.parametrize("text", ["9건입니다.", "누락은 9건이었습니다."])
-def test_same_reply_to_the_conflict_question_is_applied_3(text):
+def test_same_reply_to_the_conflict_question_is_applied(text):
     s, sent = live(counted(7), counted(9), counted(9))
     for t in (COUNTED, text, text):
         s.run(P[0], text=t)
@@ -597,7 +597,7 @@ def test_same_reply_to_the_conflict_question_is_applied_3(text):
     assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
 
 
-def test_other_fact_in_a_questioned_answer_is_kept_4():
+def test_other_fact_in_a_questioned_answer_is_kept():
     both = "반납 기록을 대조했습니다. 안내문도 만들었습니다."
     s, sent = live(counted(7), counted(9, action=both), counted(9, action=both))
     for t in (COUNTED, "누락은 9건이었습니다. 안내문도 만들었습니다.", "9건으로 정정합니다."):
@@ -607,14 +607,14 @@ def test_other_fact_in_a_questioned_answer_is_kept_4():
     assert "안내문도 만들었습니다." in sent[-1][0]["input"]
 
 
-def test_bare_reply_to_the_question_drops_the_old_number_5():
+def test_bare_reply_to_the_question_drops_the_old_number():
     s, _ = live(counted(7), counted(9), counted(9))
     for t in (COUNTED, "누락은 9건이었습니다.", "9건입니다."):
         s.run(P[0], text=t)
     assert "7건" not in " ".join(work(s).said)
 
 
-def test_item_name_does_not_stick_to_the_next_number_6():
+def test_item_name_does_not_stick_to_the_next_number():
     def returned(n):
         found = f"누락 {n}건을 찾았습니다. 2건은 반려했습니다."
         return counted(n, result=found, achievement=found)
@@ -634,23 +634,23 @@ def test_item_name_does_not_stick_to_the_next_number_6():
         "누락은 9건이었습니다. 표기도 정정했습니다.",
         "네 맞습니다. 누락은 9건이었습니다.",
     ],
-    ids=["own-7a", "own-7b", "other-sentence-8a", "other-sentence-8b"],
+    ids=["own-total", "own-count", "other-correction", "agreed"],
 )
-def test_changed_number_is_asked_7_8(text):
+def test_changed_number_is_asked_whatever_surrounds_it(text):
     s, _ = live(counted(7), counted(9))
     s.run(P[0], text=COUNTED)
     s.run(P[0], text=text)
     assert work(s).conflict and s.r.entries[P[0]].turns[-1].reply == CONFLICT
 
 
-def test_number_given_as_a_correction_is_not_asked_again_8():
+def test_number_given_as_a_correction_is_not_asked_again():
     s, _ = live(counted(7), counted(9))
     s.run(P[0], text=COUNTED)
     s.run(P[0], text="누락은 9건으로 정정합니다. 다시 세어도 9건이었습니다.")
     assert not work(s).conflict
 
 
-# 작업 2-1 재리뷰의 입력입니다. 이름 끝의 글자는 재리뷰 보고서의 것입니다.
+# 정정이나 변화를 설명한 수치는 다시 묻지 않고, 물은 수치만 바꿉니다.
 CHECKED = "제가 신청서 40건을 점검해 누락 7건을 찾았습니다."
 
 
@@ -681,7 +681,7 @@ def checked(forms, missed):
     ],
     ids=["corrected", "not-but", "two-more", "trend"],
 )
-def test_number_next_to_an_explained_change_is_not_asked_a(text, result):
+def test_number_next_to_an_explained_change_is_not_asked(text, result):
     s, _ = live(counted(7), counted(5, result=result, achievement=result))
     s.run(P[0], text=COUNTED)
     s.run(P[0], text=text)
@@ -689,7 +689,7 @@ def test_number_next_to_an_explained_change_is_not_asked_a(text, result):
     assert s.r.entries[P[0]].achievement == result
 
 
-def test_repeated_number_after_a_trend_is_not_asked_a():
+def test_repeated_number_after_a_trend_is_not_asked():
     response = "추가 안내를 보냈습니다."
     s, _ = live(recruit(), recruit(actual="40", response=response))
     s.run(P[0], text=MISSED)
@@ -697,7 +697,7 @@ def test_repeated_number_after_a_trend_is_not_asked_a():
     assert not work(s).conflict and work(s).actual == "40"
 
 
-def test_another_item_changed_next_to_a_correction_is_still_asked_a():
+def test_another_item_changed_next_to_a_correction_is_still_asked():
     s, _ = live(checked(40, 7), checked(45, 4))
     s.run(P[0], text=CHECKED)
     s.run(P[0], text="신청서는 45건으로 정정합니다. 누락은 4건이었습니다.")
@@ -732,7 +732,7 @@ def test_another_item_changed_next_to_a_correction_is_still_asked_a():
     ],
     ids=["more", "duplicate", "out-of", "other-item"],
 )
-def test_only_the_asked_number_changes_b(first, reply, answers, other):
+def test_only_the_asked_number_changes(first, reply, answers, other):
     s, _ = live(*answers)
     for t in (first, "누락은 9건이었습니다.", reply):
         s.run(P[0], text=t)
@@ -766,7 +766,7 @@ def test_only_the_asked_number_changes_b(first, reply, answers, other):
     ],
     ids=["role", "period", "downward-role"],
 )
-def test_fix_written_with_a_questioned_number_is_applied_c(stage, first, fix, old):
+def test_fix_written_with_a_questioned_number_is_applied(stage, first, fix, old):
     who = "피평가자는 " if stage != STAGES[0] else ""
     before = f"{who}반납 기록 대조를 {'주도' if old == '주도' else '담당'}했습니다."
     after = f"{who}반납 기록 대조를 {'지원' if old == '주도' else '담당'}했습니다."
@@ -781,7 +781,7 @@ def test_fix_written_with_a_questioned_number_is_applied_c(stage, first, fix, ol
     assert "9건" in s.r.entries[P[0]].achievement
 
 
-def test_old_number_without_an_item_name_is_not_replaced_by_the_first_of_two_b():
+def test_old_number_without_an_item_name_is_not_replaced_by_the_first_of_two():
     def unnamed(n, extra=""):
         found = f"{n}건을 찾았습니다.{extra}"
         return counted(n, result=found, achievement=found)
@@ -797,7 +797,7 @@ def test_old_number_without_an_item_name_is_not_replaced_by_the_first_of_two_b()
     assert not work(s).conflict and "제가 9건" in said and "제가 2건" not in said
 
 
-# 작업 2-2 재확인 보고서의 입력입니다.
+# 정정한 메모와 물은 뒤의 답에서 수치를 반영하고, 본인의 역할과 다른 항목의 사실은 남깁니다.
 def told(action):
     return answer(action, action=action, result="", achievement="", competencies=[], title="업무 정리")
 
