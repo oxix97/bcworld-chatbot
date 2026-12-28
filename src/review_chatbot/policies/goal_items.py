@@ -204,7 +204,10 @@ def _beside_shortfall(x: Experience) -> str:
         again = all(any(_has(q, found) for q in cell) for cell in (goal, actual)) and all(
             _has(q, goal + actual) or _calculated(x, q, _plain(sentence)) for q in found
         )
-        reached_goal = _ALL_DONE.search(sentence) or any(c.search(sentence) for c, _ in _CLAIMS)
+        # '발송을 완료했습니다'의 '완료'는 목표나 목표 수치와 함께 적었을 때만 목표를 이뤘다는 말입니다.
+        about_goal = "목표" in sentence or any(_has(q, goal) for q in found)
+        claim = sentence if about_goal else sentence.replace("완료", "")
+        reached_goal = _ALL_DONE.search(claim) or any(c.search(claim) for c, _ in _CLAIMS)
         # 수치, 업무 이름, 미달 표현 말고 낱말이 둘은 있어야 다른 내용입니다.
         others = _words(SHORT_WORDS.sub(" ", sentence)) - known
         if not (again or reached_goal) and len(others) > 1:
