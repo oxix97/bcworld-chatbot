@@ -549,6 +549,7 @@ _TRAIT = re.compile(
 _REFERENCE_ACTOR = re.compile(r"피평가자(?:가|는|도)|제가|저는")
 _REFERENCE_MIN = 12
 _SENTENCE_OR_LINE = re.compile(r"(?<=[.!?])\s+|\n")
+_SHORTER = re.compile(r"감소|줄었|줄어들|줄어든|줄였|단축")
 _ITEM_TITLE = re.compile(r"^[^:]+:\s*")
 _GOAL_AND_ACTUAL = re.compile(r"목표\D{0,5}\d.*(?:중|대비|실제|실적)\D{0,5}\d")
 
@@ -556,6 +557,16 @@ _GOAL_AND_ACTUAL = re.compile(r"목표\D{0,5}\d.*(?:중|대비|실제|실적)\D{
 def trait_claim(text):
     """관찰 근거 없이 성격·태도를 단정하는 표현이 있는지 봅니다(하향 평가 전용)."""
     return bool(_TRAIT.search(text))
+
+
+def edit_reason(reason):
+    """수정 이유의 '중복을 줄였습니다'는 문안 길이를 말한 것이라 실적 감소로 보지 않게 바꿉니다(#295).
+
+    검사에만 씁니다. 숫자가 든 문장은 실적일 수 있어 그대로 둡니다."""
+    return " ".join(
+        s if re.search(r"\d", s) else _SHORTER.sub("고쳤", s)
+        for s in _SENTENCE_OR_LINE.split(reason)
+    )
 
 
 def _plain(text):
