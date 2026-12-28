@@ -122,7 +122,7 @@ npm --prefix web run dev
 
 ### 개발 주소
 
-[bcworldchatbot.vercel.app](https://bcworldchatbot.vercel.app)은 `main`에 병합한 화면과 기능을 운영에 배포하기 전에 써 보는 주소이며 Vercel 로그인이 필요합니다. 이 주소의 API 요청만 운영과 따로 띄운 시험용 서버로 갑니다. 시험용 서버도 실제 OpenAI를 호출하므로 가상 사례만 넣습니다. 서버를 올리는 방법은 [Vercel 배포](#vercel-배포)의 시험용 API 항목을 봅니다.
+[bcworldchatbot.vercel.app](https://bcworldchatbot.vercel.app)은 `main`에 병합한 화면과 기능을 운영에 배포하기 전에 써 보는 주소이며 로그인 없이 열립니다. 이 주소의 API 요청만 운영과 따로 띄운 시험용 서버로 갑니다. 시험용 서버도 실제 OpenAI를 호출하므로 가상 사례만 넣습니다. 서버를 올리는 방법은 [Vercel 배포](#vercel-배포)의 시험용 API 항목을 봅니다.
 
 ### 환경 변수
 
