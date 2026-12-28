@@ -511,13 +511,15 @@ def _values(text):
     }
 
 
-def require_shortfall_sentence(text, facts, shortfall):
+def require_shortfall_sentence(text, facts, shortfall, claims=None):
+    """claims는 과장 표현을 볼 (글, 근거)입니다. 없으면 text와 facts를 봅니다(#289)."""
     goal, actual = (v.replace(",", "") for v in shortfall)
     if not any(
         {goal, actual} <= _values(sentence)
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text)
     ):
         raise ValueError("목표 미달 사례는 목표와 실적을 함께 적은 문장을 포함해 주세요.")
+    text, facts = claims or (text, facts)
     for m in _OVERSTATEMENT.finditer(text):
         if m.group() not in facts:
             raise ValueError("목표 미달 사실과 맞지 않는 과장 표현을 제거하세요.")
@@ -637,8 +639,8 @@ def check_claims(text, facts, claims):
         raise ValueError("제작 주체를 확인하세요.")
 
 
-def check_goal(text, facts, off_goal, shortfall):
+def check_goal(text, facts, off_goal, shortfall, claims=None):
     if off_goal and goal_claim(text, facts):
         raise ValueError(OFF_GOAL_MESSAGE)
     if shortfall:
-        require_shortfall_sentence(text, facts, shortfall)
+        require_shortfall_sentence(text, facts, shortfall, claims)

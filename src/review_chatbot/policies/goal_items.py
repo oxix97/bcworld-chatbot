@@ -5,6 +5,7 @@ said의 자리는 [*원문 단위, 기간, *답]입니다. 번호 n의 원문은
 import re
 from collections import Counter
 from collections.abc import Iterable
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..ai.schemas import Draft, WorkItem
 from ..domain.models import Experience
@@ -12,19 +13,55 @@ from . import safety, shortfall
 from .ai_grounding import (
     _CORRECTING,
     _MORE_PERIODS,
+    FactError,
     Quantity,
+    _achievement_rates,
+    _cell,
+    _goals,
     _plain,
     _sentences,
+    check_facts,
     quantities,
 )
 from .grounding import _PERIOD, LIST_MARK
-from .questions import is_shortfall
-from .writing import closed, formal, unique_sentences
+from .questions import is_shortfall, shortfall_values
+from .writing import closed, formal, sentence_key, unique_sentences
 
 QUOTE_MAX = 40
 _BRACKET = re.compile(r"\[[^\[\]\n]{1,12}\]")
 _GOAL_LABEL = re.compile(r"\[\s*(?:목표|성과)\s*(?:[A-Za-z]|\d{1,2})?\s*\]")
-_DATE = re.compile(r"\d{1,2}월\s*\d{1,2}일(?:\s*[~-]\s*\d{1,2}일)?")
+_MONTH_DAY = r"\d{1,2}\.\s?\d{1,2}\.(?!\d)"
+# 수치가 아닌 숫자입니다: 날짜, 연도, 시각, 분기, 영문 이름('B2B', 'A4').
+_NOT_VALUE = re.compile(
+    r"\d{1,2}월\s*\d{1,2}일(?:\s*[~-]\s*\d{1,2}일)?"
+    r"|(?<![\d.])\d{2,4}\.(\s?)\d{1,2}\.\1\d{1,2}(?![\d%])\.?"
+    # '만족도 4.5.'와 헷갈리므로 '3.5.'은 줄 첫머리에 있거나 뒤에 조사가 붙을 때만 날짜로 봅니다.
+    rf"|(?:(?m:^)\s*{_MONTH_DAY}|(?<![\d.]){_MONTH_DAY}(?=\s*[~(]|에|부터|까지))"
+    rf"(?:\s?~\s?{_MONTH_DAY})?"
+    r"|['‘’]\d{2}년도?|(?<!\d)\d{1,2}:\d{2}(?!\d)"
+    r"|(?<!\d)[1-4](?:\s?[~-]\s?[1-4])?\s?(?:분기|Q(?![A-Za-z]))"
+    r"|[A-Za-z]+\d+[A-Za-z\d]*"
+)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_CIRCLED = re.compile(r"[①-⓿]")
+# 가린 값에는 단위나 조사가 바로 붙습니다. '[홍보]안내문'은 이름표입니다.
+_VALUE_NAME = re.compile(r"\[\s*(?:[A-Za-z○*]{1,3}|숫자|수치|수량|금액|비율)\s*\]")
+_JOSA = r"(?:을|를|이|가|은|는|과|와|의|에|에서|에게|으로|로|도|만)(?![가-힣])"
+# 미달을 다시 말하는 문장입니다.
+_SHORT_AGAIN = re.compile(r"미달|못\s*미[치쳤쳐]|미치지|그[쳐쳤치]")
+# 목표를 이뤘다는 말과, 원문에 그 일을 이뤘다고 적은 말입니다. '달성을 위해', '달성 예정'은 이룬 일이 아닙니다.
+_DONE = r"(?:함|했|하였|하여|하며|한\s|하고(?!자)|해(?!야)|됨|됐|되었|\s*(?:[.,()]|완료|$))"
+_CLAIMS = (
+    (re.compile("성공적"), re.compile("성공적")),
+    (
+        re.compile("초과|넘"),
+        re.compile(rf"(?m)초과\s*(?:달성|모집|확보)?{_DONE}|넘(?:김|음|겼|었|어)"),
+    ),
+    (
+        re.compile("달성|완료|이뤘|이루었|채웠"),
+        re.compile(rf"(?m)(?<!미)(?:달성|완료|초과){_DONE}|이룸|이뤘|이루었|채움|채웠|넘(?:김|음|겼|었)"),
+    ),
+)
 
 # {번호: (실적 문장, 코멘트 문장)}
 Texts = dict[int, tuple[str, str]]
@@ -49,7 +86,95 @@ def source_of(x: Experience, number: int) -> str:
     return "\n".join(filter(None, (x.said[number - 1], shared_text(x))))
 
 
+def _short_numbers(x: Experience) -> set[int]:
+    """목표에 못 미친 수치를 적은 원문 번호입니다. AI가 목표·실적 칸을 비워도 원문에서 찾습니다."""
+    numbers = {x.short_number} if is_shortfall(x) else set()
+    for n in range(1, len(x.memo_units) + 1):
+        rates = _achievement_rates(x.said[n - 1])
+        if rates and max(rates) < 100:
+            numbers.add(n)
+    return numbers - {0}
+
+
+def reached(x: Experience, text: str, *, downward: bool = False) -> set[str]:
+    """미달을 적지 않은 원문 하나로 확인되는 목표 달성 문장입니다. 다른 원문의 미달과 견주지 않습니다."""
+    claiming = [s for s in _sentences(text) if any(claim.search(s) for claim, _ in _CLAIMS)]
+    short = _short_numbers(x) if claiming else set()
+    if not short:
+        return set()
+    written = {
+        i.number: {
+            sentence_key(s)
+            for s in _sentences(closed(i.team_action, i.action, i.result, i.achievement, i.comment))
+        }
+        for i in used(x)
+    }
+    goals = _cell(x.goal, x.unit) + [
+        q for n in short for s in _sentences(x.said[n - 1]) for q in _goals(s)
+    ]
+    period = x.said[len(x.memo_units)]
+
+    def proved(sentence: str, n: int) -> bool:
+        source, numbers = _plain(x.said[n - 1]), quantities(sentence)
+        same = sentence_key(sentence) in written.get(n, ())
+        if not (same or numbers) or any(
+            claim.search(sentence) and not done.search(source) for claim, done in _CLAIMS
+        ):
+            return False
+        known = quantities(source)
+        if any(_has(q, goals) and not _has(q, known) for q in numbers):
+            return False
+        # 미달한 업무의 이름이 든 문장입니다. 번호별로 대조한 문장이 아니거나 수치가 없으면 낱말마다 봅니다.
+        names = [x.memo_units[s - 1].name for s in short]
+        words = names if same and numbers else [w for name in names for w in name.split()]
+        if any(len(w) > 1 and w in sentence and w not in source for w in words):
+            return False
+        if not same:
+            try:
+                check_facts(sentence, f"{source}\n{period}", downward=downward)
+            except FactError:
+                return False
+        return True
+
+    others = set(range(1, len(x.memo_units) + 1)) - short
+    return {s for s in claiming if any(proved(s, n) for n in others)}
+
+
 # 초안
+
+
+def _calculated(x: Experience, q: Quantity, text: str) -> bool:
+    """목표와 실적으로 맞게 계산한 달성률이나 모자란 양이면 참입니다."""
+    if not (is_shortfall(x) and (values := shortfall_values(x))):
+        return False
+    goal, actual = (Decimal(str(value)) for value in values[:2])
+    before, after = text[: q.start], text[q.end :]
+    if q.unit == "%" and (re.search(r"달성[률율]?\D{0,6}$", before) or re.match(r"\s*달성", after)):
+        rate = actual / goal * 100
+        return any(q.value == rate.quantize(Decimal(d), ROUND_HALF_UP) for d in ("1", "0.1", "0.01"))
+    return (
+        q.value == goal - actual
+        and q.unit.replace("%p", "%") in ("", quantities(f"1{values[2]}")[0].unit)
+        and bool(
+            re.match(r"\S{0,2}\s*(?:부족|미달|모자|차이)", after)
+            or re.search(r"(?:부족|미달|차이)\D{0,4}$", before)
+        )
+    )
+
+
+def _beside_shortfall(x: Experience) -> str:
+    """미달을 적은 원문의 다른 결과와 팀 행동입니다. 미달을 되풀이하는 문장은 뺍니다."""
+    item = next((i for i in used(x) if i.number == x.short_number), None)
+    if item is None:
+        return ""
+    short = [q for value in (x.goal, x.actual) for q in _cell(value, x.unit)]
+    kept = []
+    for sentence in _SENTENCE.split(closed(item.team_action, item.result)):
+        found = quantities(sentence)
+        again = found and all(_has(q, short) or _calculated(x, q, _plain(sentence)) for q in found)
+        if not (again or _SHORT_AGAIN.search(sentence)):
+            kept.append(sentence)
+    return " ".join(kept)
 
 
 def _texts(x: Experience, *, downward: bool = False) -> Texts:
@@ -57,14 +182,21 @@ def _texts(x: Experience, *, downward: bool = False) -> Texts:
     texts: Texts = {}
     if is_shortfall(x):
         d = shortfall.draft(x, "", downward=downward)
-        texts[x.short_number] = (d.achievement, d.body)
+        body = d.body.removeprefix(d.achievement)
+        texts[x.short_number] = (
+            d.achievement,
+            closed(d.achievement, _beside_shortfall(x), body),
+        )
     for item in used(x):
         if item.unfinished or item.number in texts:
             continue
         # AI가 문장 하나를 비워도 적은 결과와 행동은 초안에서 빠지지 않게 합니다.
         found, action = closed(item.team_action, item.result), closed(item.action)
         achievement = found and (closed(item.achievement) or found)
-        comment = closed(item.comment) or ("" if found else action or closed(item.achievement))
+        comment = closed(item.comment)
+        if not found and (comment or not action):
+            comment = closed(comment, item.achievement)
+        comment = comment or action
         if x.off_goal:
             facts = source_of(x, item.number)
             achievement = safety.without_goal_claims(achievement, facts, found)
@@ -76,7 +208,7 @@ def _texts(x: Experience, *, downward: bool = False) -> Texts:
 def _compose(x: Experience, texts: Texts) -> tuple[str, str]:
     """(주요 실적, 셀프 코멘트)입니다. 원문이 다르면 같은 실적 문장도 지우지 않습니다."""
     achievement = "\n".join(filter(None, (a for a, _ in texts.values())))
-    body = " ".join(filter(None, (c for _, c in texts.values())))
+    body = unique_sentences(" ".join(filter(None, (c for _, c in texts.values()))))
     return achievement, body or closed(x.action) or x.facts
 
 
@@ -103,18 +235,32 @@ def _has(q: Quantity, others: Iterable[Quantity]) -> bool:
     return any(q.value == o.value and (q.unit == o.unit or not q.unit or not o.unit) for o in others)
 
 
+def _values(text: str) -> str:
+    """수치만 견주도록 날짜와 이름에 든 숫자를 지운 글입니다."""
+    text = _NOT_VALUE.sub(" ", _plain(_CIRCLED.sub(" ", text)))
+    return re.sub(r"%\s?포인트", "%p", text)
+
+
 def _masks(source: str) -> list[tuple[str, str]]:
     """'[N]건', '[금액]'처럼 가린 값과 바로 뒤의 단위입니다. '[목표 A]'와 줄 첫머리의 '[홍보] '는 이름표입니다."""
     found = []
     for line in source.splitlines():
         for m in _BRACKET.finditer(line):
             # 목표 아래 '1분기' 줄은 그 아래 원문의 앞에 붙어 있습니다.
-            before = _MORE_PERIODS.sub("", _PERIOD.sub("", LIST_MARK.sub("", line[: m.start()])))
+            before = _BRACKET.sub("", LIST_MARK.sub("", line[: m.start()]))
+            before = _MORE_PERIODS.sub("", _PERIOD.sub("", before))
             after = line[m.end() :]
-            if _GOAL_LABEL.fullmatch(m[0]) or (not before.strip() and after[:1].isspace()):
-                continue
             number = quantities(f"1{after}")[:1]
-            found.append((m[0], number[0].unit if number and number[0].start == 0 else ""))
+            unit = number[0].unit if number and number[0].start == 0 else ""
+            end = number[0].end - 1 if unit else 0
+            attached = not after[:1].isspace() and (
+                _VALUE_NAME.fullmatch(m[0])
+                or re.match(_JOSA, after[end:])
+                or (unit and not re.match("[가-힣]", after[end:]))
+            )
+            if _GOAL_LABEL.fullmatch(m[0]) or not (before.strip() or attached):
+                continue
+            found.append((m[0], unit))
     # 단위가 있는 자리부터 답의 수치와 짝을 맞춥니다.
     return sorted(found, key=lambda mask: not mask[1])
 
@@ -124,7 +270,7 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
 
     기간, 끝나지 않은 일, 통째로 빠진 원문의 값은 넣지 않습니다."""
     text = _plain(text)
-    in_text, texts = quantities(text), _texts(x)
+    in_text, texts = quantities(_values(text)), _texts(x)
     units = len(x.memo_units)
     answers = [s for answer in x.said[units + 1 :] for s in _sentences(answer)]
     told = [q for s in answers for q in quantities(s)]
@@ -132,18 +278,19 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
     plain_answers = "\n".join(s for s in answers if not _CORRECTING.search(s))
 
     found: dict[int, list[str]] = {}
-    for n, source in (*enumerate(map(_plain, x.said[:units]), 1), (0, plain_answers)):
+    for n, source in (*enumerate(x.said[:units], 1), (0, plain_answers)):
         own = " ".join(texts.get(n, ()))
         if n and not own.strip():
             continue
-        bare = _plain(_DATE.sub(" ", _BRACKET.sub(" ", LIST_MARK.sub("", source))))
+        # 글자를 지운 자리가 이어져 다른 수로 읽히지 않게 한 번 더 고릅니다.
+        bare = _plain(_values(_BRACKET.sub(" ", LIST_MARK.sub("", source))))
         known = quantities(bare)
         # 원문에는 없고 답에서 온 수치입니다. 가린 값이나 정정한 옛 수치의 자리에 쓴 것입니다.
-        new = [q for q in quantities(own) if not _has(q, known)]
+        new = [q for q in quantities(_values(own)) if not _has(q, known)]
         filled = [q.unit for q in new if _has(q, told)]
         fixed = {q.unit for q in new if _has(q, fixes)}
         lost = []
-        for mask, unit in _masks(source):
+        for mask, unit in _masks(_plain(source)):
             if mask in text:
                 continue
             if (hit := next((u for u in filled if unit in ("", u)), None)) is None:
@@ -153,7 +300,9 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
         lost += [
             bare[q.start : q.end].strip()
             for q in known
-            if not _has(q, in_text) and q.unit not in fixed
+            if not _has(q, in_text)
+            and q.unit not in fixed
+            and not (n == x.short_number and _calculated(x, q, bare))
         ]
         if lost:
             found[n] = list(dict.fromkeys(lost))
@@ -162,6 +311,11 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
 
 def _written(x: Experience, texts: Texts) -> str:
     return "\n".join((*_compose(x, texts), x.contribution))
+
+
+def dropped_count(x: Experience) -> int:
+    """초안에서 통째로 빠진 원문의 수입니다."""
+    return len(_dropped(x, _texts(x)))
 
 
 def problems(x: Experience, *, downward: bool = False) -> list[str]:

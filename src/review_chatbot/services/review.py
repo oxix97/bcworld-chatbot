@@ -1,7 +1,7 @@
 import re
 from collections.abc import Callable
 from functools import partial
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from pydantic import ValidationError
 
@@ -686,13 +686,14 @@ class ReviewService:
         self,
         call: Callable[[], T],
         check: Callable[[T], object],
-        gaps: Callable[[T], list[str]] = lambda _: [],
+        gaps: Callable[[T], tuple[int, list[str]]] = lambda _: (0, []),
     ) -> T:
         """AI의 답을 검사하고, 막히거나 빠진 것(gaps)이 있으면 이유를 모아 한 번만 다시 쓰게 합니다(#231).
 
-        막힌 답은 쓰지 않습니다. 빠진 것만 있으면 다시 쓰지 못해도 그 답을 씁니다(#289)."""
+        막힌 답은 쓰지 않습니다. 빠진 것만 있으면 다시 쓰지 못해도 그 답을 씁니다(#289).
+        gaps는 (통째로 빠진 실적의 수, 이유)이고 앞의 수가 작은 답을 먼저 고릅니다."""
 
-        def attempt() -> tuple[T | None, FactError | None, list[str]]:
+        def attempt() -> tuple[T | None, FactError | None, tuple[int, list[str]]]:
             answer = None
             error = None
             try:
@@ -700,9 +701,9 @@ class ReviewService:
                 check(answer)
             except FactError as caught:
                 error = caught
-            return answer, error, gaps(answer) if answer is not None else []
+            return answer, error, gaps(answer) if answer is not None else (0, [])
 
-        first, error, lost = attempt()
+        first, error, (dropped, lost) = attempt()
         reasons = [*lost]
         if error:
             where = f"원문 {error.number}번 문장: " if error.number else ""
@@ -711,7 +712,7 @@ class ReviewService:
             FactError("\n".join(reasons), error.text if error else "")
         ):
             try:
-                second, second_error, still_lost = attempt()
+                second, second_error, (still_dropped, still_lost) = attempt()
             except ProviderError:
                 pass
             except ValueError:
@@ -719,7 +720,8 @@ class ReviewService:
                 if error:
                     raise
             else:
-                if second_error is None and (error or len(still_lost) <= len(lost)):
+                better = (still_dropped, len(still_lost)) <= (dropped, len(lost))
+                if second_error is None and (error or better):
                     return cast(T, second)
                 if error:
                     error = second_error
@@ -727,14 +729,29 @@ class ReviewService:
             raise error from None
         return cast(T, first)
 
-    def _gaps(self, x: Experience) -> list[str]:
+    def _gaps(self, x: Experience) -> tuple[int, list[str]]:
         """목표 단위 성과의 초안에서 빠진 것입니다. 다른 업무는 빠진 것을 찾지 않습니다."""
-        return goal_items.problems(x, downward=self.downward) if x.memo_units else []
+        if not x.memo_units:
+            return 0, []
+        if x.conflict:
+            # 충돌한 답에는 초안이 없으므로 쓸 수 있는 첫 답을 대신하지 못합니다.
+            return len(x.memo_units) + 1, []
+        return goal_items.dropped_count(x), goal_items.problems(x, downward=self.downward)
+
+    def _validate(
+        self, x: Experience | None, text: str, facts: str, **checks: Any
+    ) -> None:
+        """업무 하나의 글을 근거와 대조합니다. 목표 단위면 다른 원문에서 이룬 목표는 미달과 견주지 않습니다(#289)."""
+        if x and (reached := goal_items.reached(x, text, downward=self.downward)):
+            checks["reached"] = reached
+        if x and x.memo_units and checks.get("shortfall"):
+            checks["short_source"] = goal_items.source_of(x, x.short_number)
+        self.ai.validate(text, facts, **checks)
 
     def _check_feedback(self, feedback: Feedback, x: Experience) -> None:
         facts = self._basis(x, experience_facts(x))
-        self.ai.validate(feedback.evidence, facts, **self.checks())
-        self.ai.validate(feedback.suggestion, facts, **self.checks())
+        self._validate(x, feedback.evidence, facts, **self.checks())
+        self._validate(x, feedback.suggestion, facts, **self.checks())
 
     def _check_analysis(
         self, before: Experience, x: Experience, said: list[str], unread: list[str]
@@ -743,6 +760,8 @@ class ReviewService:
         x.said, x.unread = said, unread
         if x.conflict:
             return
+        if x.memo_units:
+            self._clear_unusable(before, x)
         known = x.model_copy(update={"contribution": before.contribution})
         if x.memo_units:
             self._check_items(known)
@@ -752,10 +771,10 @@ class ReviewService:
         if a is None:
             return
         for text in (a.title, a.achievement, a.comment, a.feedback):
-            self.ai.validate(text, facts, **self.checks())
+            self._validate(x, text, facts, **self.checks())
         for note in a.competencies.values():
-            self.ai.validate(note.reason, facts, **self.checks())
-            self.ai.validate(note.comment, facts, **self.checks())
+            self._validate(x, note.reason, facts, **self.checks())
+            self._validate(x, note.comment, facts, **self.checks())
         if x.memo_units and has_performance_evidence(x):
             # 초안에 쓸 수 없는 답도 다시 쓰게 하려고 미리 만들어 봅니다.
             self._performance_draft(x)
@@ -766,16 +785,37 @@ class ReviewService:
             i.number: [i.action, i.result, i.team_action, i.achievement, i.comment]
             for i in goal_items.used(x)
         }
-        if questions.is_shortfall(x):
-            texts.setdefault(x.short_number, []).extend([x.cause, x.response, x.plan])
         for number, written in texts.items():
             source = goal_items.source_of(x, number)
             for text in written:
                 try:
-                    self.ai.validate(text, source, **self.checks())
+                    self._validate(x, text, source, **self.checks())
                 except FactError as error:
                     error.number = number
                     raise
+
+    def _clear_unusable(self, before: Experience, x: Experience) -> None:
+        """없어도 초안을 쓸 수 있는 칸이 근거와 맞지 않으면 다시 묻지 않고 그 칸만 비웁니다(#289).
+
+        미달의 원인·대응·계획은 앞서 확인한 내용이 있으면 되돌리고, 없으면 질문이 다시 묻습니다.
+        AI 제목은 목표 이름이 있으면 쓰지 않습니다."""
+        if questions.is_shortfall(x):
+            source = goal_items.source_of(x, x.short_number)
+            for name in ("cause", "response", "plan"):
+                if not self._is_grounded(x, getattr(x, name), source):
+                    known = getattr(before, name)
+                    kept = known if self._is_grounded(x, known, source) else ""
+                    for target in filter(None, (x, x.analysis)):
+                        setattr(target, name, kept)
+        if x.goal_name and x.analysis and not self._is_grounded(x, x.analysis.title, user_text(x)):
+            x.analysis.title = ""
+
+    def _is_grounded(self, x: Experience, text: str, facts: str) -> bool:
+        try:
+            self._validate(x, text, facts, **self.checks())
+        except FactError:
+            return False
+        return True
 
     def _check_facts(self, x: Experience, facts: str, **correction: str) -> None:
         for fact in (
@@ -789,7 +829,7 @@ class ReviewService:
             x.plan,
             x.contribution,
         ):
-            self.ai.validate(fact, facts, **correction, **self.checks())
+            self._validate(x, fact, facts, **correction, **self.checks())
         for meta in (x.goal, x.actual, x.unit):
             if "총괄" in meta or safety.guard(meta):
                 raise ValueError("민감정보나 허용되지 않는 요청을 제거하세요.")
@@ -1144,7 +1184,8 @@ class ReviewService:
             self._check_work(x, body)
 
     def _check_work(self, x: Experience, text: str) -> None:
-        self.ai.validate(
+        self._validate(
+            x,
             text,
             self._basis(x, confirm_facts(x, downward=self.downward)),
             shortfall=shortfall_policy.required_values(x),
@@ -1154,6 +1195,7 @@ class ReviewService:
 
     def _revised(
         self,
+        x: Experience | None,
         body: str,
         facts: str,
         request: str,
@@ -1163,7 +1205,7 @@ class ReviewService:
         def checked(revision: Draft) -> None:
             check(formal(revision.body))
             if revision.reason:
-                self.ai.validate(revision.reason, basis, **self.checks())
+                self._validate(x, revision.reason, basis, **self.checks())
 
         return self._ask(
             lambda: Draft.model_validate(
@@ -1181,6 +1223,7 @@ class ReviewService:
         for heading, x, text in sections:
             facts = confirm_facts(x, downward=self.downward)
             revision = self._revised(
+                x,
                 text,
                 facts,
                 request,
@@ -1343,7 +1386,7 @@ class ReviewService:
                     if t != e.body:
                         e.proposal = t
                     return "REVISE"
-                revision = self._revised(e.body, facts, t, basis, check)
+                revision = self._revised(x, e.body, facts, t, basis, check)
                 t = formal(revision.body)
                 if revision.reason:
                     e.feedback.suggestion = revision.reason
@@ -1606,8 +1649,8 @@ class ReviewService:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
         # 충돌 안내의 예시 수치는 근거가 아닌 고정 문구라 대조하지 않습니다(#263).
         if reply != CONFLICT_REPLY:
-            self.ai.validate(
-                reply, self._basis(x, experience_facts(x)), **self.checks()
+            self._validate(
+                x, reply, self._basis(x, experience_facts(x)), **self.checks()
             )
         e.turns.append(
             Turn(
@@ -1705,14 +1748,13 @@ class ReviewService:
         checks = {**self.checks(), "off_goal": x.off_goal}
         # 목표 이름은 사용자가 적은 말이라 제목으로 쓸 때만 근거와 대조하지 않습니다(#289).
         if not (x.memo_units and d.title == x.goal_name):
-            self.ai.validate(d.title, facts, **checks)
-        self.ai.validate(
-            d.body,
-            facts,
-            shortfall=shortfall_policy.required_values(x) if performance else None,
-            **checks,
+            self._validate(x, d.title, facts, **checks)
+        shortfall = shortfall_policy.required_values(x) if performance else None
+        self._validate(x, d.body, facts, shortfall=shortfall, **checks)
+        # 목표 단위의 주요 실적에는 다른 원문의 문장도 있어 본문처럼 과장 표현을 봅니다(#289).
+        self._validate(
+            x, d.achievement, facts, shortfall=shortfall if x.memo_units else None, **checks
         )
-        self.ai.validate(d.achievement, facts, **checks)
         return Draft(
             title=d.title, achievement=formal(d.achievement), body=formal(d.body)
         )
