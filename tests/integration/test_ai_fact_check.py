@@ -897,3 +897,44 @@ def test_unnamed_answer_drops_the_old_number_when_the_ai_repeats_it(reply, found
     for t in (COUNTED, "누락은 9건이었습니다.", reply):
         s.run(P[0], text=t)
     assert not work(s).unread and "7건" not in " ".join(work(s).said)
+
+
+# 줄 끝의 감소 말은 다음 줄이 '목표', '계획'으로 시작해도 근거입니다.
+CUT = "제가 신청 양식을 바꿔 접수 시간을 줄임"
+BELOW = "목표 50명 중 실제 35명만 신청해 미달함"
+
+
+def shortened(**updates):
+    own, found = "신청 양식을 바꿨습니다.", "접수 시간을 줄였습니다."
+    fields = {"action": own, "result": found, "achievement": found, "competencies": []}
+    return answer(own, **(fields | updates))
+
+
+@pytest.mark.parametrize(
+    ("ending", "below"),
+    [("줄임", BELOW), ("줄임", "계획 단계부터 참여함"), ("줄어듦", BELOW)],
+    ids=["goal-line", "plan-line", "another-ending"],
+)
+def test_memo_line_ending_in_a_reduction_is_evidence(ending, below):
+    memo = f"- 교실 모집: {CUT.removesuffix('줄임')}{ending}\n  {below}"
+    numbers = {"goal": "50", "actual": "35", "unit": "명"} if below == BELOW else {}
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": "교실 모집",
+        "action": "신청 양식을 바꿨습니다.",
+        "result": "접수 시간을 줄였습니다.",
+        "source_quote": memo,
+        **numbers,
+    }
+    s, _ = live({"cases": [split], "reject": False})
+    s.run(P[0], "import", memo)
+    assert work(s).result == "접수 시간을 줄였습니다."
+
+
+def test_goal_answer_after_a_reduction_is_applied():
+    numbers = {"goal": "50", "actual": "35", "unit": "명"}
+    late = shortened(cause="홍보가 늦었습니다.", **numbers)
+    s, _ = live(shortened(), shortened(**numbers), *[late] * 4)
+    for t in (CUT, "목표 50명 중 실제 35명만 신청함", "홍보가 늦었기 때문입니다."):
+        s.run(P[0], text=t)
+    x = work(s)
+    assert not x.unread and (x.actual, x.cause) == ("35", "홍보가 늦었습니다.")
