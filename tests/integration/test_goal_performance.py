@@ -187,6 +187,16 @@ def test_short_number_accepts_values_from_the_answer():
     assert (x.short_number, x.goal, x.actual) == (1, "9", "7")
 
 
+def test_short_number_is_kept_when_the_answer_changes_the_value():
+    s, _ = live(
+        goal_answer(item(1), item(2), **SHORT, short_number=2),
+        goal_answer(item(1), item(2), **{**SHORT, "actual": "30"}, short_number=0),
+    )
+    x = s.ai.analyze_case(goal_work("안내문 정비함", "설명회 모집: 목표 40명 중 실제 28명"))
+    x = s.ai.extract_evidence(x, "실제 참석은 30명으로 정정합니다.")
+    assert (x.short_number, x.goal, x.actual) == (2, "40", "30")
+
+
 def test_goal_values_without_a_source_are_dropped():
     x = analyze_short(goal="50", actual="30")
     assert (x.short_number, x.goal, x.actual, x.unit) == (0, "", "", "")

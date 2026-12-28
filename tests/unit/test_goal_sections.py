@@ -209,3 +209,56 @@ def test_memo_without_certain_goals_is_left_alone(lines):
 )
 def test_unused_lines(lines, quotes, unused):
     assert unused_lines("\n".join(lines), quotes) == unused
+
+
+@pytest.mark.parametrize("greeting", ["감사합니다", "안녕하세요.", "- 수고하셨습니다!"])
+@pytest.mark.parametrize("bullet", ["", "- "])
+def test_greeting_is_never_a_source(greeting, bullet):
+    work = f"{bullet}안내문 정비함"
+    assert split("목표: 가", work, greeting) == ([("가", ["안내문 정비함"], "")], "")
+    assert split("목표: 가", work, "기타 업무", f"{bullet}문의 답변함", greeting) == (
+        [("가", ["안내문 정비함"], "")],
+        f"{bullet}문의 답변함",
+    )
+    assert unused_lines(f"{work}\n{greeting}", []) == ["안내문 정비함"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "상반기 문의 답변 정리",
+        "재고 목록 정리",
+        "상반기 안내문 개편",
+        "상반기 전시 안내판 교체",
+        # 아래는 제목인지 업무인지 정하기 어려워 업무로 봅니다.
+        "상반기 우편 발송 업무",
+        "상반기 판매 실적 정리",
+        "전시 안내판 교체 상반기",
+    ],
+)
+@pytest.mark.parametrize("above", [(), ("가상 천문관 연간 실적",)])
+def test_work_above_the_goal_is_kept_without_bullets(line, above):
+    lines = (*above, line, "목표: 가", "안내문 정비함")
+    assert split(*lines)[1] == "\n".join([*above, line])
+    assert line in unused_lines("\n".join(lines), ["안내문 정비함"])
+
+
+@pytest.mark.parametrize(
+    "line, periods",
+    [
+        ("하반기 업무 정리", "하반기"),
+        ("가상 물안개 천문관 연간 실적", "연간"),
+        ("2026년 연간 성과", "2026년 연간"),
+        ("가상 천문관 2026년 상반기", "2026년 상반기"),
+        ("상반기 업무 기록", "상반기"),
+        ("상반기 실적 보고", "상반기"),
+        ("상반기 주요 업무", "상반기"),
+        ("연간 운영 성과", "연간"),
+        ("상반기", "상반기"),
+        ("가상 천문관 실적", ""),
+    ],
+)
+def test_title_above_the_goal_is_a_header_without_bullets(line, periods):
+    lines = (line, "목표: 가", "안내문 정비함")
+    assert split(*lines) == ([("가", ["안내문 정비함"], periods)], "")
+    assert unused_lines("\n".join(lines), ["안내문 정비함"]) == []
