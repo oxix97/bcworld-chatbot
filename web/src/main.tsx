@@ -32,6 +32,7 @@ import {
   joinNotice,
   request,
   RequestPending,
+  resultCanLead,
   SessionExpired,
   type AchievementRate,
   type CompetencyRecommendations,
@@ -79,6 +80,29 @@ const objectParticle = (word: string): "을" | "를" => {
   }
   return /[aeiouy]$/i.test(trimmed) ? "를" : "을";
 };
+// 코멘트 개선 화면에서 고르는 방향입니다(#295). request를 그대로 AI에 보냅니다.
+const reviseOptions: readonly {
+  label: string;
+  request: string;
+  needsResult?: boolean;
+}[] = [
+  {
+    label: "간결하게",
+    request:
+      "겹치는 말과 없어도 뜻이 통하는 말을 줄여 더 짧게 쓴다. 지금 문안에 없는 내용은 더하지 않고, 수치, 기간, 직접 한 일은 빼지 않는다. 원인과 계획은 한 문장으로 합치지 않는다.",
+  },
+  {
+    label: "문장 다듬기",
+    request:
+      "어색한 표현과 문장 연결을 다듬고, 근거에 있는데 문안에 빠진 대상과 방법을 넣어 구체적으로 쓴다. 원인과 계획은 한 문장으로 합치지 않는다.",
+  },
+  {
+    label: "결과를 앞에",
+    request:
+      "확인된 결과를 첫 문장에 쓰고, 이어서 직접 한 일을 쓴다. 첫 문장은 '다음 날'처럼 앞 문장이 있어야 뜻이 통하는 말로 시작하지 않고, 같은 결과를 뒤에서 되풀이하지 않는다.",
+    needsResult: true,
+  },
+];
 export type StartMethod = "paste" | "chat";
 export type AppMode =
   | "home"
@@ -277,6 +301,117 @@ function MissingItems({ items }: { items?: string[] }) {
     <p className="amber missingItems" role="status">
       초안에 넣지 못한 내용 {items.length}건: {items.join(", ")}
     </p>
+  );
+}
+function ReviseRequest({
+  entry,
+  options,
+  missing,
+  unsaved,
+  disabled,
+  onRevise,
+  onApply,
+  onKeep,
+}: {
+  entry: Entry;
+  options: typeof reviseOptions;
+  missing?: string[];
+  unsaved: boolean;
+  disabled: boolean;
+  // 응답의 제안입니다. 실패하면 undefined입니다.
+  onRevise: (request: string) => Promise<string | undefined>;
+  onApply: () => void;
+  onKeep: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [waiting, setWaiting] = useState("");
+  const [proposedBy, setProposedBy] = useState("");
+  async function ask(label: string, request: string) {
+    setWaiting(label);
+    const proposal = await onRevise(request);
+    setWaiting("");
+    // 실패했거나 바뀐 것이 없으면 이전 제안의 이름과 적은 글을 그대로 둡니다.
+    if (proposal === undefined || proposal === entry.proposal) return false;
+    setProposedBy(label);
+    return true;
+  }
+  return (
+    <>
+      <article>
+        <h5>AI에게 수정 요청</h5>
+        <div className="actions chipRow">
+          {options.map(({ label, request }) => (
+            <button
+              key={label}
+              type="button"
+              className="chip"
+              aria-pressed={waiting === label}
+              disabled={disabled}
+              onClick={() => ask(label, request)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <form
+          onSubmit={async (ev) => {
+            ev.preventDefault();
+            if (disabled || !text.trim()) return;
+            if (await ask("직접 입력", text.trim())) setText("");
+          }}
+        >
+          <input
+            aria-label="수정 요청 직접 입력"
+            placeholder="예) 두 문장으로 줄여 주세요"
+            maxLength={200}
+            disabled={disabled}
+            value={text}
+            onChange={(ev) => setText(ev.target.value)}
+          />
+          <button disabled={disabled || !text.trim()}>제안 받기</button>
+        </form>
+        <small>확인된 사실 안에서만 고칩니다. 새 내용은 더하지 않습니다.</small>
+        {unsaved && (
+          <p className="amber">적용하지 않은 편집은 제안에 들어가지 않습니다.</p>
+        )}
+        {waiting && (
+          <p role="status">'{waiting}' 요청으로 고치고 있습니다…</p>
+        )}
+      </article>
+      {entry.proposal && (
+        <div className="compare">
+          <article className="light">
+            <h5>기존 코멘트</h5>
+            {entry.body}
+          </article>
+          <article className="suggest">
+            <h5>AI 개선 제안{proposedBy && ` · ${proposedBy}`}</h5>
+            {entry.proposal}
+            <div className="actions">
+              <button className="primary" disabled={disabled} onClick={onApply}>
+                제안 적용
+              </button>
+              <button disabled={disabled} onClick={onKeep}>
+                제안 거절
+              </button>
+            </div>
+          </article>
+        </div>
+      )}
+      <MissingItems items={missing} />
+      {entry.proposal && (
+        <article className="note">
+          <Lightbulb />
+          <div>
+            개선 제안 이유
+            <p>
+              {entry.feedback.suggestion ||
+                "확인된 사실을 바탕으로 표현을 검토하세요."}
+            </p>
+          </div>
+        </article>
+      )}
+    </>
   );
 }
 function formatted(item: Entry, label = "셀프 코멘트") {
@@ -2403,9 +2538,7 @@ function App() {
         setStartMethod(null);
         go("성과 1", "home");
         toggle(window.innerWidth < 900);
-      } else if (op === "revise") {
-        go(k, "edit");
-      } else if (["apply", "edit", "keep"].includes(op)) go(k);
+      } else if (op === "apply" || op === "edit") go(k);
       else if (op === "confirm" || op === "accept") {
         const after = d.review.entries;
         const order = Object.keys(after);
@@ -2528,6 +2661,15 @@ function App() {
   const rateInfo =
     key !== overall ? (data.achievement_rates?.[key] ?? null) : null;
   const isShortfall = Boolean(rateInfo?.shortfall);
+  // 코멘트 개선 화면(#295). 함께 묶은 업무까지 보고 '결과를 앞에'를 보일지 정합니다.
+  const workIds = [e.source, ...(e.extras ?? [])];
+  const workItems = importItems.filter((item) => workIds.includes(item.id));
+  const leadsWithResult = resultCanLead(
+    workIds.flatMap((id) => experiences[id] ?? []),
+    isShortfall || workItems.some((item) => item.is_shortfall),
+    workItems.find((item) => item.id === e.source)?.items,
+  );
+  const unsaved = edit !== e.body;
   const pendingShortfallGap = isShortfall ? nextShortfallGap(x) : "";
   const latestAsked = x?.asked[x.asked.length - 1] ?? "";
   const activeShortfallGap: ShortfallGap | "" =
@@ -2611,7 +2753,9 @@ function App() {
       ? "모든 항목을 확정했습니다. 문안을 복사해 사용하세요."
       : "확정하지 않은 항목이 있습니다. 맨 위 남은 항목의 '마무리하기'를 눌러 작성 화면으로 이동하세요."
     : editing
-      ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
+      ? e.proposal
+        ? "AI 제안을 적용하거나 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
+        : "고칠 방향을 골라 AI 제안을 받거나, 문안을 직접 고친 뒤 '편집 적용'을 누르세요."
       : matching
         ? "추천대로 연결하거나 역량별로 직접 고르세요. 근거 없음 역량은 새 경험을 입력합니다."
       : x?.conflict
@@ -2713,9 +2857,7 @@ function App() {
               )}
               <button onClick={() => copy(item.body)}>코멘트 복사</button>
               <button onClick={() => go(k, "edit")}>직접 수정</button>
-              <button onClick={() => act("revise", "", "", k)}>
-                AI 개선 요청
-              </button>
+              <button onClick={() => go(k, "edit")}>AI 개선 요청</button>
             </>
           )}
           {!left && <button onClick={() => go(k)}>대화로 돌아가기</button>}
@@ -3191,39 +3333,35 @@ function App() {
           </section>
         ) : editing ? (
           <section>
-            <div className="compare">
-              <article className="light">
-                <h5>기존 코멘트</h5>
-                {e.body}
-              </article>
-              <article className="suggest">
-                <h5>AI 개선 제안</h5>
-                {e.proposal || "현재 문안에서 추가로 제안할 표현이 없습니다."}
-              </article>
-            </div>
-            <MissingItems items={data.missing_items?.[key]} />
-            <article className="note">
-              <Lightbulb />
-              <div>
-                개선 제안 이유
-                <p>
-                  {e.feedback.suggestion ||
-                    "확인된 사실을 바탕으로 표현을 검토하세요."}
-                </p>
-              </div>
-            </article>
+            <ReviseRequest
+              key={key}
+              entry={e}
+              options={reviseOptions.filter(
+                (option) => !option.needsResult || leadsWithResult,
+              )}
+              missing={data.missing_items?.[key]}
+              unsaved={unsaved}
+              disabled={writingPaused}
+              onRevise={async (text) =>
+                (await act("revise", text))?.review.entries[key].proposal
+              }
+              onApply={() => {
+                if (
+                  !unsaved ||
+                  confirm(
+                    "적용하지 않은 편집은 사라집니다. 제안을 적용할까요?",
+                  )
+                )
+                  act("apply");
+              }}
+              onKeep={() => act("keep")}
+            />
             <article>
               최종 코멘트 편집
               <div className="actions">
-                {e.proposal && (
-                  <>
-                    <button className="primary" onClick={() => act("apply")}>
-                      제안 적용
-                    </button>
-                    <button onClick={() => act("keep")}>제안 거절</button>
-                  </>
-                )}
-                <button onClick={() => write(e.body)}>수정 실행 취소</button>
+                <button disabled={busy} onClick={() => write(e.body)}>
+                  수정 실행 취소
+                </button>
               </div>
               <textarea
                 aria-label="최종 코멘트 편집"
@@ -3233,12 +3371,14 @@ function App() {
               />
               <button
                 className="primary"
-                disabled={!edit.trim()}
+                disabled={busy || !edit.trim()}
                 onClick={() => act("edit", edit)}
               >
                 편집 적용
               </button>{" "}
-              <button onClick={() => go(key)}>대화로 돌아가기</button>
+              <button disabled={busy} onClick={() => go(key)}>
+                대화로 돌아가기
+              </button>
             </article>
           </section>
         ) : (
@@ -3671,7 +3811,7 @@ function App() {
                   <button onClick={() => go(key, "edit")}>
                     <FilePenLine /> 직접 수정
                   </button>
-                  <button onClick={() => act("revise")}>
+                  <button onClick={() => go(key, "edit")}>
                     <Sparkles /> AI에게 수정 요청
                   </button>
                   <details className="more">

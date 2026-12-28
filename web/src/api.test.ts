@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { joinNotice, request, RequestPending, SessionExpired } from "./api";
+import {
+  joinNotice,
+  request,
+  RequestPending,
+  resultCanLead,
+  SessionExpired,
+  type Experience,
+  type ImportLine,
+} from "./api";
 
 const respond = (status: number, body: object, headers?: HeadersInit) => {
   const fetchMock = vi
@@ -112,5 +120,37 @@ describe("joinNotice", () => {
     expect(joinNotice("이름 1개를 빼고 읽었습니다.", undefined, "", "정리했습니다.")).toBe(
       "이름 1개를 빼고 읽었습니다. 정리했습니다.",
     );
+  });
+});
+
+describe("resultCanLead", () => {
+  const work = (result: string) => ({ result }) as Experience;
+  const line = (status: ImportLine["status"]): ImportLine => ({
+    quote: "",
+    text: "",
+    status,
+    values: [],
+  });
+
+  it("업무마다 결과가 있고 미달이 아니면 참이다", () => {
+    expect(resultCanLead([work("누락 3건을 찾았습니다.")], false)).toBe(true);
+    expect(
+      resultCanLead([work("누락 3건을 찾았습니다."), work(" ")], false),
+    ).toBe(false);
+    expect(resultCanLead([work("28명이 참석했습니다.")], true)).toBe(false);
+  });
+
+  it("연결한 업무가 없으면 거짓이다", () => {
+    expect(resultCanLead([], false)).toBe(false);
+  });
+
+  it("목표로 만든 성과는 끝낸 실적이 하나일 때만 참이다", () => {
+    const works = [work("누락 3건을 찾았습니다.")];
+    expect(
+      resultCanLead(works, false, [line("included"), line("unfinished")]),
+    ).toBe(true);
+    expect(
+      resultCanLead(works, false, [line("included"), line("missing")]),
+    ).toBe(false);
   });
 });

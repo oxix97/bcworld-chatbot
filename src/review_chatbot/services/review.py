@@ -78,7 +78,7 @@ GOAL_WORK_MESSAGE = (
     " 메모에서 그 목표 아래로 옮겨 다시 붙여넣어 주세요."
 )
 # 사용자가 글을 적어 보내는 요청입니다.
-SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution")
+SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution", "revise")
 # 붙여넣기 안내에 이름과 줄을 몇 개까지 적을지입니다.
 NOTICE_NAMES = 3
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
@@ -86,6 +86,8 @@ TITLE_GUIDE = (
     "피평가자가 한 일이면 ‘피평가자가’로 적어 주세요."
     " 직급으로 적으면 다른 사람이 한 일로 읽을 수 있습니다."
 )
+SAME_DRAFT = "바꿀 내용을 찾지 못했습니다. 다른 방법으로 요청하거나 한 일을 더 적어 주세요."
+SAME_DRAFT_KEPT = "새로 바꿀 내용을 찾지 못했습니다. 이전 제안은 그대로 있습니다."
 CONFLICT_REPLY = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
@@ -417,8 +419,6 @@ class ReviewService:
             raise ValueError("정리할 실적 메모를 입력하세요.")
         if op in ("chat", "edit") and not text.strip():
             return
-        if op == "revise" and (code := safety.guard(text)):
-            return code
         # 피드백과 표현 수정 요청은 업무 글이 아니라 무관한 요청인지 보지 않습니다.
         new_work = op == "import" or (
             op == "chat" and chat_intent(self.r.entries[k], text) == "chat"
@@ -1287,7 +1287,8 @@ class ReviewService:
         def checked(revision: Draft) -> None:
             check(formal(revision.body))
             if revision.reason:
-                self._validate(x, revision.reason, basis, **self.checks())
+                reason = safety.edit_reason(revision.reason)
+                self._validate(x, reason, basis, **self.checks())
 
         return self._ask(
             lambda: Draft.model_validate(
@@ -1477,21 +1478,21 @@ class ReviewService:
                 e.status = "CONFIRMED"
                 return
             if op == "revise":
+                before = [e.body, e.proposal]
                 if len(self.works(k)) > 1:
                     t, reason = self._revise_group(k, e.body, t)
-                    if reason:
-                        e.feedback.suggestion = reason
-                    if t != e.body:
-                        e.proposal = t
-                    return "REVISE"
-                if x and x.memo_units:
-                    facts = goal_items.facts(x)
-                revision = self._revised(x, e.body, facts, t, basis, check)
-                t = formal(revision.body)
-                if revision.reason:
-                    e.feedback.suggestion = revision.reason
-                if t != e.body:
-                    e.proposal = t
+                    # 묶은 초안은 업무 안의 줄바꿈을 공백으로 바꿔 돌려주므로 공백 차이는 보지 않습니다.
+                    same = t.split() in [text.split() for text in before]
+                else:
+                    if x and x.memo_units:
+                        facts = goal_items.facts(x)
+                    revision = self._revised(x, e.body, facts, t, basis, check)
+                    t, reason = formal(revision.body), revision.reason
+                    same = t in before
+                if same:
+                    self.notice = SAME_DRAFT_KEPT if e.proposal else SAME_DRAFT
+                else:
+                    e.proposal, e.feedback.suggestion = t, reason
                 return "REVISE"
             if op == "apply":
                 t = e.proposal
