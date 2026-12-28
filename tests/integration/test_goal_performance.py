@@ -22,7 +22,7 @@ from review_chatbot.domain.models import (
 )
 from review_chatbot.policies import goal_items, questions
 from review_chatbot.policies.ai_grounding import FactError
-from review_chatbot.services.review import CONFLICT_REPLY, ReviewService
+from review_chatbot.services.review import CONFLICT_REPLY, TITLE_GUIDE, ReviewService
 
 FAKE = OpenAIFake()
 GOAL = "가상 전시 물품 구입비 절감"
@@ -371,6 +371,106 @@ def test_number_only_goal_in_an_unclear_place_is_split_by_the_ai():
     assert sent[0][0]["input"] == memo
     (x,) = (s.r.experiences[i] for i in s.r.import_ids)
     assert x.memo_units == [] and x.source_quote == quote
+
+
+# 배정하지 못한 것과 정리하지 못한 줄 알리기
+
+
+def left(count, names, lead="성과는 2개까지 쓸 수 있어 "):
+    return f"{lead}{count}건은 '사용 안 함'에 두었습니다: {names}."
+
+
+def test_third_goal_is_told():
+    s, _ = imported(memo_of((RENT, RENT_LINES), (BUY, LINES), (GUIDE, REST)))
+    assert s.notice == left(1, GUIDE)
+
+
+WORKS = ("신청서 점검: 신청서 40건을 점검함", "안내문 정비: 안내문 7부를 정비함", "문의 답변: 문의 9건에 답변함")
+WORK_MEMO = "\n".join(f"- {work}" for work in WORKS)
+
+
+def split_works(*works):
+    """'업무명: 한 일'을 그대로 나눈 답입니다."""
+    cases = [{"title": w.split(":")[0], "action": w.split(": ")[1], "source_quote": w} for w in works]
+    return {"cases": cases, "reject": False}
+
+
+@pytest.mark.parametrize("ai", [True, False])
+def test_work_without_a_performance_is_told_without_goals(ai):
+    s = live(split_works(*WORKS))[0] if ai else ReviewService()
+    s.run(P[0], "import", WORK_MEMO)
+    assert [works_of(s, p) for p in P] == [["신청서 점검"], ["안내문 정비"]]
+    assert s.notice == left(1, "문의 답변")
+
+
+def test_only_three_names_are_told():
+    works = [f"{name}: {name} 자료 {n}건을 점검함" for n, name in enumerate(("하나", "둘째", "가", "나", "다", "라"), 3)]
+    s, _ = imported("\n".join(f"- {work}" for work in works), split_works(*works))
+    assert s.notice == left(4, "가, 나, 다 외 1건")
+
+
+def test_long_names_are_cut():
+    s, _ = imported(memo_of((RENT, RENT_LINES), (BUY, LINES), ("관람 안내 " * 10, REST)))
+    assert s.notice == left(1, f"{('관람 안내 ' * 10)[:39]}…")
+
+
+def test_reason_is_not_given_when_a_performance_is_empty():
+    # 내용이 없어 빠진 업무입니다. 성과 2가 비어 있으므로 자리가 없다고 하지 않습니다.
+    works = ("신청서 점검: 신청서 40건을 점검함", "안내문 정비: 안내문을 살펴봄")
+    answer = split_works(*works)
+    for case in answer["cases"]:
+        case["goal_name"] = "상반기 접수"
+    answer["cases"][1]["action"] = ""
+    s, _ = imported("상반기 접수 실적\n" + "\n".join(f"- {work}" for work in works), answer)
+    assert [works_of(s, p) for p in P] == [["신청서 점검"], []]
+    assert s.notice == left(1, "안내문 정비", lead="")
+
+
+LOST = "업무로 정리하지 못한 줄 {}건: {}."
+
+
+def test_line_the_ai_left_out_is_told():
+    memo = f"{HEAD}\n- {WORKS[0]}\n- {LINES[1]}\n- 신규 거래처 4곳 확보"
+    s, _ = imported(memo, split_works(WORKS[0]))
+    assert s.notice == LOST.format(2, f"{LINES[1]}, 신규 거래처 4곳 확보")
+    # Mock은 규칙으로 나누므로 알리지 않습니다.
+    s = ReviewService()
+    s.run(P[0], "import", memo)
+    assert "정리하지 못한" not in s.notice
+
+
+@pytest.mark.parametrize("answer", NO_WORK)
+def test_rest_without_work_is_told(answer):
+    s, _ = imported(memo_of((BUY, LINES), rest=REST), answer)
+    assert s.notice == LOST.format(2, ", ".join(REST))
+
+
+def test_both_notices_are_told_together():
+    s, _ = imported(memo_of((RENT, RENT_LINES), (BUY, LINES), rest=REST), split_answer(REST[0]))
+    assert s.notice == f"{left(1, '문의')} {LOST.format(1, REST[1])}"
+
+
+def test_notices_are_in_order():
+    s = ReviewService()
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", STAGES[1])
+    memo = (
+        "- 신청 접수: 피평가자가 신청서를 접수함\n- 안내문 정비: 피평가자가 안내문을 정비함\n"
+        "- 신청 점검: 대리가 신청서를 점검함\n- 담당자 연락처: 010-1234-5678"
+    )
+    s.run(P[0], "import", memo)
+    private, rest = s.notice.split(" 성과는 ")
+    assert private.startswith("개인정보는 입력하시면 안 됩니다. 전화번호 1개를")
+    assert f"성과는 {rest}" == f"{left(1, '신청 점검')} {TITLE_GUIDE}"
+
+
+def test_nothing_is_told_when_everything_is_assigned():
+    for memo, answers in (
+        (memo_of((RENT, RENT_LINES), (BUY, LINES)), ()),
+        ("\n".join(f"- {work}" for work in WORKS[:2]), (split_works(*WORKS[:2]),)),
+    ):
+        s, _ = imported(memo, *answers)
+        assert s.notice == ""
 
 
 # 분석과 한 번 다시 쓰기
