@@ -1478,14 +1478,18 @@ class ReviewService:
                 e.status = "CONFIRMED"
                 return
             if op == "revise":
+                before = [e.body, e.proposal]
                 if len(self.works(k)) > 1:
                     t, reason = self._revise_group(k, e.body, t)
+                    # 묶은 초안은 업무 안의 줄바꿈을 공백으로 바꿔 돌려주므로 공백 차이는 보지 않습니다.
+                    same = t.split() in [text.split() for text in before]
                 else:
                     if x and x.memo_units:
                         facts = goal_items.facts(x)
                     revision = self._revised(x, e.body, facts, t, basis, check)
                     t, reason = formal(revision.body), revision.reason
-                if t == e.body:
+                    same = t in before
+                if same:
                     self.notice = SAME_DRAFT_KEPT if e.proposal else SAME_DRAFT
                 else:
                     e.proposal, e.feedback.suggestion = t, reason

@@ -330,9 +330,9 @@ function ReviseRequest({
     setWaiting(label);
     const proposal = await onRevise(request);
     setWaiting("");
-    if (proposal === undefined) return false;
-    // 바뀐 것이 없으면 이전 제안이 남으므로 이름도 그대로 둡니다.
-    if (proposal !== entry.proposal) setProposedBy(label);
+    // 실패했거나 바뀐 것이 없으면 이전 제안의 이름과 적은 글을 그대로 둡니다.
+    if (proposal === undefined || proposal === entry.proposal) return false;
+    setProposedBy(label);
     return true;
   }
   return (

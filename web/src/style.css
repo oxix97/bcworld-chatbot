@@ -467,6 +467,13 @@ header button {
 .suggest {
   border: 2px solid #b1c7f6;
 }
+.suggest .primary {
+  background: #11172b;
+  color: white;
+}
+.suggest .primary:hover:not(:disabled) {
+  background: #273858;
+}
 .edit section article,
 .final section article {
   margin-bottom: 18px;
