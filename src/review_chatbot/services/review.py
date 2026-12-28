@@ -10,7 +10,7 @@ from ..ai.config import ProviderError
 from ..ai.mock import MockAIClient
 from ..ai.prompts import DOWNWARD_FOLLOWUPS, DOWNWARD_QUESTIONS, QUESTIONS
 from ..ai.schemas import Draft, SplitResult
-from ..ai.splitter import names_by_title, title_periods, validate_split_result
+from ..ai.splitter import heading_periods, names_by_title, validate_split_result
 from ..domain.enums import EvidenceSource
 from ..domain.models import (
     DOWNWARD_STAGES,
@@ -583,7 +583,7 @@ class ReviewService:
                 source_quote=case.source_quote,
                 goal_name=case.goal_name,
                 said=[
-                    t for t in (title_periods(text, case.source_quote), case.source_quote) if t
+                    t for t in (heading_periods(text, case.source_quote), case.source_quote) if t
                 ],
             )
             if x.task and not (self.downward or self.ai.uses_user_text):
@@ -1559,7 +1559,10 @@ class ReviewService:
         ):
             e.quality = "PARTIAL"
         e.title = f"{drafts[0][2].title} 외 {len(works) - 1}건"
-        e.achievement = "\n".join(f"{h}: {d.achievement}" for h, _, d in drafts)
+        # 실적이 없는 업무는 제목만 있는 줄이 남지 않게 뺍니다(#279).
+        e.achievement = "\n".join(
+            f"{h}: {d.achievement}" for h, _, d in drafts if d.achievement
+        )
         self.offer(e, "\n\n".join(f"{h}\n{d.body}" for h, _, d in drafts))
 
     def _performance_draft(self, x: Experience) -> Draft:
