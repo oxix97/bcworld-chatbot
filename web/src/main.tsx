@@ -79,6 +79,29 @@ const objectParticle = (word: string): "을" | "를" => {
   }
   return /[aeiouy]$/i.test(trimmed) ? "를" : "을";
 };
+// 코멘트 개선 화면에서 고르는 방향입니다(#295). request를 그대로 AI에 보냅니다.
+const reviseOptions: readonly {
+  label: string;
+  request: string;
+  needsResult?: boolean;
+}[] = [
+  {
+    label: "간결하게",
+    request:
+      "겹치는 말과 없어도 뜻이 통하는 말을 줄여 더 짧게 쓴다. 지금 문안에 없는 내용은 더하지 않고, 수치, 기간, 직접 한 일은 빼지 않는다. 원인과 계획은 한 문장으로 합치지 않는다.",
+  },
+  {
+    label: "문장 다듬기",
+    request:
+      "어색한 표현과 문장 연결을 다듬고, 근거에 있는데 문안에 빠진 대상과 방법을 넣어 구체적으로 쓴다. 원인과 계획은 한 문장으로 합치지 않는다.",
+  },
+  {
+    label: "결과를 앞에",
+    request:
+      "확인된 결과를 첫 문장에 쓰고, 이어서 직접 한 일을 쓴다. 첫 문장은 '다음 날'처럼 앞 문장이 있어야 뜻이 통하는 말로 시작하지 않고, 같은 결과를 뒤에서 되풀이하지 않는다.",
+    needsResult: true,
+  },
+];
 export type StartMethod = "paste" | "chat";
 export type AppMode =
   | "home"
