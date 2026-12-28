@@ -65,3 +65,10 @@ class SplitCase(BaseModel):
 class SplitResult(BaseModel):
     cases: list[SplitCase]
     reject: bool = False
+
+
+class MemoUnit(BaseModel):
+    """메모에서 한 목표 아래에 적은 실적 하나입니다(#289)."""
+
+    name: str = ""  # 미달 문장에 쓸 업무명입니다.
+    quote: str  # 사용자가 적은 그대로입니다. 맨 앞 글머리표만 뺍니다.

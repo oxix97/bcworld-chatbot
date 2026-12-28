@@ -445,6 +445,18 @@ def _split_goal_line(line: str) -> tuple[str | None, str]:
     return name[:GOAL_NAME_MAX].strip(), " ".join(rest)
 
 
+def _is_inline_goal(line: str, below: str, bulleted: bool) -> bool:
+    """목표 줄이 업무에 이어 적은 '목표: 50명'이고 바로 아래에 실적이 있는지 봅니다.
+
+    앞에 이을 업무가 있는지는 부르는 쪽이 봅니다."""
+    return (
+        bulleted
+        and not _BULLET_RE.match(line)
+        and not _BULLET_RE.match(below)
+        and bool(_ACTUAL_LINE_RE.search(below))
+    )
+
+
 def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str]]:
     """메모를 (업무 글, 그 업무에 적용되는 목표 줄) 목록으로 나눕니다.
 
@@ -469,11 +481,8 @@ def _segment_blocks(text: str, *, keep_all: bool = False) -> list[tuple[str, str
         below = raws[i + 1] if i + 1 < len(raws) else ""
         if (
             goal is not None
-            and bulleted
             and work_indent is not None
-            and not _BULLET_RE.match(raws[i])
-            and not _BULLET_RE.match(below)
-            and _ACTUAL_LINE_RE.search(below)
+            and _is_inline_goal(raws[i], below, bulleted)
         ):
             # 업무에 이어 적은 '목표: 50명' 바로 아래에 실적이 있으면 미달을 읽을 수 있게 업무 글에 둡니다.
             goal, work = None, raws[i].strip()
