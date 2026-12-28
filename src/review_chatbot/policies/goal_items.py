@@ -422,9 +422,23 @@ def clipped(text: str) -> str:
     return text if len(text) <= QUOTE_MAX else f"{text[: QUOTE_MAX - 1]}…"
 
 
+def _left_out(x: Experience, texts: Texts, text: str) -> set[int]:
+    """AI 수정이 통째로 뺀 원문 번호입니다. 그 번호에만 있는 낱말이 글에 하나도 없습니다."""
+    written = {n: _names(formal(" ".join(pair))) for n, pair in texts.items()}
+    names = {n: _names(x.said[n - 1]) | written.get(n, set()) for n in range(1, len(x.memo_units) + 1)}
+    found, in_text = set(), _names(text)
+    for n, words in written.items():
+        own = names[n].difference(*(names[other] for other in names if other != n))
+        # 정리한 문장에 그 번호만의 낱말이 없으면 빠졌는지 판단할 수 없습니다.
+        if own & words and not own & in_text:
+            found.add(n)
+    return found
+
+
 def missing_items(x: Experience, text: str) -> list[str]:
     """초안에 넣지 못했다고 화면에 알릴 내용입니다."""
-    dropped, lost = _dropped(x, _texts(x)), missing_values(x, text)
+    texts, lost = _texts(x), missing_values(x, text)
+    dropped = {*_dropped(x, texts), *_left_out(x, texts, text)}
     found = []
     for n, unit in enumerate(x.memo_units, 1):
         quote = clipped(unit.quote)
