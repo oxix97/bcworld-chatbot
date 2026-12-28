@@ -56,6 +56,7 @@ _DONE = (
     r"(?:함|했|하였|하여|하며|한\s(?!(?:것|게|건)[이은]?\s*아[니닙님])|하고(?!자)|해(?!야)|됨|됐|되었"
     r"|\s*(?:[.,()]|완료|$))"
 )
+# 이뤘다는 말을 더할 때는 ai_grounding._check_goals와 safety._OVERSTATEMENT, _GOAL_CLAIM도 함께 봅니다.
 _CLAIMS = (
     (re.compile("성공적"), re.compile("성공적")),
     (
@@ -388,6 +389,25 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
         if lost:
             found[n] = list(dict.fromkeys(lost))
     return found
+
+
+def reverted_value(before: Experience, after: Experience, heard: str, *, downward: bool = False) -> str:
+    """앞선 답에서 정정한 수치가 앞의 정리에는 있었는데 새 정리에서 없어졌으면 그 수치입니다.
+
+    이번 답(heard)이 정정하거나 같은 단위의 수치를 말했으면 보지 않습니다."""
+    if _CORRECTING.search(heard):
+        return ""
+    old, new = (
+        quantities(_values("\n".join(t for pair in _texts(x, downward=downward).values() for t in pair)))
+        for x in (before, after)
+    )
+    units = {q.unit for q in quantities(heard)}
+    for answer in before.said[len(before.memo_units) + 1 :]:
+        for sentence in map(_values, filter(_CORRECTING.search, _sentences(answer))):
+            for q in quantities(sentence):
+                if q.unit not in units and _has(q, old) and not _has(q, new):
+                    return sentence[q.start : q.end].strip()
+    return ""
 
 
 def _written(x: Experience, texts: Texts) -> str:

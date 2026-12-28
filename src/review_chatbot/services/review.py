@@ -53,6 +53,7 @@ from ..policies.ai_grounding import (
     unnumbered,
     user_text,
 )
+from ..policies.grounding import LIST_MARK
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import (
     closed,
@@ -701,9 +702,9 @@ class ReviewService:
         sent는 AI가 나눈 글입니다."""
         notices = []
         if unused := [
-            self.r.experiences[i].title or "업무 수행 내역"
-            for i in self.r.import_ids
-            if self._slot_of(i) is None
+            x.title or LIST_MARK.sub("", x.source_quote) or "업무 수행 내역"
+            for x in map(self.r.experiences.__getitem__, self.r.import_ids)
+            if self._slot_of(x.id) is None
         ]:
             # 빈 성과가 있으면 자리가 모자라서 빠진 것이 아닙니다.
             full = all(self.works(p) for p in P)
@@ -833,6 +834,8 @@ class ReviewService:
         known = x.model_copy(update={"contribution": before.contribution})
         if x.memo_units:
             self._check_items(known)
+            if value := goal_items.reverted_value(before, x, heard, downward=self.downward):
+                raise FactError(f"앞서 정정한 수치가 빠졌습니다: {value}")
         facts = user_text(known)
         self._check_facts(x, facts)
         a = x.analysis
@@ -1149,10 +1152,16 @@ class ReviewService:
                 continue
             if key in P and (len(self.works(key)) > 1 or x.memo_units):
                 # 묶은 초안은 업무별로, 목표 단위 초안은 원문별로 다시 만듭니다. 직접 고친 문안은 그대로 둡니다.
-                proposal = e.proposal
+                body, proposal = e.body, e.proposal
+                # 앱이 만든 초안과 다르면 적용한 AI 수정입니다(#289).
+                revised = x.memo_units and body != self._performance_draft(
+                    x.model_copy(update={"off_goal": False})
+                ).body
                 self.render(key, x)
                 if e.edited:
                     e.proposal = proposal
+                elif revised and e.body:
+                    e.body = safety.without_goal_claims(body, user_text(x), e.body)
                 continue
             tail = added if e.body.endswith(added) else ""
             draft = self._without_goal_claims(

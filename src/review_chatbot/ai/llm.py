@@ -438,6 +438,8 @@ class LLMClient:
     def _extract_goal(self, x: Experience, text: str, stage) -> Experience:
         """목표 하나의 원문을 번호마다 정리합니다(#289)."""
         units = len(x.memo_units)
+        # 아직 반영하지 못한 답은 said에도 있지만 이번 답(text)과 함께 보냅니다.
+        answers = [a for a in x.said[units + 1 :] if f"\n{a}\n" not in f"\n{text}\n"]
         payload: dict[str, object] = {
             "previous": x.model_dump(include=PREVIOUS)
             | {"items": [item.model_dump() for item in x.items]},
@@ -445,6 +447,7 @@ class LLMClient:
                 {"number": n, "text": source} for n, source in enumerate(x.said[:units], 1)
             ],
             "period": x.said[units],
+            "answers": answers,
             "input": text,
         }
         if x.goal_name or x.off_goal:
