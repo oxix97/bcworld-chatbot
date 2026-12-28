@@ -582,7 +582,8 @@ def test_goal_named_like_the_work_is_kept_when_the_memo_has_that_goal_line():
 
 @pytest.mark.parametrize("copied", ["", "상자 보관"], ids=["blank", "work-name"])
 @pytest.mark.parametrize(
-    "heading", ["목표 외 업무", "목표 외 업무:", "[목표 외 업무]", "기타 업무"]
+    "heading",
+    ["목표 외 업무", "목표 외 업무:", "[목표 외 업무]", "기타 업무", "2. 기타 업무", "2) 목표 외 업무"],
 )
 def test_work_under_an_off_goal_heading_gets_no_goal(heading, copied):
     memo = ("올해 목표: 관람 안내 개선", TASKS["안내문 정비"], heading, TASKS["상자 보관"])

@@ -351,3 +351,23 @@ def test_shortened_word_is_not_a_reduction():
 @pytest.mark.parametrize("ending", ["줄임", "줄음", "줄어듦", "감소", "줄고"])
 def test_reduction_at_the_end_of_a_line_is_evidence(ending, below):
     validate("문의가 줄었습니다.", f"길을 묻는 문의가 {ending}\n{below}")
+
+
+@pytest.mark.parametrize(
+    "fix", ["6월이 아니라 7월에 했습니다.", "주도한 게 아니라 지원했습니다."], ids=["period", "role"]
+)
+def test_period_or_role_written_twice_is_left_as_written(fix):
+    said = ["제가 6월에 대조를 주도했습니다.", "제가 6월에 안내문 작성도 주도했습니다."]
+    before = Experience(said=said)
+    assert said_after(before, before, fix)[:2] == said
+
+
+@pytest.mark.parametrize(("conflict", "month"), [(False, "6월"), (True, "7월")])
+def test_fix_in_a_rejected_answer_is_not_applied_again(conflict, month):
+    before = Experience(
+        said=["제가 6월에 안내문을 만들었습니다."],
+        unread=["6월이 아니라 7월입니다."],
+        conflict=conflict,
+    )
+    said = said_after(before, before, "홍보가 늦었습니다.")
+    assert said[0] == f"제가 {month}에 안내문을 만들었습니다."

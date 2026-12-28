@@ -940,7 +940,7 @@ def test_goal_answer_after_a_reduction_is_applied():
     assert not x.unread and (x.actual, x.cause) == ("35", "홍보가 늦었습니다.")
 
 
-# 업무명에 든 기간, 수치, 역할을 정정하면 업무명과 초안 첫 문장도 바뀝니다.
+# 나중에 정정할 수 있는 말이 든 업무명은 초안 첫 문장에 쓰지 않습니다.
 REASONS = {
     "cause": "홍보가 늦었습니다.",
     "response": "추가 안내를 보냈습니다.",
@@ -973,71 +973,93 @@ def analyzed_work(title, own, *answers, stage=STAGES[0]):
     return s
 
 
+MONTH = "6월 별자리 교실 모집"
+MOVED = ("7월 별자리 교실 모집", "7월에 별자리 교실을 모집했습니다.")
+COUNT = "교실 3회 운영"
+RECOUNTED = ("교실 4회 운영", "교실을 4회 운영했습니다.")
+ROLE = "교실 모집 총괄"
+HELPED = ("교실 모집 지원", "교실 모집을 지원했습니다.")
+
+
 @pytest.mark.parametrize(
-    ("stage", "title", "fix", "fixed", "old"),
+    ("stage", "title", "fix", "fixed", "old", "held"),
     [
-        (STAGES[0], "6월 별자리 교실 모집", "6월이 아니라 7월에 모집했습니다.",
-         "7월 별자리 교실 모집", "6월"),
-        (STAGES[0], "교실 3회 운영", "3회가 아니라 4회입니다.", "교실 4회 운영", "3회"),
-        (STAGES[0], "교실 모집 총괄", "총괄한 게 아니라 지원했습니다.", "교실 모집 담당", "총괄"),
-        (STAGES[1], "6월 별자리 교실 모집", "6월이 아니라 7월에 모집했습니다.",
-         "7월 별자리 교실 모집", "6월"),
+        (STAGES[0], MONTH, "6월이 아니라 7월에 모집했습니다.", MOVED, "6월", True),
+        (STAGES[0], MONTH, "7월로 정정합니다.", MOVED, "6월", False),
+        (STAGES[1], MONTH, "7월로 정정합니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "7월에 모집했습니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "모집은 7월이었습니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "6월 말고 7월입니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "6월은 잘못 적었고 7월입니다.", MOVED, "6월", False),
+        (STAGES[0], COUNT, "3회가 아니라 4회입니다.", RECOUNTED, "3회", True),
+        (STAGES[0], COUNT, "4회 운영했습니다.", RECOUNTED, "3회", False),
+        (STAGES[0], COUNT, "교실은 4회였습니다.", RECOUNTED, "3회", False),
+        (STAGES[0], COUNT, "4회로 정정합니다.", RECOUNTED, "3회", True),
+        (STAGES[0], ROLE, "총괄한 게 아니라 지원했습니다.", HELPED, "총괄", True),
+        (STAGES[0], ROLE, "총괄하지 않고 지원했습니다.", HELPED, "총괄", False),
+        (STAGES[0], ROLE, "총괄은 팀장이 했고 저는 지원했습니다.", HELPED, "총괄", False),
+        (STAGES[0], ROLE, "제가 총괄한 것은 아닙니다.", HELPED, "총괄", False),
+        (
+            STAGES[0],
+            "별자리 교실 모집",
+            "별자리 교실이 아니라 별빛 교실입니다.",
+            ("별빛 교실 모집", "별빛 교실을 모집했습니다."),
+            "별자리",
+            False,
+        ),
     ],
-    ids=["period", "number", "role", "downward-period"],
 )
-def test_correction_reaches_the_work_name(stage, title, fix, fixed, old):
+def test_corrected_value_is_not_left_in_the_draft(stage, title, fix, fixed, old, held):
     own = "안내문을 보냈습니다."
-    s = analyzed_work(title, own, *[titled(fixed, own)] * 3, stage=stage)
+    name, situation = fixed
+    s = analyzed_work(title, own, *[titled(name, own, situation=situation)] * 8, stage=stage)
+    # 수치를 물으면 같은 말을 한 번 더 답합니다.
     s.run(P[0], text=fix)
-    x, entry = work(s), s.r.entries[P[0]]
-    assert not x.conflict and not x.unread and x.title == fixed
-    for text in (entry.achievement, entry.body):
-        assert f"{fixed} 목표 50명" in text and old not in text
+    if work(s).conflict:
+        s.run(P[0], text=fix)
+    entry = s.r.entries[P[0]]
+    # 업무명은 정정해도 바뀌지 않아, 옛 값을 함께 적은 답은 develop처럼 반영을 보류하기도 합니다.
+    assert bool(work(s).unread) is held
+    assert old not in entry.achievement and old not in entry.body
     s.run(P[0], "confirm")
 
 
-def test_unrelated_answer_leaves_the_work_name_as_written():
-    title, own = "두 곳 교실 모집", "안내문을 보냈습니다."
-    s = analyzed_work(title, own, titled(title, own))
-    s.run(P[0], text="홍보가 늦었기 때문입니다.")
-    assert work(s).title == title
-    assert s.r.entries[P[0]].achievement.startswith(f"{title} 목표 50명")
-
-
-def test_answer_to_a_conflict_leaves_another_number_in_the_work_name():
-    title = "안내문 3건 발송"
-
-    def missed(n, **updates):
-        return titled(title, f"누락 {n}건을 찾았습니다.", **updates)
-
-    s = analyzed_work(title, "누락 7건을 찾았습니다.", missed(9), missed(9), missed(9))
-    for t in ("누락은 9건이었습니다.", "9건입니다.", "홍보가 늦었기 때문입니다."):
-        s.run(P[0], text=t)
-    x = work(s)
-    assert not x.conflict and not x.unread and x.title == title
-    assert "누락 9건" in " ".join(x.said)
+FIX_OTHER = "안내문은 6월이 아니라 7월에 만들었습니다."
 
 
 @pytest.mark.parametrize(
-    "text",
-    [
-        "팀장이 총괄한 게 아니라 제가 총괄했습니다.",
-        "팀장이 총괄한 게 아니라 제가 모집을 총괄했습니다.",
-    ],
-    ids=["own-role", "own-role-with-object"],
+    "own", ["안내문을 6월에 만들었습니다.", "안내문을 보냈습니다."], ids=["two-places", "one-place"]
 )
-def test_own_role_said_again_leaves_the_work_name(text):
-    title, own = "교실 모집 총괄", "안내문을 보냈습니다."
-    s = analyzed_work(title, own, *[titled(title, own)] * 3)
-    s.run(P[0], text=text)
-    x = work(s)
-    assert not x.unread and x.title == title
+@pytest.mark.parametrize(
+    ("name", "situation"),
+    [(MONTH, "6월에 별자리 교실을 모집했습니다."), ("별자리 교실 모집", "")],
+    ids=["ai-keeps-month", "ai-drops-month"],
+)
+def test_fix_about_another_work_does_not_move_the_work_name(own, name, situation):
+    later = titled(name, "7월에 안내문을 만들었습니다.", situation=situation)
+    s = analyzed_work(MONTH, own, *[later] * 8)
+    for t in (FIX_OTHER, "홍보가 늦었기 때문입니다.", "추가 안내를 두 번 보냈습니다."):
+        s.run(P[0], text=t)
+    entry = s.r.entries[P[0]]
+    assert not work(s).unread
+    assert "7월 별자리" not in entry.achievement + entry.body
+    s.run(P[0], "confirm")
+
+
+def test_role_fix_about_another_work_keeps_the_role_in_the_work_name():
+    later = titled("교실 모집 주도", "안내문 작성을 지원했습니다.", situation="교실 모집을 주도했습니다.")
+    s = analyzed_work("교실 모집 주도", "안내문 작성을 주도했습니다.", *[later] * 8)
+    for t in ("안내문 작성은 주도한 게 아니라 지원했습니다.", "홍보가 늦었기 때문입니다."):
+        s.run(P[0], text=t)
+    entry = s.r.entries[P[0]]
+    assert not work(s).unread
+    assert "모집 담당" not in entry.achievement + entry.body
+    s.run(P[0], "confirm")
+
+
+def test_unrelated_answer_keeps_the_work_name_first():
+    title, own = "별자리 교실 모집", "안내문을 보냈습니다."
+    s = analyzed_work(title, own, titled(title, own, situation="모집을 진행했습니다."))
+    s.run(P[0], text="홍보가 늦었기 때문입니다.")
+    assert not work(s).unread
     assert s.r.entries[P[0]].achievement.startswith(f"{title} 목표 50명")
-
-
-def test_own_role_given_to_another_leaves_no_old_role_in_the_work_name():
-    title, own = "교실 모집 총괄", "안내문을 보냈습니다."
-    fixed = titled("교실 모집 담당", own)
-    s = analyzed_work(title, own, fixed, fixed, fixed)
-    s.run(P[0], text="제가 총괄한 게 아니라 팀장이 총괄했습니다.")
-    assert work(s).title == "교실 모집 담당"
