@@ -498,7 +498,8 @@ def _check_roles(text: str, source: str, downward: bool) -> None:
 
 _REDUCED = re.compile(
     safety.OBSERVED_REDUCTION.pattern
-    + r"|줄임|줄인|줄여(?!\s*(?:야|달라))|단축|낮(?:아졌|췄|춤|춰)|떨어졌|떨어짐"
+    + r"|줄인|줄여(?!\s*(?:야|달라))|단축|낮(?:아졌|아짐|췄|춤|춰)|떨어졌|떨어짐"
+    + r"|짧아(?:졌|짐)|(?:하락|절감)(?:함|했|하였|됨|됐|되었)"
 )
 
 

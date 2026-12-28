@@ -11,7 +11,7 @@ from ..policies.grounding import (
 )
 from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import is_shortfall
-from ..policies.safety import _TITLE, guard
+from ..policies.safety import _TITLE, OBSERVED_REDUCTION, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import formal, polite_sentence
 from .schemas import SplitCase, SplitResult
@@ -224,10 +224,6 @@ _NON_WORK_TODO_RE = re.compile(r"(?:필요|예정|해야|할\s*것|할\s*일|확
 _NON_WORK_MEAL_RE = re.compile(r"점심|저녁|식사|회식|간식")
 _SHORTFALL_PREFIX_RE = re.compile(r"^(.+?),\s*(.+)$", re.DOTALL)
 _TASK_ROLE_RE = re.compile(r"담당|맡았|책임")
-_OBSERVED_REDUCTION_RE = re.compile(
-    r"줄었|줄어들었|줄어든|줄였|줄임|"
-    r"감소(?!\s*(?:목표|여부|계획|예정|수치|할|를 위해|하지|했는지))"
-)
 _FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
 
 
@@ -967,7 +963,7 @@ def validate_split_result(
 
         non_quote_text = " ".join(written)
         if re.search(r"감소|줄었|줄어들|줄어든|줄였", non_quote_text) and not (
-            _OBSERVED_REDUCTION_RE.search(case.source_quote)
+            OBSERVED_REDUCTION.search(case.source_quote)
         ):
             raise ValueError("근거를 먼저 확인하세요.")
 
