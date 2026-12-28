@@ -9,6 +9,7 @@ from provider_fakes import OpenAIFake
 from review_chatbot.ai import llm
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.llm import LLMClient
+from review_chatbot.ai.schemas import SplitCase
 from review_chatbot.domain.models import SECOND_STAGE, STAGES, C, O, P
 from review_chatbot.services.review import ReviewService
 
@@ -351,3 +352,739 @@ def test_wrong_goal_cells_are_emptied_without_losing_the_memo(fields):
     x = s.r.experiences[s.r.import_ids[0]]
     assert (x.goal, x.actual, x.unit) == ("", "", "")
     assert x.action == quote
+
+
+COUNTED = "제가 가상 반납 기록을 대조해 누락 7건을 찾았습니다."
+CONFLICT = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
+
+
+def counted(n, **updates):
+    own, found = "반납 기록을 대조했습니다.", f"누락 {n}건을 찾았습니다."
+    fields = {"action": own, "result": found, "achievement": found, "competencies": []}
+    return answer(own, **(fields | updates))
+
+
+def work(s):
+    return s.r.experiences[s.r.entries[P[0]].source]
+
+
+@pytest.mark.parametrize(
+    "fixes",
+    [
+        ("5건으로 정정합니다.", "4건으로 정정합니다."),
+        ("5건으로 정정합니다.", "누락은 4건으로 정정합니다."),
+        ("누락은 5건이 맞습니다.", "4건으로 정정합니다."),
+        ("7건이 아니라 5건입니다.", "5건이 아니라 4건입니다."),
+    ],
+)
+def test_second_correction_is_applied(fixes):
+    s, sent = live(counted(7), counted(5), counted(4))
+    for text in (COUNTED, *fixes):
+        s.run(P[0], text=text)
+    assert s.r.entries[P[0]].achievement == "누락 4건을 찾았습니다."
+    assert work(s).said == [COUNTED.replace("7건", "4건")]
+    assert len(sent) == 3
+
+
+def test_corrected_number_is_no_longer_evidence():
+    s, _ = live(counted(7), counted(5), counted(5), counted(4))
+    for text in (COUNTED, "5건으로 정정합니다.", "누락은 4건으로 정정합니다."):
+        s.run(P[0], text=text)
+    assert s.r.entries[P[0]].achievement == "누락 4건을 찾았습니다."
+
+
+def test_second_correction_of_amount_is_applied():
+    def cost(amount):
+        text = f"안내판 제작 비용 {amount}을 정리했습니다."
+        return answer(text, action=text, result="", achievement="", competencies=[])
+
+    s, _ = live(cost("5만원"), cost("3만원"), cost("20,000원"))
+    for text in (
+        "제가 안내판 제작 비용 5만원을 정리했습니다.",
+        "3만원으로 정정합니다.",
+        "20,000원으로 정정합니다.",
+    ):
+        s.run(P[0], text=text)
+    assert work(s).said == ["제가 안내판 제작 비용 20,000원을 정리했습니다."]
+
+
+def test_other_fact_next_to_a_correction_is_kept():
+    both = "반납 기록을 대조했습니다. 안내문도 새로 만들었습니다."
+    s, _ = live(counted(7), counted(5, action=both), counted(4, action=both))
+    for text in (COUNTED, "5건으로 정정하고 안내문도 새로 만들었습니다.", "4건으로 정정합니다."):
+        s.run(P[0], text=text)
+    assert [t.strip() for t in work(s).said] == [
+        COUNTED.replace("7건", "4건"),
+        "안내문도 새로 만들었습니다.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "누락은 9건이었습니다.",
+        "9건이었습니다.",
+        "다시 세어 보니 누락은 9건이었습니다.",
+        "7건 말고 9건입니다.",
+    ],
+)
+def test_changed_number_without_correction_is_asked(text):
+    s, sent = live(counted(7), counted(9))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    entry = s.r.entries[P[0]]
+    assert work(s).conflict and entry.turns[-1].reply == CONFLICT
+    assert entry.achievement == "누락 7건을 찾았습니다."
+    assert work(s).said == [COUNTED]
+    assert len(sent) == 2
+    with pytest.raises(ValueError):
+        s.run(P[0], "confirm")
+
+
+@pytest.mark.parametrize(
+    ("text", "n"),
+    [
+        ("9건입니다.", 9),
+        ("누락은 9건이에요.", 9),
+        ("누락은 9건으로 정정합니다.", 9),
+        ("누락은 7건이 맞습니다.", 7),
+    ],
+)
+def test_answer_to_the_conflict_question_is_applied(text, n):
+    s, _ = live(counted(7), counted(9), counted(n))
+    for t in (COUNTED, "누락은 9건이었습니다.", text):
+        s.run(P[0], text=t)
+    assert not work(s).conflict
+    assert s.r.entries[P[0]].achievement == f"누락 {n}건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        ("제가 안내문 9건을 만들었습니다.", "누락 7건을 찾았습니다. 안내문 9건을 만들었습니다."),
+        ("제가 안내문 9건을 만들었습니다.", "안내문 9건을 만들었습니다."),
+        ("누락 5건을 더 찾았습니다.", "누락 7건을 찾고 5건을 더 찾았습니다."),
+        ("그 뒤 누락이 2건으로 줄었습니다.", "누락이 2건으로 줄었습니다."),
+        ("누락은 일곱 건이었습니다.", "누락 7건을 찾았습니다."),
+    ],
+)
+def test_new_fact_with_a_number_is_not_a_conflict(text, result):
+    s, _ = live(counted(7), counted(7, result=result, achievement=result))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    assert not work(s).conflict
+    assert s.r.entries[P[0]].achievement == result
+
+
+@pytest.mark.parametrize(
+    ("text", "changed"),
+    [("실제 신청은 40명이었습니다.", {"actual": "40"}), ("목표는 60명이었습니다.", {"goal": "60"})],
+)
+def test_changed_goal_or_actual_without_correction_is_asked(text, changed):
+    own = "별자리 교실을 모집했습니다."
+    base = {"action": own, "result": "", "achievement": "", "competencies": []}
+    base |= {"goal": "50", "actual": "35", "unit": "명"}
+    s, _ = live(answer(own, **base), answer(own, **(base | changed)))
+    s.run(P[0], text=f"제가 {own} 목표 50명 중 실제 35명만 신청했습니다.")
+    s.run(P[0], text=text)
+    assert work(s).conflict
+    assert (work(s).goal, work(s).actual) == ("50", "35")
+
+
+def test_answer_without_a_number_keeps_the_first_number():
+    s, _ = live(counted(7), counted(9), counted(7))
+    for t in (COUNTED, "누락은 9건이었습니다.", "잘 모르겠습니다."):
+        s.run(P[0], text=t)
+    assert s.r.entries[P[0]].achievement == "누락 7건을 찾았습니다."
+
+
+def test_imported_work_is_corrected_twice_and_asked_once():
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": "반납 기록 점검",
+        "action": "반납 기록을 대조했습니다.",
+        "result": "누락 7건을 찾았습니다.",
+        "source_quote": COUNTED,
+    }
+    s, _ = live(
+        {"cases": [split], "reject": False}, counted(7), counted(5), counted(4), counted(9)
+    )
+    s.run(P[0], "import", COUNTED)
+    s.run(P[0], "analyze")
+    for t in ("5건으로 정정합니다.", "4건으로 정정합니다."):
+        s.run(P[0], text=t)
+    assert s.r.entries[P[0]].achievement == "누락 4건을 찾았습니다."
+    s.run(P[0], text="누락은 9건이었습니다.")
+    assert work(s).conflict and "4건" in s.r.entries[P[0]].achievement
+
+
+def test_downward_change_without_correction_is_asked():
+    def observed(n):
+        own = "피평가자는 반납 기록을 대조했습니다."
+        found = f"누락 {n}건을 찾았습니다."
+        return answer(own, action=own, result=found, achievement=found, competencies=[])
+
+    s, _ = live(observed(7), observed(9), observed(9))
+    s.run(P[0], "role", "직책자")
+    s.run(P[0], "stage", "하향 1차")
+    s.run(P[0], text="피평가자가 가상 반납 기록을 대조해 누락 7건을 찾았습니다.")
+    s.run(P[0], text="누락은 9건이었습니다.")
+    assert work(s).conflict
+    s.run(P[0], text="누락은 9건으로 정정합니다.")
+    assert not work(s).conflict and "9건" in s.r.entries[P[0]].achievement
+
+
+# 충돌을 묻고 답하는 동안 함께 적은 사실은 지키고, 달라지지 않은 수치는 묻지 않습니다.
+MISSED = "제가 별자리 교실을 모집했습니다. 목표 50명 중 실제 35명만 신청했습니다."
+LED = {"action": "반납 기록 대조를 총괄했습니다."}
+
+
+def recruit(goal="50", actual="35", unit="명", own="별자리 교실을 모집했습니다.", **updates):
+    fields = {"action": own, "result": "", "achievement": "", "competencies": []}
+    fields |= {"goal": goal, "actual": actual, "unit": unit}
+    return answer(own, **(fields | updates))
+
+
+@pytest.mark.parametrize(
+    ("text", "result", "extra", "kept"),
+    [
+        ("5건으로 정정하고 안내문은 3부입니다.", "누락 5건을 찾았습니다. 안내문은 3부입니다.", {}, "3부"),
+        ("6월 누락은 5건으로 정정합니다.", "6월 누락 5건을 찾았습니다.", {}, "6월"),
+        ("7월이고 5건으로 정정합니다.", "7월에 누락 5건을 찾았습니다.", {}, "7월"),
+        ("5건으로 정정하고 제가 총괄했습니다.", "누락 5건을 찾았습니다.", LED, "총괄"),
+        # 수치 앞의 말이 항목 이름이 아니면 정정 구절과 함께 빼지 않습니다.
+        ("제가 총괄했고 7건이 아니라 5건입니다.", "누락 5건을 찾았습니다.", LED, "총괄"),
+    ],
+)
+def test_short_fact_next_to_a_correction_is_kept(text, result, extra, kept):
+    s, _ = live(counted(7), counted(5, result=result, achievement=result, **extra))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    assert s.r.entries[P[0]].achievement == result
+    assert any(kept in t for t in work(s).said)
+
+
+def test_change_told_as_a_trend_is_not_a_conflict():
+    cause, response = "홍보가 늦었습니다.", "추가 안내를 보냈습니다."
+    s, _ = live(recruit(), recruit(cause=cause), recruit(actual="40", cause=cause, response=response))
+    for t in (MISSED, "홍보가 늦었기 때문입니다.", "추가 안내를 보내 신청이 40명으로 늘었습니다."):
+        s.run(P[0], text=t)
+    x = work(s)
+    assert not x.conflict and (x.actual, x.response) == ("40", response)
+
+
+def test_number_moved_to_the_goal_is_not_a_conflict():
+    s, _ = live(recruit(goal="", actual="50"), recruit())
+    s.run(P[0], text="제가 별자리 교실을 50명 모집했습니다.")
+    s.run(P[0], text="50명은 목표이고 실제 신청은 35명입니다.")
+    x = work(s)
+    assert not x.conflict and (x.goal, x.actual) == ("50", "35")
+
+
+def test_same_amount_in_another_unit_is_not_a_conflict():
+    own = "안내판을 만들었습니다."
+    s, _ = live(recruit("5", "3", "만원", own), recruit("50000", "30000", "원", own))
+    s.run(P[0], text=f"제가 {own} 비용 목표 5만원 중 실제 3만원을 썼습니다.")
+    s.run(P[0], text="목표 5만원, 실제 3만원입니다.")
+    assert not work(s).conflict and work(s).actual == "30000"
+
+
+@pytest.mark.parametrize("text", ["9건입니다.", "누락은 9건이었습니다."])
+def test_same_reply_to_the_conflict_question_is_applied(text):
+    s, sent = live(counted(7), counted(9), counted(9))
+    for t in (COUNTED, text, text):
+        s.run(P[0], text=t)
+    assert len(sent) == 3 and not work(s).conflict
+    assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
+
+
+def test_other_fact_in_a_questioned_answer_is_kept():
+    both = "반납 기록을 대조했습니다. 안내문도 만들었습니다."
+    s, sent = live(counted(7), counted(9, action=both), counted(9, action=both))
+    for t in (COUNTED, "누락은 9건이었습니다. 안내문도 만들었습니다.", "9건으로 정정합니다."):
+        s.run(P[0], text=t)
+    said = "\n".join(work(s).said)
+    assert "안내문도 만들었습니다." in said and "9건이었습니다" not in said
+    assert "안내문도 만들었습니다." in sent[-1][0]["input"]
+
+
+def test_bare_reply_to_the_question_drops_the_old_number():
+    s, _ = live(counted(7), counted(9), counted(9))
+    for t in (COUNTED, "누락은 9건이었습니다.", "9건입니다."):
+        s.run(P[0], text=t)
+    assert "7건" not in " ".join(work(s).said)
+
+
+def test_item_name_does_not_stick_to_the_next_number():
+    def returned(n):
+        found = f"누락 {n}건을 찾았습니다. 2건은 반려했습니다."
+        return counted(n, result=found, achievement=found)
+
+    s, _ = live(counted(7), returned(5), returned(4))
+    for t in (COUNTED, "누락은 5건으로 정정하고 2건은 반려했습니다.", "누락은 4건으로 정정합니다."):
+        s.run(P[0], text=t)
+    said = " ".join(work(s).said)
+    assert "5건" not in said and "2건" in said
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "제가 찾은 것은 모두 9건이었습니다.",
+        "제가 9건을 찾았습니다.",
+        "누락은 9건이었습니다. 표기도 정정했습니다.",
+        "네 맞습니다. 누락은 9건이었습니다.",
+    ],
+    ids=["own-total", "own-count", "other-correction", "agreed"],
+)
+def test_changed_number_is_asked_whatever_surrounds_it(text):
+    s, _ = live(counted(7), counted(9))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    assert work(s).conflict and s.r.entries[P[0]].turns[-1].reply == CONFLICT
+
+
+def test_number_given_as_a_correction_is_not_asked_again():
+    s, _ = live(counted(7), counted(9))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text="누락은 9건으로 정정합니다. 다시 세어도 9건이었습니다.")
+    assert not work(s).conflict
+
+
+# 정정이나 변화를 설명한 수치는 다시 묻지 않고, 물은 수치만 바꿉니다.
+CHECKED = "제가 신청서 40건을 점검해 누락 7건을 찾았습니다."
+
+
+def checked(forms, missed):
+    action = f"신청서 {forms}건을 점검했습니다."
+    return counted(missed, action=action)
+
+
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        (
+            "누락은 5건으로 정정합니다. 그중 3건은 바로잡았습니다.",
+            "누락 5건을 찾았습니다. 3건은 바로잡았습니다.",
+        ),
+        (
+            "7건이 아니라 5건입니다. 안내문 3건도 만들었습니다.",
+            "누락 5건을 찾았습니다. 안내문 3건을 만들었습니다.",
+        ),
+        (
+            "5건으로 정정합니다. 3건은 처리하고 2건은 반려했습니다.",
+            "누락 5건을 찾았습니다. 3건은 처리하고 2건은 반려했습니다.",
+        ),
+        (
+            "그 뒤 누락이 2건으로 줄었습니다. 2건은 모두 담당자에게 알렸습니다.",
+            "누락이 2건으로 줄었습니다. 2건은 담당자에게 알렸습니다.",
+        ),
+    ],
+    ids=["corrected", "not-but", "two-more", "trend"],
+)
+def test_number_next_to_an_explained_change_is_not_asked(text, result):
+    s, _ = live(counted(7), counted(5, result=result, achievement=result))
+    s.run(P[0], text=COUNTED)
+    s.run(P[0], text=text)
+    assert not work(s).conflict
+    assert s.r.entries[P[0]].achievement == result
+
+
+def test_repeated_number_after_a_trend_is_not_asked():
+    response = "추가 안내를 보냈습니다."
+    s, _ = live(recruit(), recruit(actual="40", response=response))
+    s.run(P[0], text=MISSED)
+    s.run(P[0], text="추가 안내를 보내 신청이 40명으로 늘었습니다. 40명 모두 참석했습니다.")
+    assert not work(s).conflict and work(s).actual == "40"
+
+
+def test_another_item_changed_next_to_a_correction_is_still_asked():
+    s, _ = live(checked(40, 7), checked(45, 4))
+    s.run(P[0], text=CHECKED)
+    s.run(P[0], text="신청서는 45건으로 정정합니다. 누락은 4건이었습니다.")
+    assert work(s).conflict
+
+
+@pytest.mark.parametrize(
+    ("first", "reply", "answers", "other"),
+    [
+        (COUNTED, "2건을 더 찾아서 모두 9건입니다.", (counted(7), counted(9), counted(9)), "2건"),
+        (
+            COUNTED,
+            "2건은 중복이었습니다. 9건입니다.",
+            (
+                counted(7),
+                counted(9),
+                counted(9, result="누락 9건을 찾았습니다. 2건은 중복이었습니다."),
+            ),
+            "2건",
+        ),
+        (CHECKED, "40건 중 9건입니다.", (checked(40, 7), checked(40, 9), checked(40, 9)), "40건"),
+        (
+            COUNTED,
+            "안내문은 모두 3건이고 누락은 9건입니다.",
+            (
+                counted(7),
+                counted(9),
+                counted(9, result="누락 9건을 찾았습니다. 안내문은 3건입니다."),
+            ),
+            "3건",
+        ),
+    ],
+    ids=["more", "duplicate", "out-of", "other-item"],
+)
+def test_only_the_asked_number_changes(first, reply, answers, other):
+    s, _ = live(*answers)
+    for t in (first, "누락은 9건이었습니다.", reply):
+        s.run(P[0], text=t)
+    said = " ".join(work(s).said)
+    assert "9건" in s.r.entries[P[0]].achievement
+    assert "7건" not in said and other in said
+    assert "누락 2건" not in said and "누락 40건" not in said
+
+
+@pytest.mark.parametrize(
+    ("stage", "first", "fix", "old"),
+    [
+        (
+            STAGES[0],
+            "제가 반납 기록 대조를 주도해 누락 7건을 찾았습니다.",
+            "주도한 게 아니라 지원했습니다.",
+            "주도",
+        ),
+        (
+            STAGES[0],
+            "제가 6월에 반납 기록을 대조해 누락 7건을 찾았습니다.",
+            "6월이 아니라 7월에 했습니다.",
+            "6월",
+        ),
+        (
+            STAGES[1],
+            "피평가자가 반납 기록 대조를 주도해 누락 7건을 찾았습니다.",
+            "주도한 게 아니라 지원했습니다.",
+            "주도",
+        ),
+    ],
+    ids=["role", "period", "downward-role"],
+)
+def test_fix_written_with_a_questioned_number_is_applied(stage, first, fix, old):
+    who = "피평가자는 " if stage != STAGES[0] else ""
+    before = f"{who}반납 기록 대조를 {'주도' if old == '주도' else '담당'}했습니다."
+    after = f"{who}반납 기록 대조를 {'지원' if old == '주도' else '담당'}했습니다."
+    s, _ = live(counted(7, action=before), counted(9, action=after), counted(9, action=after))
+    if stage != STAGES[0]:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    for t in (first, f"{fix} 누락은 9건이었습니다.", "9건입니다."):
+        s.run(P[0], text=t)
+    said = " ".join(work(s).said)
+    assert not work(s).conflict and old not in said
+    assert "9건" in s.r.entries[P[0]].achievement
+
+
+def test_old_number_without_an_item_name_is_not_replaced_by_the_first_of_two():
+    def unnamed(n, extra=""):
+        found = f"{n}건을 찾았습니다.{extra}"
+        return counted(n, result=found, achievement=found)
+
+    # 어느 수치가 7건 자리인지 알 수 없어 답은 반영하지 못합니다(다시 쓰기까지 거절).
+    both = unnamed(9, " 2건은 중복이었습니다.")
+    s, _ = live(unnamed(7), unnamed(9), both, both, both)
+    for t in ("제가 7건을 찾았습니다.", "누락은 9건이었습니다.", "2건은 중복이었습니다. 9건입니다."):
+        s.run(P[0], text=t)
+    assert work(s).said == ["제가 7건을 찾았습니다."]
+    s.run(P[0], text="9건으로 정정합니다.")
+    said = " ".join(work(s).said)
+    assert not work(s).conflict and "제가 9건" in said and "제가 2건" not in said
+
+
+# 정정한 메모와 물은 뒤의 답에서 수치를 반영하고, 본인의 역할과 다른 항목의 사실은 남깁니다.
+def told(action):
+    return answer(action, action=action, result="", achievement="", competencies=[], title="업무 정리")
+
+
+@pytest.mark.parametrize(
+    ("memo", "kept"),
+    [
+        ("제가 교육을 주도했습니다. 안내문 작성은 주도한 게 아니라 지원했습니다.", "제가 교육을 주도했습니다."),
+        ("반납 기록 대조는 팀장이 주도한 게 아니라 제가 주도했습니다.", "제가 주도했습니다."),
+        ("제가 3월이 아니라 4월에 신청을 받았습니다. 3월에는 안내문을 만들었습니다.", "3월에는"),
+    ],
+    ids=["role-in-two", "role-own", "period"],
+)
+def test_memo_that_says_not_this_but_that_keeps_its_facts(memo, kept):
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": "업무 정리", "action": memo, "source_quote": memo,
+    }
+    s, _ = live({"cases": [split], "reject": False}, told(memo), told(memo), told(memo))
+    s.run(P[0], "import", memo)
+    s.run(P[0], "analyze")
+    for t in ("참가자가 만족했습니다.", "준비물도 챙겼습니다."):
+        s.run(P[0], text=t)
+    assert not work(s).unread
+    assert kept in " ".join(work(s).said)
+
+
+def test_fix_in_a_questioned_answer_keeps_the_own_role():
+    led = "반납 기록 대조를 주도했습니다."
+    s, _ = live(counted(7), *[counted(9, action=led)] * 3)
+    for t in (
+        COUNTED,
+        "팀장이 주도한 게 아니라 제가 주도했습니다. 누락은 9건이었습니다.",
+        "9건입니다.",
+        "기록 정리도 직접 했습니다.",
+    ):
+        s.run(P[0], text=t)
+    assert not work(s).unread and not work(s).conflict
+    assert "제가 주도했습니다." in " ".join(work(s).said)
+    assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("stage", "text"),
+    [
+        (STAGES[0], "맞는 값은 9건입니다."),
+        (STAGES[1], "맞는 값은 9건입니다."),
+        (STAGES[0], "다시 세어 보니 9건입니다."),
+        (STAGES[0], "확인해 보니 9건이었습니다."),
+        (STAGES[0], "정확히 9건입니다."),
+        (STAGES[0], "아까 것은 틀렸고 9건입니다."),
+    ],
+    ids=["right-value", "right-value-downward", "recount", "checked", "exactly", "wrong-before"],
+)
+def test_words_before_the_number_still_answer_the_question(stage, text):
+    s, _ = live(counted(7), counted(9), counted(9))
+    if stage != STAGES[0]:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    first = COUNTED if stage == STAGES[0] else COUNTED.replace("제가", "피평가자가")
+    for t in (first, "누락은 9건이었습니다.", text):
+        s.run(P[0], text=t)
+    assert not work(s).unread and not work(s).conflict
+    assert "7건" not in " ".join(work(s).said)
+    assert s.r.entries[P[0]].achievement == "누락 9건을 찾았습니다."
+
+
+@pytest.mark.parametrize(
+    ("reply", "kept"),
+    [
+        ("안내문 9건도 만들었고 누락은 9건입니다.", "안내문 9건"),
+        ("안내문은 9건이고 누락도 9건입니다.", "안내문은 9건"),
+        ("누락은 9건이고 안내문 9건도 만들었습니다.", "안내문 9건"),
+    ],
+    ids=["other-first", "other-first-too", "other-last"],
+)
+def test_another_item_with_the_answered_number_keeps_it(reply, kept):
+    found = "누락 9건을 찾았습니다. 안내문 9건을 만들었습니다."
+    both = counted(9, result=found, achievement=found)
+    s, _ = live(counted(7), counted(9), both, both)
+    for t in (COUNTED, "누락은 9건이었습니다.", reply):
+        s.run(P[0], text=t)
+    said = " ".join(work(s).said)
+    assert kept in said and "7건" not in said
+
+
+@pytest.mark.parametrize(
+    ("reply", "found"),
+    [
+        ("9건입니다.", "누락 9건을 찾았습니다. 9건을 바로잡았습니다."),
+        ("9건입니다. 9건 모두 바로잡았습니다.", "누락 9건을 찾았습니다. 9건을 모두 바로잡았습니다."),
+    ],
+    ids=["bare", "repeated"],
+)
+def test_unnamed_answer_drops_the_old_number_when_the_ai_repeats_it(reply, found):
+    both = counted(9, result=found, achievement=found)
+    s, _ = live(counted(7), counted(9), both, both)
+    for t in (COUNTED, "누락은 9건이었습니다.", reply):
+        s.run(P[0], text=t)
+    assert not work(s).unread and "7건" not in " ".join(work(s).said)
+
+
+# 줄 끝의 감소 말은 다음 줄이 '목표', '계획'으로 시작해도 근거입니다.
+CUT = "제가 신청 양식을 바꿔 접수 시간을 줄임"
+BELOW = "목표 50명 중 실제 35명만 신청해 미달함"
+
+
+def shortened(**updates):
+    own, found = "신청 양식을 바꿨습니다.", "접수 시간을 줄였습니다."
+    fields = {"action": own, "result": found, "achievement": found, "competencies": []}
+    return answer(own, **(fields | updates))
+
+
+@pytest.mark.parametrize(
+    ("ending", "below"),
+    [("줄임", BELOW), ("줄임", "계획 단계부터 참여함"), ("줄어듦", BELOW)],
+    ids=["goal-line", "plan-line", "another-ending"],
+)
+def test_memo_line_ending_in_a_reduction_is_evidence(ending, below):
+    memo = f"- 교실 모집: {CUT.removesuffix('줄임')}{ending}\n  {below}"
+    numbers = {"goal": "50", "actual": "35", "unit": "명"} if below == BELOW else {}
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": "교실 모집",
+        "action": "신청 양식을 바꿨습니다.",
+        "result": "접수 시간을 줄였습니다.",
+        "source_quote": memo,
+        **numbers,
+    }
+    s, _ = live({"cases": [split], "reject": False})
+    s.run(P[0], "import", memo)
+    assert work(s).result == "접수 시간을 줄였습니다."
+
+
+def test_goal_answer_after_a_reduction_is_applied():
+    numbers = {"goal": "50", "actual": "35", "unit": "명"}
+    late = shortened(cause="홍보가 늦었습니다.", **numbers)
+    s, _ = live(shortened(), shortened(**numbers), *[late] * 4)
+    for t in (CUT, "목표 50명 중 실제 35명만 신청함", "홍보가 늦었기 때문입니다."):
+        s.run(P[0], text=t)
+    x = work(s)
+    assert not x.unread and (x.actual, x.cause) == ("35", "홍보가 늦었습니다.")
+
+
+# 나중에 정정할 수 있는 말이 든 업무명은 초안 첫 문장에 쓰지 않습니다.
+REASONS = {
+    "cause": "홍보가 늦었습니다.",
+    "response": "추가 안내를 보냈습니다.",
+    "plan": "일찍 알리겠습니다.",
+}
+
+
+def titled(title, own, **updates):
+    fields = {"action": own, "result": "", "achievement": "", "competencies": [], "title": title}
+    fields |= {"goal": "50", "actual": "35", "unit": "명", **REASONS}
+    return answer(own, **(fields | updates))
+
+
+def analyzed_work(title, own, *answers, stage=STAGES[0]):
+    """'업무명: 목표 미달' 메모를 가져와 분석한 뒤의 서비스입니다."""
+    who = "제가" if stage == STAGES[0] else "피평가자가"
+    memo = f"- {title}: 목표 50명 중 실제 35명만 신청해 미달함. {who} {own} " + " ".join(
+        REASONS.values()
+    )
+    split = dict.fromkeys(SplitCase.model_fields, "") | {
+        "title": title, "action": own, "source_quote": memo,
+        "goal": "50", "actual": "35", "unit": "명", **REASONS,
+    }
+    s, _ = live({"cases": [split], "reject": False}, titled(title, own), *answers)
+    if stage != STAGES[0]:
+        s.run(P[0], "role", "직책자")
+        s.run(P[0], "stage", stage)
+    s.run(P[0], "import", memo)
+    s.run(P[0], "analyze")
+    return s
+
+
+MONTH = "6월 별자리 교실 모집"
+MOVED = ("7월 별자리 교실 모집", "7월에 별자리 교실을 모집했습니다.")
+COUNT = "교실 3회 운영"
+RECOUNTED = ("교실 4회 운영", "교실을 4회 운영했습니다.")
+ROLE = "교실 모집 총괄"
+HELPED = ("교실 모집 지원", "교실 모집을 지원했습니다.")
+
+
+@pytest.mark.parametrize(
+    ("stage", "title", "fix", "fixed", "old", "held"),
+    [
+        (STAGES[0], MONTH, "6월이 아니라 7월에 모집했습니다.", MOVED, "6월", True),
+        (STAGES[0], MONTH, "7월로 정정합니다.", MOVED, "6월", False),
+        (STAGES[1], MONTH, "7월로 정정합니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "7월에 모집했습니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "모집은 7월이었습니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "6월 말고 7월입니다.", MOVED, "6월", False),
+        (STAGES[0], MONTH, "6월은 잘못 적었고 7월입니다.", MOVED, "6월", False),
+        (STAGES[0], COUNT, "3회가 아니라 4회입니다.", RECOUNTED, "3회", True),
+        (STAGES[0], COUNT, "4회 운영했습니다.", RECOUNTED, "3회", False),
+        (STAGES[0], COUNT, "교실은 4회였습니다.", RECOUNTED, "3회", False),
+        (STAGES[0], COUNT, "4회로 정정합니다.", RECOUNTED, "3회", True),
+        (STAGES[0], ROLE, "총괄한 게 아니라 지원했습니다.", HELPED, "총괄", True),
+        (STAGES[0], ROLE, "총괄하지 않고 지원했습니다.", HELPED, "총괄", False),
+        (STAGES[0], ROLE, "총괄은 팀장이 했고 저는 지원했습니다.", HELPED, "총괄", False),
+        (STAGES[0], ROLE, "제가 총괄한 것은 아닙니다.", HELPED, "총괄", False),
+        (
+            STAGES[0],
+            "별자리 교실 모집",
+            "별자리 교실이 아니라 별빛 교실입니다.",
+            ("별빛 교실 모집", "별빛 교실을 모집했습니다."),
+            "별자리",
+            False,
+        ),
+    ],
+)
+def test_corrected_value_is_not_left_in_the_draft(stage, title, fix, fixed, old, held):
+    own = "안내문을 보냈습니다."
+    name, situation = fixed
+    s = analyzed_work(title, own, *[titled(name, own, situation=situation)] * 8, stage=stage)
+    # 수치를 물으면 같은 말을 한 번 더 답합니다.
+    s.run(P[0], text=fix)
+    if work(s).conflict:
+        s.run(P[0], text=fix)
+    entry = s.r.entries[P[0]]
+    # 업무명은 정정해도 바뀌지 않아, 옛 값을 함께 적은 답은 develop처럼 반영을 보류하기도 합니다.
+    assert bool(work(s).unread) is held
+    assert old not in entry.achievement and old not in entry.body
+    s.run(P[0], "confirm")
+
+
+FIX_OTHER = "안내문은 6월이 아니라 7월에 만들었습니다."
+
+
+@pytest.mark.parametrize(
+    "own", ["안내문을 6월에 만들었습니다.", "안내문을 보냈습니다."], ids=["two-places", "one-place"]
+)
+@pytest.mark.parametrize(
+    ("name", "situation"),
+    [(MONTH, "6월에 별자리 교실을 모집했습니다."), ("별자리 교실 모집", "")],
+    ids=["ai-keeps-month", "ai-drops-month"],
+)
+def test_fix_about_another_work_does_not_move_the_work_name(own, name, situation):
+    later = titled(name, "7월에 안내문을 만들었습니다.", situation=situation)
+    s = analyzed_work(MONTH, own, *[later] * 8)
+    for t in (FIX_OTHER, "홍보가 늦었기 때문입니다.", "추가 안내를 두 번 보냈습니다."):
+        s.run(P[0], text=t)
+    entry = s.r.entries[P[0]]
+    assert not work(s).unread
+    assert "7월 별자리" not in entry.achievement + entry.body
+    s.run(P[0], "confirm")
+
+
+def test_role_fix_about_another_work_keeps_the_role_in_the_work_name():
+    later = titled("교실 모집 주도", "안내문 작성을 지원했습니다.", situation="교실 모집을 주도했습니다.")
+    s = analyzed_work("교실 모집 주도", "안내문 작성을 주도했습니다.", *[later] * 8)
+    for t in ("안내문 작성은 주도한 게 아니라 지원했습니다.", "홍보가 늦었기 때문입니다."):
+        s.run(P[0], text=t)
+    entry = s.r.entries[P[0]]
+    assert not work(s).unread
+    assert "모집 담당" not in entry.achievement + entry.body
+    s.run(P[0], "confirm")
+
+
+def test_after_an_answer_the_situation_comes_first():
+    title, own = "별자리 교실 모집", "안내문을 보냈습니다."
+    s = analyzed_work(title, own, titled(title, own, situation="모집을 진행했습니다."))
+    s.run(P[0], text="홍보가 늦었기 때문입니다.")
+    assert not work(s).unread
+    assert s.r.entries[P[0]].achievement.startswith("모집을 진행했습니다. 목표 50명")
+
+
+LEADER = ("교실 모집 리더", "리더는 팀장이었고 저는 지원했습니다.", HELPED, "리더")
+NAMED = ("별빛 교실 모집", "별빛 교실을 모집했습니다.")
+
+
+@pytest.mark.parametrize(
+    ("stage", "title", "fix", "fixed", "old"),
+    [
+        (STAGES[0], *LEADER),
+        (STAGES[1], *LEADER),
+        (STAGES[0], "별자리 교실 모집", "별빛 교실이었습니다.", NAMED, "별자리"),
+        (STAGES[0], "별자리 교실 모집", "별자리 교실이 아닌 별빛 교실입니다.", NAMED, "별자리"),
+        (STAGES[0], "별자리 교실 모집", "별빛 교실로 바꿔 주세요.", NAMED, "별자리"),
+    ],
+)
+def test_answer_without_correcting_words_leaves_no_old_name(stage, title, fix, fixed, old):
+    own = "안내문을 보냈습니다."
+    name, situation = fixed
+    s = analyzed_work(title, own, titled(name, own, situation=situation), stage=stage)
+    s.run(P[0], text=fix)
+    entry = s.r.entries[P[0]]
+    assert not work(s).unread
+    assert old not in entry.achievement and old not in entry.body
+    s.run(P[0], "confirm")

@@ -367,7 +367,13 @@ def live(*answers):
 
 
 def imported(goals, *answers):
-    memo = "\n".join([f"목표: {g}" for g in dict.fromkeys(goals) if g] + list(LINES))
+    # 목표가 없는 업무 줄은 목표 줄보다 위에 둡니다. 아래에 두면 그 목표가 채워집니다(#287).
+    lines = list(zip(goals, LINES, strict=True))
+    memo = "\n".join(
+        [line for goal, line in lines if not goal]
+        + [f"목표: {g}" for g in dict.fromkeys(goals) if g]
+        + [line for goal, line in lines if goal]
+    )
     cases = [case(i, goal) for i, goal in enumerate(goals)]
     s, sent = live({"cases": cases, "reject": False}, *answers)
     s.run(P[0], "import", memo)
@@ -523,3 +529,88 @@ def test_web_can_group_works():
         "pending_works",
     ):
         assert text in MAIN, text
+
+
+def test_ai_import_fills_missing_goal_from_the_goal_line():
+    cases = [case(0, GOAL), case(1), case(2, NAMES[2])]
+    s, _ = live({"cases": cases, "reject": False})
+    s.run(P[0], "import", "\n".join([f"올해 목표: {GOAL}", *LINES]))
+    assert titles(s, P[0]) == list(NAMES)
+    assert {x.goal_name for x in s.works(P[0])} == {GOAL}
+
+
+def test_ai_import_keeps_the_goal_the_ai_chose():
+    cases = [case(0, GOAL), case(1, "안내 개선"), case(2)]
+    s, _ = live({"cases": cases, "reject": False})
+    s.run(P[0], "import", "\n".join([f"목표: {GOAL}", *LINES[:2], "목표: 안내 개선", LINES[2]]))
+    assert titles(s, P[0]) == [NAMES[0]]
+    assert titles(s, P[1]) == [NAMES[1], NAMES[2]]
+
+
+TASKS = {
+    "안내문 정비": "- 안내문 정비: 제가 안내문을 새로 작성함",
+    "상자 보관": "- 상자 보관: 제가 빈 상자를 정리함",
+    "별자리 교실": "- 별자리 교실: 제가 별자리 교실을 안내함",
+}
+
+
+def linked(memo, **goals):
+    """AI가 업무마다 goals의 목표를 적었을 때 가져온 (업무명: 연결 목표)와 성과별 업무입니다."""
+    cases = [
+        dict.fromkeys(SplitCase.model_fields, "")
+        | {
+            "title": name,
+            "action": line.split(": ")[1],
+            "source_quote": line,
+            "goal_name": goals[name.replace(" ", "_")],
+        }
+        for name, line in TASKS.items()
+        if name.replace(" ", "_") in goals
+    ]
+    s, _ = live({"cases": cases, "reject": False})
+    s.run(P[0], "import", "\n".join(memo))
+    found = {s.r.experiences[i].title: s.r.experiences[i].goal_name for i in s.r.import_ids}
+    return found, [titles(s, k) for k in P]
+
+
+def test_goal_named_like_the_work_is_kept_when_the_memo_has_that_goal_line():
+    memo = ("목표: 안내문 정비", "목표: 행사 운영", TASKS["안내문 정비"], TASKS["별자리 교실"])
+    found, slots = linked(memo, 안내문_정비="안내문 정비", 별자리_교실="행사 운영")
+    assert found == {"안내문 정비": "안내문 정비", "별자리 교실": "행사 운영"}
+    assert slots == [["안내문 정비"], ["별자리 교실"]]
+
+
+@pytest.mark.parametrize("copied", ["", "상자 보관"], ids=["blank", "work-name"])
+@pytest.mark.parametrize(
+    "heading",
+    ["목표 외 업무", "목표 외 업무:", "[목표 외 업무]", "기타 업무", "2. 기타 업무", "2) 목표 외 업무"],
+)
+def test_work_under_an_off_goal_heading_gets_no_goal(heading, copied):
+    memo = ("올해 목표: 관람 안내 개선", TASKS["안내문 정비"], heading, TASKS["상자 보관"])
+    found, slots = linked(memo, 안내문_정비="", 상자_보관=copied)
+    assert found == {"안내문 정비": "관람 안내 개선", "상자 보관": ""}
+    assert slots == [["안내문 정비"], ["상자 보관"]]
+
+
+@pytest.mark.parametrize(
+    "goal_lines",
+    [
+        ("목표: 관람 안내 개선", "목표: 행사 운영"),
+        ("[목표 A] 관람 안내 개선", "[목표 B] 행사 운영"),
+    ],
+    ids=["labelled", "bracketed"],
+)
+def test_goals_listed_before_the_works_fill_nothing(goal_lines):
+    memo = (*goal_lines, *TASKS.values())
+    found, slots = linked(
+        memo, 안내문_정비="관람 안내 개선", 상자_보관="", 별자리_교실="행사 운영"
+    )
+    assert found == {"안내문 정비": "관람 안내 개선", "상자 보관": "", "별자리 교실": "행사 운영"}
+    # 목표가 빈 업무는 다른 업무와 묶지 않고 다음 성과에 둡니다.
+    assert slots == [["안내문 정비"], ["상자 보관"]]
+
+
+def test_work_name_copied_as_the_goal_is_replaced_by_the_goal_line():
+    memo = ("올해 목표: 관람 안내 개선", TASKS["상자 보관"])
+    found, _ = linked(memo, 상자_보관="상자 보관")
+    assert found == {"상자 보관": "관람 안내 개선"}

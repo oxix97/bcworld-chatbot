@@ -38,7 +38,14 @@ from ..domain.models import (
 from ..policies import completion, questions, safety
 from ..policies import evidence as evidence_policy
 from ..policies import shortfall as shortfall_policy
-from ..policies.ai_grounding import OTHERS_WORK, FactError, said_after, user_text
+from ..policies.ai_grounding import (
+    OTHERS_WORK,
+    FactError,
+    changed_without_correction,
+    said_after,
+    unnumbered,
+    user_text,
+)
 from ..policies.role_questions import explicit_lead_action, role_question
 from ..policies.writing import (
     contains_result,
@@ -1307,7 +1314,13 @@ class ReviewService:
             if op == "revise":
                 return self.change(k, "revise", t, "")
         if op == "chat":
-            if e.turns and e.turns[-1].message == t and not x.unread:
+            if (
+                e.turns
+                and e.turns[-1].message == t
+                and not x.unread
+                # 충돌을 물은 뒤에는 같은 말도 답입니다.
+                and not (x.conflict and self.ai.uses_user_text)
+            ):
                 return e.turns[-1].action
             if self.ai.uses_user_text:
                 # 앞서 반영하지 못한 답도 함께 보냅니다.
@@ -1316,21 +1329,30 @@ class ReviewService:
                     update={"said": [*x.said, *x.unread], "unread": []}
                 )
 
+                def extract() -> Experience:
+                    answer = self.ai.extract_evidence(
+                        known.model_copy(deep=True), heard, **self.stage_kw()
+                    )
+                    if not (known.conflict or answer.conflict) and changed_without_correction(
+                        known, answer, heard
+                    ):
+                        # AI가 충돌로 보지 않아도 어느 수치가 맞는지 먼저 묻습니다.
+                        return known.model_copy(deep=True, update={"conflict": True})
+                    return answer
+
                 def check_answer(answer: Experience) -> None:
                     if answer.conflict:
-                        # 어느 수치가 맞는지 모르는 답은 근거에 더하지 않습니다.
-                        said, unread = before.said, before.unread
+                        # 어느 수치가 맞는지 모르므로 수치를 적은 문장은 근거에 더하지 않습니다.
+                        said = before.said
+                        unread = list(
+                            dict.fromkeys(filter(None, [*before.unread, unnumbered(t)]))
+                        )
                     else:
-                        said = said_after(known, answer, t, downward=self.downward)
+                        said = said_after(before, answer, t, downward=self.downward)
                         unread = []
                     self._check_analysis(before, answer, said, unread)
 
-                x = self._ask(
-                    lambda: self.ai.extract_evidence(
-                        known.model_copy(deep=True), heard, **self.stage_kw()
-                    ),
-                    check_answer,
-                )
+                x = self._ask(extract, check_answer)
             else:
                 x = Experience.model_validate(
                     self.ai.extract_evidence(x, t, **self.stage_kw())

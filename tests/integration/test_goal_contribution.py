@@ -283,7 +283,7 @@ def test_overall_cannot_claim_goal_for_off_goal_work():
 
 
 @pytest.mark.parametrize(
-    "answer,expected", [("신청서 처리 개선", "신청서 처리 개선"), ("없는 목표", "")]
+    "answer,expected", [("신청서 처리 개선", "신청서 처리 개선"), ("없는 목표", "신청서 처리 개선")]
 )
 def test_ai_goal_from_memo_must_be_in_memo(answer, expected):
     memo = "목표: 신청서 처리 개선\n제가 가상 신청서를 대조해 누락 3건을 발견했습니다."

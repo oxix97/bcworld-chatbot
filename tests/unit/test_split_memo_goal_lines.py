@@ -2,7 +2,7 @@
 
 import pytest
 
-from review_chatbot.ai.splitter import split_memo_text
+from review_chatbot.ai.splitter import linked_goal, split_memo_text
 
 GOAL = "가상 안내원 채용 100명"
 WORK = "제가 가상 지원서 40건을 대조해 누락 3건을 찾음"
@@ -221,3 +221,60 @@ def test_goal_above_a_separate_shortfall_work_is_still_a_goal(above):
 def test_bracketed_goal_with_amount_is_a_goal():
     (case,) = cases("[목표 A] 가상 안내원 채용: 100명", f"- {WORK}")
     assert case.goal_name == "가상 안내원 채용: 100명"
+
+
+MEMO = """\
+가상 천문관 하반기 업무 기록
+올해 목표: 관람 안내 개선
+- 반납 기록 점검: 제가 반납 기록을 대조함
+  날짜가 빠진 기록 7건을 찾음
+- 안내문 정비: 제가 안내문을 새로 작성함
+[목표 B] 행사 운영
+- 상자 보관: 제가 빈 상자를 정리함
+- 별자리 교실: 제가 별자리 교실을 안내함
+  목표: 교실 만족도 개선
+"""
+
+
+@pytest.mark.parametrize(
+    ("quote", "goal"),
+    [
+        ("- 반납 기록 점검: 제가 반납 기록을 대조함", "관람 안내 개선"),
+        ("반납 기록 점검: 제가 반납 기록을 대조함\n날짜가 빠진 기록 7건을 찾음", "관람 안내 개선"),
+        ("제가 안내문을 새로 작성함", "관람 안내 개선"),
+        ("- 상자 보관: 제가 빈 상자를 정리함", "행사 운영"),
+        ("- 별자리 교실: 제가 별자리 교실을 안내함", "교실 만족도 개선"),
+        # 목표가 다른 두 업무를 한 번에 옮긴 답은 어느 목표인지 정할 수 없습니다.
+        ("제가 안내문을 새로 작성함\n- 상자 보관: 제가 빈 상자를 정리함", ""),
+        ("메모에 없는 문장", ""),
+    ],
+)
+def test_linked_goal_follows_the_goal_line(quote, goal):
+    assert linked_goal(MEMO, quote) == goal
+
+
+def test_linked_goal_is_empty_without_a_goal_line():
+    assert linked_goal(f"가상 업무 기록\n- {WORK}", f"- {WORK}") == ""
+
+
+def test_linked_goal_collapses_spaces_like_the_ai_goal():
+    assert linked_goal(f"목표: 관람  안내 개선\n- {WORK}", f"- {WORK}") == "관람 안내 개선"
+
+
+@pytest.mark.parametrize(
+    ("lines", "goal"),
+    [
+        # 업무 아래 들여 쓴 목표와 다음 목표 줄은 이어 적은 목표가 아닙니다.
+        (("- 가상 점검", "  목표: 교실 만족도 개선", "목표: 행사 운영", f"- {WORK}"), "행사 운영"),
+        (("올해 목표:", "목표: 행사 운영", f"- {WORK}"), "행사 운영"),
+        # '기타'로 시작해도 업무를 적은 줄은 제목이 아닙니다.
+        (("목표: 행사 운영", "- 기타 문의 40건을 처리함", f"- {WORK}"), "행사 운영"),
+        (("목표: 행사 운영", "- 기타 업무", f"- {WORK}"), ""),
+        (("목표: 행사 운영", "그 외 업무 (지원)", f"- {WORK}"), ""),
+        # 목표 외 제목 뒤에 새 목표 줄이 나오면 그 목표를 씁니다.
+        (("기타 업무", "- 가상 점검", "목표: 행사 운영", f"- {WORK}"), "행사 운영"),
+    ],
+    ids=["indented", "header", "work-line", "bulleted-heading", "note", "next-goal"],
+)
+def test_linked_goal_only_when_it_is_certain(lines, goal):
+    assert linked_goal("\n".join(lines), f"- {WORK}") == goal
