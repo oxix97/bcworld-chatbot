@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from review_chatbot.api import app
 from review_chatbot.domain.models import C, P
+from review_chatbot.policies import safety
 from review_chatbot.policies.shortfall import SEGMENT_LABELS
 
 URL = "/api/review"
@@ -213,3 +214,15 @@ def test_draft_segments_api_drives_labels_only_for_shortfall_drafts():
         URL, json={"key": C[0], "op": "grade", "text": "E", "source": ""}
     )
     assert bad.status_code == 400
+
+
+def test_fixed_requests_pass_the_input_screen():
+    table = block(MAIN_TSX, "const reviseOptions", "\n];")
+    labels = re.findall(r'label:\s*"([^"]+)"', table)
+    requests = re.findall(r'request:\s*"([^"]+)"', table)
+    assert labels == ["간결하게", "문장 다듬기", "결과를 앞에"]
+    assert len(requests) == len(labels)
+    for request in requests:
+        assert len(request) <= 200, request
+        for downward in (False, True):
+            assert tuple(safety.screen(request, downward=downward)) == (request, None, "")
