@@ -394,20 +394,29 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
 def reverted_value(before: Experience, after: Experience, heard: str, *, downward: bool = False) -> str:
     """앞선 답에서 정정한 수치가 앞의 정리에는 있었는데 새 정리에서 없어졌으면 그 수치입니다.
 
-    이번 답(heard)이 정정하거나 같은 단위의 수치를 말했으면 보지 않습니다."""
+    이번 답(heard)이 정정했으면 보지 않습니다. 같은 단위의 수치를 말했으면 앞의 정리에도 이번 답에도
+    없던 같은 단위의 수치가 새로 나왔을 때만 봅니다."""
     if _CORRECTING.search(heard):
         return ""
     old, new = (
         quantities(_values("\n".join(t for pair in _texts(x, downward=downward).values() for t in pair)))
         for x in (before, after)
     )
-    units = {q.unit for q in quantities(heard)}
+    told = quantities(heard)
+    units = {q.unit for q in told} - {q.unit for q in new if not _has(q, [*old, *told])}
     for answer in before.said[len(before.memo_units) + 1 :]:
         for sentence in map(_values, filter(_CORRECTING.search, _sentences(answer))):
             for q in quantities(sentence):
                 if q.unit not in units and _has(q, old) and not _has(q, new):
                     return sentence[q.start : q.end].strip()
     return ""
+
+
+def drop_advice(value: str) -> str:
+    """되돌아간 정정으로 막힌 수치를 빼는 방법입니다."""
+    last = value[-1]
+    coda = last in "013678" or ("가" <= last <= "힣" and (ord(last) - ord("가")) % 28)
+    return f"빼려면 ‘{value}{'은' if coda else '는'} 뺍니다’처럼 수치를 적어 주세요."
 
 
 def _written(x: Experience, texts: Texts) -> str:

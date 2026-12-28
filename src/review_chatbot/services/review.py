@@ -455,7 +455,8 @@ class ReviewService:
                 raise
             # 사용자의 답은 버리지 않고 초안만 그대로 둡니다(#231).
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
-            result = work._keep_answer(k, text.strip(), str(error))
+            reason = f"{error}. {error.advice}" if error.advice else str(error)
+            result = work._keep_answer(k, text.strip(), reason)
         self.notice = " ".join(filter(None, (self.notice, work.notice, guide)))
         self.r = work.r
         return result
@@ -835,7 +836,9 @@ class ReviewService:
         if x.memo_units:
             self._check_items(known)
             if value := goal_items.reverted_value(before, x, heard, downward=self.downward):
-                raise FactError(f"앞서 정정한 수치가 빠졌습니다: {value}")
+                error = FactError(f"앞서 정정한 수치가 빠졌습니다: {value}")
+                error.advice = goal_items.drop_advice(value)
+                raise error
         facts = user_text(known)
         self._check_facts(x, facts)
         a = x.analysis
@@ -1162,6 +1165,10 @@ class ReviewService:
                     e.proposal = proposal
                 elif revised and e.body:
                     e.body = safety.without_goal_claims(body, user_text(x), e.body)
+                if x.memo_units and e.body:
+                    # 적용하지 않은 제안도 남깁니다. 본문과 같아지면 제안이 아닙니다(#289).
+                    proposal = safety.without_goal_claims(proposal, user_text(x), "")
+                    e.proposal = proposal if proposal != e.body else ""
                 continue
             tail = added if e.body.endswith(added) else ""
             draft = self._without_goal_claims(
