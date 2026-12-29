@@ -140,7 +140,8 @@ export type Card = {
   actual_hint: string;
   choices: { value: string; label: string }[];
   notes: string[];
-  lines: ImportLine[];
+  // id는 review.lines의 줄입니다.
+  lines: (ImportLine & { id: string })[];
 };
 // 종합평가 반영 범위(#40): 종합 생성 전에는 null입니다.
 export type OverallScope = {

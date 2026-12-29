@@ -1,4 +1,5 @@
 import type { Data, EvaluationStage } from "../api";
+import { InputNotice } from "./InputNotice";
 import {
   fromOldScreen,
   gradeNote,
@@ -125,12 +126,7 @@ export function StartStep({
         </>
       )}
       <div className="goal-notice">
-        <p className="goal-text">
-          가상 사례만 입력하세요.{" "}
-          {data.provider !== "mock" && (
-            <>입력한 내용은 {data.provider_name || data.provider}에 전송됩니다.</>
-          )}
-        </p>
+        <InputNotice data={data} />
         <p className="goal-text">
           1시간 동안 쓰지 않으면 지워지니 필요한 글은 복사해 두세요. 실제
           평가로 제출되지 않습니다.

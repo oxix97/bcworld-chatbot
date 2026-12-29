@@ -39,3 +39,18 @@ export function refillAnalyses(queue: Queue, data: Data) {
   for (const key of data.pending_analysis ?? [])
     queue.push({ kind: "analyze", key, body: { op: "analyze" } });
 }
+
+// 앞의 요청이 성공했을 때만 다음 것을 보냅니다. 성공한 것은 sent로 하나씩 알립니다.
+export async function sendInOrder<T extends object>(
+  bodies: T[],
+  send: (body: T) => Promise<Data | undefined>,
+  sent?: (body: T) => void,
+): Promise<Data | undefined> {
+  let last: Data | undefined;
+  for (const body of bodies) {
+    last = await send(body);
+    if (!last) return undefined;
+    sent?.(body);
+  }
+  return last;
+}

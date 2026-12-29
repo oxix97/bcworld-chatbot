@@ -179,9 +179,176 @@
   background: none;
   color: #475569;
 }
+.goal-group,
+.goal-ask,
+.goal-field {
+  margin: 0 0 24px;
+}
+.goal-ask {
+  padding: 16px;
+  border: 1px solid #f3c98b;
+  border-radius: 8px;
+  background: #fffaf0;
+}
+.goal-group .goal-legend,
+.goal-ask .goal-legend {
+  margin: 0 0 8px;
+}
+.goal-goals,
+.goal-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.goal-goal {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.goal-goal-head,
+.goal-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.goal-goal-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.goal-goal-head .goal-plain {
+  padding: 2px 8px;
+}
+.goal-guess {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 0 32px;
+  color: #7a4300;
+}
+.goal-guess .goal-plain {
+  padding: 2px 8px;
+  color: var(--blue);
+}
+.goal-goal .goal-lines {
+  margin: 8px 0 0 32px;
+}
+.goal-line {
+  padding: 6px 0;
+}
+.goal-line-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.goal-line-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.goal-line .goal-plain {
+  padding: 4px 8px;
+}
+.goal-move {
+  width: 112px;
+  padding: 5px 8px;
+}
+.goal-line-form {
+  padding: 8px 0;
+}
+.goal-line-form .goal-field {
+  margin: 0;
+}
+.goal-add {
+  margin: 4px 0 0 32px;
+  padding: 4px 0;
+}
+.goal-goal .goal-line-form {
+  margin-left: 32px;
+}
+.goal-lines .goal-line-form {
+  margin-left: 0;
+}
+.goal-again {
+  padding-left: 0;
+}
+.goal-row .goal-plain {
+  padding: 4px 8px 4px 0;
+}
+.goal-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.goal-field {
+  display: block;
+}
+.goal-field .goal-legend {
+  display: block;
+  margin-bottom: 4px;
+}
+.goal-input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: white;
+  resize: vertical;
+}
+.goal-input:focus {
+  border-color: var(--blue);
+  outline: 1px solid var(--blue);
+}
+.goal-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 0 32px;
+}
+.goal-form .goal-field {
+  margin: 0;
+}
+.goal-form .goal-wide,
+.goal-form .goal-form-actions {
+  grid-column: 1 / -1;
+}
+.goal-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 8px;
+}
+.goal-second {
+  padding: 10px 14px;
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 600;
+}
+.goal-warning {
+  color: #9a3412;
+}
+.goal-guide {
+  margin: 16px 0 0;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #11182a;
+}
+.goal-copied {
+  color: #04754b;
+}
 .goal-step-button:focus-visible,
 .goal-primary:focus-visible,
 .goal-plain:focus-visible,
+.goal-second:focus-visible,
+.goal-move:focus-visible,
 .goal-summary:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
@@ -218,5 +385,22 @@
   }
   .goal-primary {
     flex: 1;
+  }
+  .goal-line {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .goal-line-tools {
+    justify-content: flex-end;
+  }
+  .goal-goal .goal-line-form,
+  .goal-add,
+  .goal-goal .goal-lines,
+  .goal-form,
+  .goal-guess {
+    margin-left: 0;
+  }
+  .goal-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
