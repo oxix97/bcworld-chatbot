@@ -4,16 +4,8 @@
 import { useSyncExternalStore } from "react";
 
 // 실제 AI를 부르는 명령만 잽니다.
-const LABELS: Record<string, string> = {
-  chat: "질문 답변",
-  import: "메모 정리",
-  analyze: "업무 분석",
-  feedback: "AI 피드백",
-  revise: "수정 요청",
-  overall: "종합평가",
-};
-const MAX_RECORDS = 5;
-type Timing = { label: string; start: number; end?: number; failed?: boolean };
+const TIMED = ["chat", "import", "analyze", "feedback", "revise", "overall"];
+type Timing = { start: number; end?: number; failed?: boolean };
 
 let state = { timings: [] as Timing[], now: 0 };
 const listeners = new Set<() => void>();
@@ -33,10 +25,10 @@ export async function timed<T>(
   body: object | undefined,
   send: () => Promise<T>,
 ): Promise<T> {
-  const label = LABELS[(body as { op?: string } | undefined)?.op ?? ""];
-  if (!label) return send();
-  const timing: Timing = { label, start: performance.now() };
-  update([timing, ...state.timings].slice(0, MAX_RECORDS));
+  if (!TIMED.includes((body as { op?: string } | undefined)?.op ?? ""))
+    return send();
+  const timing: Timing = { start: performance.now() };
+  update([...state.timings, timing]);
   const timer = setInterval(() => update(state.timings), 100);
   let failed = true;
   try {
@@ -50,19 +42,19 @@ export async function timed<T>(
   }
 }
 
+// 총 시간은 화면을 연 뒤 AI 답변을 기다린 시간을 모두 더한 값입니다.
 export function ResponseTime() {
   const { timings, now } = useSyncExternalStore(subscribe, snapshot, snapshot);
-  if (!timings.length) return null;
-  const [latest, ...previous] = timings.map(
-    ({ label, start, end, failed }) => {
-      const seconds = (((end ?? now) - start) / 1000).toFixed(1);
-      return `${label}${failed ? " 실패" : ""} ${seconds}초${end === undefined ? "…" : ""}`;
-    },
-  );
+  const latest = timings.at(-1);
+  if (!latest) return null;
+  const spent = ({ start, end = now }: Timing) => end - start;
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
+  const total = timings.reduce((sum, timing) => sum + spent(timing), 0);
+  const failed = latest.failed ? "실패 " : "";
+  const waiting = latest.end === undefined ? "…" : "";
   return (
     <div className="responseTime">
-      <div>{`⏱ ${latest}`}</div>
-      {previous.length > 0 && <div>{`이전: ${previous.join(" · ")}`}</div>}
+      {`⏱ ${failed}${seconds(spent(latest))}${waiting} · 총 ${seconds(total)}`}
     </div>
   );
 }
