@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createQueue, refillAnalyses, type Job } from "./queue";
+import { createQueue, refillAnalyses, sendInOrder, type Job } from "./queue";
 import { samples } from "./sample";
 
 const analyze = (key: string): Job => ({
@@ -83,4 +83,20 @@ it("보내는 함수가 바로 오류를 던져도 멈추지 않는다", async (
   queue.push(user("2"));
   await vi.waitFor(() => expect(queue.busy()).toBe(false));
   expect(run).toHaveBeenCalledTimes(2);
+});
+
+it("앞의 것만 성공하면 성공한 것만 알리고 멈춘다", async () => {
+  const [goals, sort, more] = [{ op: "goals_read" }, { op: "sort" }, { op: "x" }];
+  const send = vi.fn(async (body: object) =>
+    body === sort ? undefined : samples.goalsOnly,
+  );
+  const sent = vi.fn();
+  expect(await sendInOrder([goals, sort, more], send, sent)).toBeUndefined();
+  expect(sent.mock.calls).toEqual([[goals]]);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("모두 성공하면 마지막 응답을 돌려준다", async () => {
+  const send = async () => samples.toCheck;
+  expect(await sendInOrder([{}, {}], send)).toBe(samples.toCheck);
 });
