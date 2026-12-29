@@ -22,8 +22,10 @@ import {
   cardState,
   confirmButton,
   commentLabel,
+  currentQuestion,
   gradeNote,
   isConflicted,
+  keptTurn,
   LIST_KEY,
   MAX_LINE,
   nextCard,
@@ -66,7 +68,7 @@ export function CardStep({
   onLines: () => void;
   send: Send;
 }) {
-  const [fixing, fix] = useFixing();
+  const [fixing, fix] = useFixing(draft);
   const [typing, type] = useState(false);
 
   const { entries, goals = [] } = data.review;
@@ -90,11 +92,19 @@ export function CardStep({
       failed.has(cardKey) &&
       Boolean(data.pending_analysis?.includes(cardKey)));
   const askActual =
-    card.needs_actual && !draft.unknown && !conflict && !stuck && answering;
+    card.needs_actual &&
+    !draft.unknown &&
+    !keptTurn(item) &&
+    !conflict &&
+    !stuck &&
+    answering;
   const question = questionText(data, cardKey);
   const asking = Boolean(question) && !askActual && answering;
 
   const editing = draft.body !== undefined;
+  // 물을 것도 초안도 없으면 직접 적거나 이번에는 적지 않아야 카드가 끝납니다.
+  const blank =
+    answering && !item.body && !editing && !asking && !askActual && !stuck;
   const unsaved = isUnsaved(data, cardKey, draft);
   const dirty =
     unsaved ||
@@ -165,7 +175,9 @@ export function CardStep({
           })}
         </div>
       </div>
-      <h1 className="goal-title">{goal?.name ?? OFF_GOAL}</h1>
+      <h1 className="goal-title" tabIndex={-1}>
+        {goal?.name ?? OFF_GOAL}
+      </h1>
 
       {card.goal_text && (
         <p className="goal-target">
@@ -203,6 +215,7 @@ export function CardStep({
               <input
                 className="goal-input goal-number"
                 aria-label="실적 고치기"
+                autoFocus={typing}
                 inputMode="decimal"
                 maxLength={20}
                 value={actual}
@@ -349,11 +362,37 @@ export function CardStep({
           paused={paused}
           expired={expired}
           onSkip={
-            conflict ? undefined : () => void tools.command({ op: "skip" })
+            conflict || !currentQuestion(item)
+              ? undefined
+              : () => void tools.command({ op: "skip" })
           }
         />
       )}
 
+      {blank && (
+        <div className="goal-alert">
+          <p className="goal-text">
+            적은 내용만으로는 초안을 만들지 못했습니다. 직접 적거나 이번에는 적지 않을
+            수 있습니다.
+          </p>
+          <div className="goal-tools">
+            <button
+              className="goal-second"
+              disabled={paused}
+              onClick={() => tools.write({ body: "" })}
+            >
+              직접 적기
+            </button>
+            <button
+              className="goal-plain"
+              disabled={paused}
+              onClick={() => onSettle({ op: "leave" })}
+            >
+              이번에는 적지 않기
+            </button>
+          </div>
+        </div>
+      )}
       {hasContent && (item.body || editing) && (
         <div className="goal-draft">
           <DraftText

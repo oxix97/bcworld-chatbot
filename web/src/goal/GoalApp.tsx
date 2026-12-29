@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  joinNotice,
   request,
   RequestPending,
   SessionExpired,
@@ -8,14 +7,22 @@ import {
 } from "../api";
 import { CardStep } from "./CardStep";
 import { CompetencyStep } from "./CompetencyStep";
-import type { ChangeDraft, Chips, EntryDraft } from "./EntryParts";
+import {
+  unsentTexts,
+  type ChangeDraft,
+  type Chips,
+  type EntryDraft,
+} from "./EntryParts";
 import { FinishStep } from "./FinishStep";
 import { GoalsStep, type Body, type Drafts } from "./GoalsStep";
+import { useKeepFocus } from "./keepFocus";
 import {
+  addNotice,
   autoCommand,
   cardKeys,
   defaultChoice,
   isGoalsOnly,
+  isReplaced,
   isSettled,
   nextCard,
   reachable,
@@ -82,10 +89,14 @@ export function GoalApp({ chips }: { chips: Chips }) {
   const [writing, write] = useState<Record<string, EntryDraft>>({});
   const [opened, setOpened] = useState<string>();
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
+  // 다른 리뷰로 바뀌어 갈 곳이 없어진 글입니다.
+  const [rescued, rescue] = useState("");
   const latest = useRef<Data>(undefined);
   // 기다리는 동안 바뀔 수 있는 값입니다. 큐는 처음 만든 run을 계속 써서 상태를 보지 못합니다.
-  const now = useRef({ step: "start" as Step, failed, opened });
+  const now = useRef({ step: "start" as Step, failed, opened, unsent: "" });
+  now.current.unsent = unsentTexts(drafts, writing);
   const page = useRef<HTMLElement>(null);
+  useKeepFocus(page, busy);
   const answers = useRef(new Map<Job, (data?: Data) => void>());
   const [queue] = useState(() => createQueue(run));
 
@@ -108,7 +119,23 @@ export function GoalApp({ chips }: { chips: Chips }) {
       pending_analysis: toAnalyze(data, now.current.failed),
     });
   }
-  const tell = (text?: string) => msg((now) => joinNotice(now, text));
+  const tell = (text?: string) => msg((now) => addNotice(now, text));
+  // 다른 탭에서 새로 시작했습니다. 쓰던 글은 잃지 않게 따로 보여 주고 이 리뷰의 단계로 갑니다.
+  function moveToReplaced(next: Data) {
+    queue.dropAnalyses();
+    rescue(now.current.unsent);
+    write({});
+    draft(({ goals, work }) => ({ goals, work }));
+    choose(undefined);
+    mark("goals-only", false);
+    // 누르지 않은 명령이 다른 리뷰로 가지 않게 합니다. 화면에 버튼이 남습니다.
+    mark("linked", true);
+    mark("summarized", true);
+    go(stepOf(next));
+    msg(
+      "다른 탭에서 리뷰를 새로 시작해 여기서 쓰던 리뷰는 이어 쓸 수 없습니다. 지금 있는 리뷰를 보여 줍니다.",
+    );
+  }
   async function run(job: Job) {
     const answer = answers.current.get(job);
     answers.current.delete(job);
@@ -126,14 +153,24 @@ export function GoalApp({ chips }: { chips: Chips }) {
         source: "",
         ...body,
       });
+      const op = "op" in body ? body.op : "";
+      // 목표를 고치거나 지우는 명령은 목표를 모두 바꿀 수 있습니다.
+      const replaced =
+        !["reset", "goals", "goals_read"].includes(String(op)) &&
+        isReplaced(latest.current, next);
       store(next);
+      if (replaced) {
+        moveToReplaced(next);
+        answer?.();
+        return;
+      }
       tell(next.notice);
       if (job.kind === "analyze") {
         if (waits())
           fail((map) => map.set(key, "한 일을 끝까지 정리하지 못했습니다."));
       } else {
         // 실적을 고쳤으면 실패했던 카드도 다시 분석합니다.
-        if ("op" in body && body.op === "actual") fail((map) => map.delete(key));
+        if (op === "actual") fail((map) => map.delete(key));
         refill();
       }
       answer?.(next);
@@ -182,7 +219,9 @@ export function GoalApp({ chips }: { chips: Chips }) {
     window.scrollTo(0, 0);
     page.current?.focus();
   }
-  function go(next: Step) {
+  // 지난 안내는 지웁니다. 방금 보낸 명령의 안내를 들고 갈 때만 남깁니다.
+  function go(next: Step, keepNotice = false) {
+    if (!keepNotice) msg("");
     enter(next);
     top();
   }
@@ -245,7 +284,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     if (commands.length && !(await send(commands))) return;
     choose(chosen);
     mark("goals-only", chosen.goalsOnly);
-    go("goals");
+    go("goals", true);
   }
   async function reset() {
     if (!confirm("지금까지 쓴 내용이 모두 지워집니다. 새로 시작할까요?")) return;
@@ -257,6 +296,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     choose(undefined);
     draft(NO_DRAFTS);
     write({});
+    rescue("");
     go("start");
   }
 
@@ -266,15 +306,17 @@ export function GoalApp({ chips }: { chips: Chips }) {
     keepOpened(latest.current!.cards![key].goal_id);
     top();
   }
-  function next() {
+  function next(keepNotice = false) {
     const key = nextCard(latest.current!, cardKey);
     if (key) openCard(key);
-    else go("competencies");
+    else go("competencies", keepNotice);
   }
 
   const changeDraft = (id: string, change: Parameters<ChangeDraft>[0]) =>
     write((all) => ({ ...all, [id]: change(all[id] ?? {}) }));
 
+  // 카드가 없으면 목표부터 적어야 합니다.
+  const shown = step === "cards" && !cardKey ? "goals" : step;
   // 올해 목표 적기는 목표를 복사하면 끝납니다.
   const steps = reachable(data).filter(
     (name) => !goalsOnly || name === "start" || name === "goals",
@@ -288,8 +330,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
             <li className="goal-step" key={name}>
               <button
                 className="goal-step-button"
-                aria-current={name === step ? "step" : undefined}
-                disabled={busy || (name !== step && !steps.includes(name))}
+                aria-current={name === shown ? "step" : undefined}
+                disabled={busy || (name !== shown && !steps.includes(name))}
                 onClick={() => go(name)}
               >
                 <b className="goal-step-number">{index + 1}</b>
@@ -300,17 +342,32 @@ export function GoalApp({ chips }: { chips: Chips }) {
         </ol>
       </div>
       <main className="goal-page" ref={page} tabIndex={-1}>
-        {notice && (
-          <p className="goal-alert" role="alert">
-            {notice}
-          </p>
+        {(notice || busy) && (
+          <div className="goal-messages">
+            {notice && (
+              <p className="goal-alert" role="alert">
+                {notice}
+              </p>
+            )}
+            {busy && (
+              <p className="goal-status" role="status">
+                요청을 처리하고 있습니다…
+              </p>
+            )}
+          </div>
         )}
-        {busy && (
-          <p className="goal-status" role="status">
-            요청을 처리하고 있습니다…
-          </p>
+        {rescued && (
+          <div className="goal-alert">
+            <label className="goal-field">
+              보내지 않은 글입니다. 필요하면 골라서 복사해 두세요.
+              <textarea className="goal-input" rows={5} readOnly value={rescued} />
+            </label>
+            <button className="goal-second" onClick={() => rescue("")}>
+              지우기
+            </button>
+          </div>
         )}
-        {step === "start" ? (
+        {shown === "start" ? (
           <StartStep
             data={data}
             choice={chosen}
@@ -321,7 +378,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
             onContinue={() => go(stepOf(data))}
             onReset={reset}
           />
-        ) : step === "goals" ? (
+        ) : shown === "goals" ? (
           <GoalsStep
             data={data}
             goalsOnly={goalsOnly}
@@ -331,8 +388,12 @@ export function GoalApp({ chips }: { chips: Chips }) {
             onDraft={(changed) => draft((now) => ({ ...now, ...changed }))}
             send={send}
             onWrite={() => go("cards")}
+            onReview={() => {
+              choose({ ...chosen, goalsOnly: false });
+              mark("goals-only", false);
+            }}
           />
-        ) : step === "cards" && cardKey ? (
+        ) : shown === "cards" ? (
           <CardStep
             key={cardId}
             data={data}
@@ -351,13 +412,13 @@ export function GoalApp({ chips }: { chips: Chips }) {
             onSettle={async (body) => {
               const done = await send([body], undefined, cardKey);
               // 기다리는 동안 다른 카드로 옮겼으면 그대로 둡니다.
-              if (done && now.current.opened === cardId) next();
+              if (done && now.current.opened === cardId) next(true);
             }}
-            onNext={next}
+            onNext={() => next()}
             onLines={() => go("goals")}
             send={send}
           />
-        ) : step === "competencies" ? (
+        ) : shown === "competencies" ? (
           <CompetencyStep
             data={data}
             drafts={writing}
@@ -366,7 +427,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
             chips={chips}
             onDraft={changeDraft}
             onCards={() => go("cards")}
-            onFinish={() => go("finish")}
+            onFinish={(keepNotice) => go("finish", keepNotice)}
             send={send}
           />
         ) : (

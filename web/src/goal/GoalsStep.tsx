@@ -4,6 +4,8 @@ import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
 import {
   addLine,
+  askBeforeRemove,
+  askBeforeSort,
   editGoal,
   editLine,
   goalSummary,
@@ -34,7 +36,14 @@ export type Send = <T extends Body>(
   sent?: (body: T) => void,
   key?: string,
 ) => Promise<Data | undefined>;
-export type Drafts = { goals: string; work: string };
+// 보내지 않은 글입니다. 다른 단계에 다녀와도 남도록 GoalApp이 갖고 있습니다.
+export type Drafts = {
+  goals: string;
+  work: string;
+  reference?: string;
+  // 고치는 목표나 줄 하나입니다. 더하는 줄의 id는 +와 자리입니다.
+  fix?: { id: string; text?: string; goal?: Partial<Goal> };
+};
 
 const DIRECTIONS: Goal["direction"][] = ["이상", "초과", "이하", "미만"];
 const KINDS: Goal["kind"][] = ["도달할 값", "줄인 양", "늘린 양"];
@@ -97,22 +106,25 @@ export function PasteField({
 
 function GoalForm({
   goal,
+  changed,
   first,
   paused,
+  onChange,
   onSubmit,
   onUp,
   onRemove,
   onClose,
 }: {
   goal: Goal;
+  changed: Partial<Goal>;
   first: boolean;
   paused: boolean;
+  onChange: (changed: Partial<Goal>) => void;
   onSubmit: (changed: Partial<Goal>) => void;
   onUp: () => void;
   onRemove: () => void;
   onClose: () => void;
 }) {
-  const [changed, change] = useState<Partial<Goal>>({});
   const now = { ...goal, ...changed };
   return (
     <div className="goal-form">
@@ -127,8 +139,9 @@ function GoalForm({
             value={now[field]}
             maxLength={max}
             autoFocus={field === "name"}
+            readOnly={paused}
             onChange={(event) =>
-              change({ ...changed, [field]: event.target.value })
+              onChange({ ...changed, [field]: event.target.value })
             }
           />
         </label>
@@ -139,8 +152,9 @@ function GoalForm({
           <select
             className="goal-input"
             value={now[field]}
+            disabled={paused}
             onChange={(event) =>
-              change({ ...changed, [field]: event.target.value })
+              onChange({ ...changed, [field]: event.target.value })
             }
           >
             {options.map((option) => (
@@ -175,30 +189,31 @@ function GoalForm({
 
 function LineForm({
   label,
-  text = "",
+  text,
   paused,
+  onChange,
   onSubmit,
   onRemove,
   onClose,
 }: {
   label: string;
-  text?: string;
+  text: string;
   paused: boolean;
+  onChange: (text: string) => void;
   onSubmit: (text: string) => void;
   onRemove?: () => void;
   onClose: () => void;
 }) {
-  const [now, write] = useState(text);
   return (
     <div className="goal-line-form">
       <PasteField
         label={label}
-        value={now}
+        value={text}
         rows={2}
         limit={MAX_LINE}
         busy={paused}
         autoFocus
-        onChange={write}
+        onChange={onChange}
       />
       <div className="goal-form-actions">
         {onRemove && (
@@ -211,8 +226,8 @@ function LineForm({
         </button>
         <button
           className="goal-second"
-          disabled={paused || !now.trim() || now.length > MAX_LINE}
-          onClick={() => onSubmit(now.trim())}
+          disabled={paused || !text.trim() || text.length > MAX_LINE}
+          onClick={() => onSubmit(text.trim())}
         >
           반영
         </button>
@@ -228,7 +243,9 @@ function Lines({
   asking = false,
   paused,
   editing,
+  text,
   onEdit,
+  onText,
   onChange,
   onMove,
 }: {
@@ -238,7 +255,10 @@ function Lines({
   asking?: boolean;
   paused: boolean;
   editing: string;
+  // 고치던 글입니다. 아직 고치지 않았으면 없습니다.
+  text?: string;
   onEdit: (id: string) => void;
+  onText: (text: string) => void;
   onChange: (body: Body) => void;
   onMove: (body: Body) => void;
 }) {
@@ -259,8 +279,9 @@ function Lines({
           <li key={line.id}>
             <LineForm
               label={`${work} 고치기`}
-              text={line.text}
+              text={text ?? line.text}
               paused={paused}
+              onChange={onText}
               onSubmit={(text) => onChange(editLine(line.id, text))}
               onRemove={() => onChange(removeLine(line.id))}
               onClose={() => onEdit("")}
@@ -305,48 +326,53 @@ function Lines({
 }
 
 function FirstOpinion({
-  reference,
+  saved,
+  text,
+  unsent,
   paused,
+  onChange,
   onSend,
 }: {
-  reference: string;
+  saved: string;
+  text: string;
+  unsent: boolean;
   paused: boolean;
+  onChange: (text?: string) => void;
   onSend: (text: string) => Promise<unknown>;
 }) {
-  const [text, write] = useState(reference);
+  async function submit(sent: string) {
+    if (await onSend(sent)) onChange(undefined);
+  }
   return (
-    <details className="goal-scope">
+    <details className="goal-scope" open={unsent || undefined}>
       <summary className="goal-summary">
-        1차 의견 붙여넣기(참고용){reference && " · 넣었습니다"}
+        1차 의견 붙여넣기(참고용){saved && " · 넣었습니다"}
       </summary>
       <p className="goal-text">
         참고로만 보여 주며 초안의 근거로 쓰지 않습니다. 넣으면 평가 단계를 바꿀 수
         없습니다.
       </p>
-      <textarea
-        className="goal-input"
-        aria-label="1차 의견"
-        rows={3}
-        maxLength={MAX_TEXT}
+      <PasteField
+        label="1차 의견"
         value={text}
-        onChange={(event) => write(event.target.value)}
+        rows={3}
+        busy={paused}
+        onChange={onChange}
       />
       <div className="goal-form-actions">
-        {reference && (
+        {saved && (
           <button
             className="goal-plain"
             disabled={paused}
-            onClick={async () => {
-              if (await onSend("")) write("");
-            }}
+            onClick={() => void submit("")}
           >
             1차 의견 지우기
           </button>
         )}
         <button
           className="goal-second"
-          disabled={paused || !text.trim() || text.trim() === reference}
-          onClick={() => onSend(text.trim())}
+          disabled={paused || !unsent || !text.trim() || text.length > MAX_TEXT}
+          onClick={() => void submit(text.trim())}
         >
           1차 의견 넣기
         </button>
@@ -373,6 +399,7 @@ export function GoalsStep({
   onDraft,
   send,
   onWrite,
+  onReview,
 }: {
   data: Data;
   goalsOnly: boolean;
@@ -382,9 +409,9 @@ export function GoalsStep({
   onDraft: (changed: Partial<Drafts>) => void;
   send: Send;
   onWrite: () => void;
+  // 목표만 적다가 평가 쓰기로 바꿉니다.
+  onReview: () => void;
 }) {
-  // 고치는 목표나 줄의 id입니다. 적던 글이 사라지지 않게 한 번에 하나만 엽니다.
-  const [editing, edit] = useState("");
   const [adding, add] = useState(false);
   const [again, repeat] = useState(false);
   // 복사를 시도한 글입니다. 목표가 바뀌면 안내도 사라집니다.
@@ -405,6 +432,29 @@ export function GoalsStep({
   const goalsTitle = downward ? "피평가자의 목표" : "내 목표";
   const work = downward ? "확인한 일" : "한 일";
 
+  // 고치는 목표나 줄의 id입니다. 적던 글이 사라지지 않게 한 번에 하나만 엽니다.
+  // 그사이 없어진 것은 열 칸이 없으므로 다른 고치기를 막지 않습니다.
+  const { fix } = drafts;
+  const editable = [...goals, ...lines].map(({ id }) => id);
+  const editing =
+    fix && editable.includes(fix.id.replace(/^\+/, "")) ? fix.id : "";
+  const edit = (id: string) => onDraft({ fix: id ? { id } : undefined });
+  const saved = data.review.reference ?? "";
+  const reference = drafts.reference ?? saved;
+  const opinionUnsent = secondReview && reference.trim() !== saved.trim();
+  // 목표만 적는 화면에 적어 둔 목표가 있어 평가 쓰기로 넘어갈 수 있습니다.
+  const canReview = goalsOnly && goals.length > 0;
+  const goalsUnsent = Boolean(drafts.goals.trim() || editing);
+  const hint = [
+    editing && "고치던 내용을 반영하거나 취소해 주세요.",
+    opinionUnsent && "적던 1차 의견을 넣거나 지워 주세요.",
+    canReview &&
+      drafts.goals.trim() &&
+      "적던 목표를 정리하거나 지워 주세요.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   async function organize() {
     // 목표 없이 먼저 정리한 한 일은 목표를 적은 뒤 저절로 한 번 더 나눕니다.
     const sorted = drafts.goals.trim() ? resortText(data) : "";
@@ -415,9 +465,7 @@ export function GoalsStep({
     if (
       commands.some(({ op }) => op === "sort") &&
       sortReplacesText(data) &&
-      !confirm(
-        "확정했거나 직접 고친 글이 있습니다. 다시 정리하면 한 일이 새 글로 바뀌고, 그 글도 다시 확인해야 합니다. 정리할까요?",
-      )
+      !confirm(askBeforeSort(work))
     )
       return;
     // 성공한 칸만 비우고 접습니다. 실패한 칸의 글은 그대로 둡니다.
@@ -440,9 +488,7 @@ export function GoalsStep({
   function remove(goal: Goal) {
     if (
       hasText(data, goal.id) &&
-      !confirm(
-        `'${goal.name}' 목표로 쓴 글이 있습니다. 목표를 지우면 그 글도 지워지고, 한 일은 '어느 목표인지 확인해 주세요'로 돌아갑니다. 지울까요?`,
-      )
+      !confirm(askBeforeRemove(goal.name, work))
     )
       return;
     void change(removeGoal(goal.id));
@@ -452,14 +498,16 @@ export function GoalsStep({
     work,
     paused,
     editing,
+    text: fix?.text,
     onEdit: edit,
+    onText: (text: string) => onDraft({ fix: { id: editing, text } }),
     onChange: (body: Body) => void change(body),
     onMove: (body: Body) => void send([body]),
   };
 
   return (
     <section className="goal-card">
-      <h1 className="goal-title">
+      <h1 className="goal-title" tabIndex={-1}>
         {goalsOnly ? "올해 목표 적기" : "목표와 한 일"}
       </h1>
       {groups.ask.length > 0 && (
@@ -475,7 +523,7 @@ export function GoalsStep({
               <li className="goal-goal" key={goal.id}>
                 <div className="goal-goal-head">
                   <b className="goal-step-number">{index + 1}</b>
-                  <span className="goal-goal-name">
+                  <span className="goal-goal-name" tabIndex={-1}>
                     {goal.name}
                     <small className="goal-hint">
                       {[goalSummary(goal), goal.due].filter(Boolean).join(", ")}
@@ -495,8 +543,12 @@ export function GoalsStep({
                 {editing === goal.id ? (
                   <GoalForm
                     goal={goal}
+                    changed={fix?.goal ?? {}}
                     first={index === 0}
                     paused={paused}
+                    onChange={(changed) =>
+                      onDraft({ fix: { id: goal.id, goal: changed } })
+                    }
                     onSubmit={(changed) => void change(editGoal(goal.id, changed))}
                     onUp={() => void send([moveGoalUp(goal.id)])}
                     onRemove={() => remove(goal)}
@@ -523,7 +575,9 @@ export function GoalsStep({
                   (editing === `+${goal.id}` ? (
                     <LineForm
                       label={`${work} 더하기`}
+                      text={fix?.text ?? ""}
                       paused={paused}
+                      onChange={lineProps.onText}
                       onSubmit={(text) => void change(addLine(goal.id, text))}
                       onClose={() => edit("")}
                     />
@@ -574,7 +628,7 @@ export function GoalsStep({
           hint={
             goals.length
               ? undefined
-              : "목표를 모르면 맡은 업무 이름을 적어도 됩니다."
+              : `목표를 모르면 ${downward ? "피평가자가 " : ""}맡은 업무 이름을 적어도 됩니다.`
           }
           value={drafts.goals}
           rows={4}
@@ -582,6 +636,7 @@ export function GoalsStep({
             "한 줄에 하나씩, 5개까지 적어 주세요.\n예) 월 마감 처리 시간 3시간에서 2시간 이하로 줄이기"
           }
           busy={busy}
+          autoFocus={adding}
           onChange={(text) => onDraft({ goals: text })}
         />
       )}
@@ -601,6 +656,7 @@ export function GoalsStep({
               : "한 줄에 하나씩 적어 주세요.\n예) 점검표를 만들어 월 마감을 2.5시간에 끝냄"
           }
           busy={busy}
+          autoFocus={again}
           onChange={(text) => onDraft({ work: text })}
         />
       ) : (
@@ -624,8 +680,11 @@ export function GoalsStep({
       )}
       {secondReview && (
         <FirstOpinion
-          reference={data.review.reference ?? ""}
+          saved={saved}
+          text={reference}
+          unsent={opinionUnsent}
           paused={paused}
+          onChange={(text) => onDraft({ reference: text })}
           onSend={(text) => send([{ op: "reference", text }])}
         />
       )}
@@ -637,7 +696,7 @@ export function GoalsStep({
           </p>
         </div>
       )}
-      {goalsOnly && goals.length > 0 && (
+      {canReview && (
         <p className="goal-guide">
           목표는 1시간 동안 쓰지 않으면 지워집니다. 지금 복사해 두었다가 평가하는 날
           여기에 붙여넣으세요.
@@ -652,16 +711,26 @@ export function GoalsStep({
             목표를 복사했습니다.
           </span>
         )}
-        {editing && (
+        {hint && (
           <span className="goal-hint" role="status">
-            고치던 내용을 반영하거나 취소해 주세요.
+            {hint}
           </span>
+        )}
+        {canReview && (
+          <button
+            className="goal-plain"
+            disabled={paused || goalsUnsent}
+            onClick={onReview}
+          >
+            이 목표로 평가 쓰기
+          </button>
         )}
         <button
           className="goal-primary"
           disabled={
             primary.disabled ||
             Boolean(editing) ||
+            opinionUnsent ||
             (paused && primary.act !== "copy")
           }
           onClick={{ organize, write: onWrite, copy }[primary.act]}

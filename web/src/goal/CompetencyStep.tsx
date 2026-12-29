@@ -23,6 +23,7 @@ import {
   competencies,
   confirmable,
   confirmOp,
+  currentQuestion,
   evidenced,
   gradeNote,
   isConflicted,
@@ -69,7 +70,7 @@ function Competency({
   onDraft: ChangeDraft;
   send: Send;
 }) {
-  const [fixing, fix] = useFixing();
+  const [fixing, fix] = useFixing(draft);
   const [telling, tell] = useState(false);
   const item = data.review.entries[name];
   const state = cardState(data, name, NOT_FAILED);
@@ -100,7 +101,7 @@ function Competency({
         draft={draft}
         tools={tools}
         expired={expired}
-            paused={paused}
+        paused={paused}
         fixing={fixing}
       />
       <div className="goal-tools">
@@ -131,7 +132,9 @@ function Competency({
   return (
     <li className="goal-skill">
       <div className="goal-skill-head">
-        <h2 className="goal-skill-name">{name}</h2>
+        <h2 className="goal-skill-name" tabIndex={-1}>
+          {name}
+        </h2>
         <StateBadge state={state} />
         {state !== "skipped" && (
           <small className="goal-hint">{evidenceText(data, name)}</small>
@@ -169,7 +172,9 @@ function Competency({
       </div>
       {state === "recheck" && !item.proposal && (
         <p className="goal-warning goal-text">
-          근거로 쓴 성과가 바뀌었습니다. 글이 맞는지 다시 확인해 주세요.
+          {item.edited
+            ? "글을 고쳤습니다. 다시 확정해 주세요."
+            : "근거로 쓴 성과가 바뀌었습니다. 글이 맞는지 다시 확인해 주세요."}
         </p>
       )}
       {question && (
@@ -177,7 +182,7 @@ function Competency({
           {...box}
           label={question}
           onSkip={
-            isConflicted(data, name)
+            isConflicted(data, name) || !currentQuestion(item)
               ? undefined
               : () => void tools.command({ op: "skip" })
           }
@@ -225,7 +230,8 @@ export function CompetencyStep({
   chips: Chips;
   onDraft: (key: string, change: Parameters<ChangeDraft>[0]) => void;
   onCards: () => void;
-  onFinish: () => void;
+  // 방금 확정하고 가면 그 응답의 안내를 지우지 않습니다.
+  onFinish: (keepNotice?: boolean) => void;
   send: Send;
 }) {
   const names = competencies(data);
@@ -250,7 +256,7 @@ export function CompetencyStep({
       undefined,
       ALL_COMPETENCIES,
     );
-    if (done && settledAll(done, names)) onFinish();
+    if (done && settledAll(done, names)) onFinish(true);
   }
   const link = () => void send([linkCommand(data)], undefined, ALL_COMPETENCIES);
   const linkLabel = `근거를 찾은 ${waiting.length}개 초안 만들기`;
@@ -258,7 +264,7 @@ export function CompetencyStep({
   let primary = {
     label: "종합으로",
     disabled: !reachable(data).includes("finish"),
-    act: onFinish,
+    act: () => onFinish(),
   };
   if (drafted.length)
     primary = {
@@ -271,7 +277,9 @@ export function CompetencyStep({
 
   return (
     <section className="goal-card">
-      <h1 className="goal-title">역량 {names.length}개</h1>
+      <h1 className="goal-title" tabIndex={-1}>
+        역량 {names.length}개
+      </h1>
       {found > 0 && (
         <p className="goal-text">{found}개는 성과에서 근거를 찾았습니다.</p>
       )}

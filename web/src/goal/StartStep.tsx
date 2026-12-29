@@ -73,7 +73,9 @@ export function StartStep({
   const paused = busy || expired;
   return (
     <section className="goal-card">
-      <h1 className="goal-title">성과리뷰 작성 지원</h1>
+      <h1 className="goal-title" tabIndex={-1}>
+        성과리뷰 작성 지원
+      </h1>
       {writing ? (
         <p className="goal-text">
           {old

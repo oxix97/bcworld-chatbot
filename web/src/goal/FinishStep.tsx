@@ -53,7 +53,6 @@ export function FinishStep({
   onGo: (key: string) => void;
   send: Send;
 }) {
-  const [fixing, fix] = useFixing();
   // 복사를 시도한 글입니다. 항목 이름이 없으면 전체입니다. 글이 바뀌면 안내도 사라집니다.
   const [copied, setCopied] = useState({ key: "", text: "", ok: false });
 
@@ -63,6 +62,7 @@ export function FinishStep({
   const paused = busy || expired;
   const overall = entries[OVERALL];
   const draft = drafts[OVERALL] ?? {};
+  const [fixing, fix] = useFixing(draft);
   const tools = entryTools(
     OVERALL,
     draft,
@@ -95,7 +95,9 @@ export function FinishStep({
 
   return (
     <section className="goal-card">
-      <h1 className="goal-title">종합과 복사</h1>
+      <h1 className="goal-title" tabIndex={-1}>
+        종합과 복사
+      </h1>
       <p className="goal-text">
         이 글은 실제 평가로 제출되지 않습니다. 1시간 동안 쓰지 않으면 지워지니
         복사해 두세요.
@@ -112,7 +114,9 @@ export function FinishStep({
         return (
           <article className="goal-entry" key={key}>
             <div className="goal-skill-head">
-              <h2 className="goal-skill-name">{key}</h2>
+              <h2 className="goal-skill-name" tabIndex={-1}>
+                {key}
+              </h2>
               <StateBadge state={state} />
               <span className="goal-skill-act">
                 {tried(key, text) && copied.ok && (
@@ -120,7 +124,7 @@ export function FinishStep({
                     복사했습니다.
                   </small>
                 )}
-                {key !== OVERALL && !isSettled(item) && (
+                {key !== OVERALL && (state === "skipped" || !isSettled(item)) && (
                   <button
                     className="goal-second"
                     disabled={busy}
@@ -172,7 +176,7 @@ export function FinishStep({
                       draft={draft}
                       tools={tools}
                       expired={expired}
-            paused={paused}
+                      paused={paused}
                       locked={stale}
                       fixing={fixing}
                     />

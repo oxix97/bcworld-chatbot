@@ -40,6 +40,8 @@ export function ReviseRequest({
   missing,
   unsaved,
   disabled,
+  typed,
+  onType,
   onRevise,
   onApply,
   onKeep,
@@ -49,12 +51,17 @@ export function ReviseRequest({
   missing?: string[];
   unsaved: boolean;
   disabled: boolean;
+  // 화면을 떠나도 적던 요청을 남기려면 밖에서 갖고 있습니다.
+  typed?: string;
+  onType?: (text: string) => void;
   // 응답의 제안입니다. 실패하면 undefined입니다.
   onRevise: (request: string) => Promise<string | undefined>;
   onApply: () => void;
   onKeep: () => void;
 }) {
-  const [text, setText] = useState("");
+  const [own, setOwn] = useState("");
+  const text = typed ?? own;
+  const setText = onType ?? setOwn;
   const [waiting, setWaiting] = useState("");
   const [proposedBy, setProposedBy] = useState("");
   async function ask(label: string, request: string) {

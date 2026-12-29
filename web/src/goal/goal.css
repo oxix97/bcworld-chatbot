@@ -92,6 +92,14 @@
   background: #fffaf0;
   color: #7a4300;
 }
+/* 긴 화면의 아래 버튼을 눌러도 보이도록 단계 표시줄 밑에 붙어 있습니다. */
+.goal-messages {
+  position: sticky;
+  top: 61px;
+  z-index: 1;
+  max-height: 40dvh;
+  overflow: auto;
+}
 .goal-choices {
   display: flex;
   flex-wrap: wrap;

@@ -1,5 +1,12 @@
 // 화면의 계산은 모두 여기 두고 컴포넌트는 그리기만 합니다.
-import type { Data, Entry, EvaluationStage, Goal, WorkLine } from "../api";
+import {
+  joinNotice,
+  type Data,
+  type Entry,
+  type EvaluationStage,
+  type Goal,
+  type WorkLine,
+} from "../api";
 
 export const OVERALL = "종합평가";
 export const OFF_GOAL = "목표 외 업무";
@@ -53,6 +60,16 @@ export const performances = (data: Data) =>
   Object.keys(data.review.entries).filter(
     (key) => key !== OVERALL && !(key in data.criteria.active),
   );
+
+// 쓰던 목표가 하나도 없으면 다른 탭에서 새로 시작한 리뷰입니다. 서버는 리뷰의 번호를 주지 않습니다.
+export function isReplaced(before: Data | undefined, after: Data): boolean {
+  const had = before?.review.goals ?? [];
+  const ids = new Set(after.review.goals?.map(({ id }) => id));
+  return had.length > 0 && !had.some(({ id }) => ids.has(id));
+}
+// 같은 안내가 거듭 오면 한 번만 보여 줍니다.
+export const addNotice = (now: string, text?: string) =>
+  text && now.includes(text) ? now : joinNotice(now, text);
 
 // 새로고침했을 때 돌아갈 단계입니다.
 export function stepOf(data: Data): Step {
@@ -119,7 +136,7 @@ export type StartChoice = {
 };
 // kept는 새로고침하기 전에 '올해 목표 적기'를 골랐는지입니다. 서버는 이 선택을 모릅니다.
 export const defaultChoice = (data: Data, kept = false): StartChoice => ({
-  goalsOnly: stageOf(data) === SELF_STAGE && (kept || !started(data)),
+  goalsOnly: stageOf(data) === SELF_STAGE && kept,
   role: roleOf(data),
   stage: stageOf(data),
 });
@@ -249,6 +266,10 @@ export const sortReplacesText = (data: Data) =>
     const { status, edited } = data.review.entries[key];
     return status === "CONFIRMED" || status === "NEEDS_REVIEW" || edited;
   });
+export const askBeforeSort = (work: string) =>
+  `확정했거나 직접 고친 글이 있습니다. 다시 정리하면 ${work}이 새 글로 바뀌고, 그 글도 다시 확인해야 합니다. 정리할까요?`;
+export const askBeforeRemove = (name: string, work: string) =>
+  `'${name}' 목표로 쓴 글이 있습니다. 목표를 지우면 그 글도 지워지고, ${work}은 '어느 목표인지 확인해 주세요'로 돌아갑니다. 지울까요?`;
 // 이 목표로 쓴 글이 있는지입니다. 지우기 전에 묻습니다.
 export const hasText = (data: Data, goalId: string) =>
   Object.entries(data.cards ?? {}).some(
@@ -275,24 +296,51 @@ export const toAnalyze = (data: Data, failed: Failed) =>
     (key) => cardState(data, key, failed) === "analyzing",
   );
 
+// 서버가 답을 받았지만 초안에 반영하지 못했을 때 남기는 말의 앞부분입니다(services/review.py).
+export const KEPT_REPLY =
+  "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. ";
+type Turn = Entry["turns"][number];
+const isKept = (turn?: Turn) => Boolean(turn?.reply.startsWith(KEPT_REPLY));
+// 반영하지 못한 답입니다. 다시 적을 때까지 보여 줍니다.
+export const keptTurn = ({ turns }: Entry) =>
+  isKept(turns.at(-1)) ? turns.at(-1) : undefined;
+// 반영하지 못한 답을 건너뛴 마지막 대화입니다. 물었던 질문은 그대로 남아 있습니다.
+const lastTurn = (turns: Turn[]) => turns.filter((turn) => !isKept(turn)).at(-1);
 export const currentQuestion = ({ turns }: Entry): string => {
-  const last = turns.at(-1);
+  const last = lastTurn(turns);
   return last?.action === "ASK" ? last.reply : "";
 };
 // 지금 답할 질문입니다. 수치가 충돌했으면 그 안내가 먼저입니다.
 export function questionText(data: Data, key: string): string {
   const item = data.review.entries[key];
-  if (!isConflicted(data, key)) return currentQuestion(item);
-  const last = item.turns.at(-1);
+  if (!isConflicted(data, key))
+    return (
+      currentQuestion(item) || (keptTurn(item) ? "내용을 다시 적어 주세요." : "")
+    );
+  const last = lastTurn(item.turns);
   return last?.action === "PARTIAL"
     ? last.reply
     : "수치가 서로 맞지 않습니다. 맞는 값을 적어 주세요.";
+}
+// 지금 질문이 무엇을 묻는지입니다. 이것으로 답 예시를 고릅니다.
+// asked는 한 경험을 쓰는 성과와 역량이 함께 쌓아서 마지막 것이 이 항목의 질문이 아닐 수 있습니다.
+export function askedTopic(data: Data, key: string): string {
+  const { source, turns } = data.review.entries[key];
+  const asked = data.review.experiences[source]?.asked ?? [];
+  const asks = turns.filter(({ action }) => action === "ASK").length;
+  // 이 역량에서 한 번만 물었고 역량을 물은 기록이 있으면 그 질문입니다.
+  if (asks === 1 && key in data.criteria.active && asked.includes(key)) return key;
+  return (
+    asked
+      .filter((topic) => topic === key || !(topic in data.criteria.active))
+      .at(-1) ?? key
+  );
 }
 // 사용자가 적은 말이 아니라 앱이 대화에 남기는 이름입니다.
 const NOT_ANSWERS = ["건너뛰기", "업무 분석"];
 export const answered = ({ turns }: Entry) =>
   turns.flatMap(({ message }, index) => {
-    const before = turns[index - 1];
+    const before = lastTurn(turns.slice(0, index));
     return before &&
       ["ASK", "PARTIAL"].includes(before.action) &&
       !NOT_ANSWERS.includes(message)

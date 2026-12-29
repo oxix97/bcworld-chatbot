@@ -2,11 +2,13 @@
 import { useState } from "react";
 import grades from "../../../data/grades.json";
 import { resultCanLead, type Data } from "../api";
-import { PasteField, type Body, type Send } from "./GoalsStep";
+import { PasteField, type Body, type Drafts, type Send } from "./GoalsStep";
 import {
   answered,
+  askedTopic,
   competencies,
   isConflicted,
+  keptTurn,
   MAX_TEXT,
   sourceOf,
   type CardState,
@@ -19,6 +21,8 @@ export type EntryDraft = {
   work?: string;
   actual?: string;
   body?: string;
+  // AI에게 고쳐 달라고 적던 말입니다.
+  revise?: string;
   // 실적을 모른다고 했습니다.
   unknown?: boolean;
 };
@@ -67,6 +71,25 @@ export function UnsentHint() {
     </span>
   );
 }
+
+// 다른 리뷰로 바뀌어 갈 곳이 없어진, 보내지 않은 글입니다. 정리하기 전의 글은 제 칸에 남습니다.
+export const unsentTexts = (
+  { reference, fix }: Drafts,
+  writing: Record<string, EntryDraft>,
+) =>
+  [
+    reference,
+    fix?.text,
+    fix?.goal?.name,
+    ...Object.values(writing).flatMap(({ answer, work, body, revise }) => [
+      answer,
+      work,
+      body,
+      revise,
+    ]),
+  ]
+    .filter((text) => text?.trim())
+    .join("\n\n");
 
 // 고치던 글이 지금 글과 다릅니다.
 export const isUnsaved = (data: Data, key: string, draft: EntryDraft = {}) =>
@@ -123,12 +146,10 @@ export function QuestionBox({
 }) {
   const item = data.review.entries[entryKey];
   const answers = answered(item);
-  const asked = data.review.experiences[item.source]?.asked.at(-1) ?? "";
-  // 역량 여럿이 한 경험을 함께 쓰므로 다른 역량을 물은 기록은 보지 않습니다.
-  const topic = competencies(data).includes(asked) || !asked ? entryKey : asked;
+  const kept = keptTurn(item);
   const examples = isConflicted(data, entryKey)
     ? []
-    : (chips[topic] ?? chips.default);
+    : (chips[askedTopic(data, entryKey)] ?? chips.default);
   const answer = draft.answer ?? "";
   return (
     <div className="goal-question">
@@ -146,6 +167,12 @@ export function QuestionBox({
             ))}
           </dl>
         </details>
+      )}
+      {kept && (
+        <div className="goal-alert">
+          <p className="goal-text">{kept.reply}</p>
+          <p className="goal-text goal-answer">보낸 답: {kept.message}</p>
+        </div>
       )}
       <PasteField
         label={label}
@@ -280,6 +307,8 @@ export function DraftText({
                 resultCanLead([work], card?.outcome === "미달", card?.lines)),
           )}
           unsaved={unsaved}
+          typed={draft.revise ?? ""}
+          onType={(text) => tools.write({ revise: text })}
           disabled={paused || locked}
           onRevise={async (text) =>
             (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
@@ -302,7 +331,9 @@ export function DraftText({
 }
 
 export type Fixing = "" | "menu" | "revise";
-export const useFixing = () => useState<Fixing>("");
+// 적던 AI 수정 요청이 있으면 다시 들어왔을 때 열어 둡니다.
+export const useFixing = ({ revise }: EntryDraft) =>
+  useState<Fixing>(revise ? "revise" : "");
 export function FixButtons({
   item,
   draft,

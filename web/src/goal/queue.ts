@@ -28,7 +28,6 @@ export function createQueue(run: (job: Job) => Promise<void>) {
     dropAnalyses() {
       waiting = waiting.filter(({ kind }) => kind === "user");
     },
-    busy: () => running,
   };
 }
 export type Queue = ReturnType<typeof createQueue>;
