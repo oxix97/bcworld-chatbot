@@ -38,8 +38,11 @@ const subscribe = (listener: () => void) => {
   };
 };
 const snapshot = () => state;
+// 다른 탭에서 새 리뷰를 시작하면 누적값이 줄어 늘어난 만큼을 알 수 없습니다.
 const increase = (after?: number, before?: number) =>
-  after === undefined || before === undefined ? undefined : after - before;
+  after === undefined || before === undefined || after < before
+    ? undefined
+    : after - before;
 
 export async function timed<T>(
   body: object | undefined,

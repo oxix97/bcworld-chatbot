@@ -657,8 +657,10 @@ hr {
 [aria-busy="true"] .responseTime {
   pointer-events: auto;
 }
+/* 넓은 화면에서도 버튼 바로 아래에 붙고, 왼쪽 여백이 남은 폭을 채워 늘 아랫줄에 놓입니다. */
 .responseTimeTable {
-  width: 100%;
+  width: min(100%, 640px);
+  margin-left: calc(100% - min(100%, 640px));
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
