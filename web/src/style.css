@@ -639,6 +639,17 @@ hr {
 [aria-busy="true"] .provider[role="status"] {
   border-bottom: 2px solid var(--blue);
 }
+/* responseTime: 임시 응답 시간 표시(#309) */
+.provider:has(.responseTime) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.responseTime {
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .tracker {
   margin: 16px 2px 0;
   padding: 12px;
