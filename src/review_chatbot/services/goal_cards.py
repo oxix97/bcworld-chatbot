@@ -339,7 +339,7 @@ def _put_lines(
     quotes = [unit.quote for unit in x.memo_units]
     if texts == quotes and (not quotes or x.said[len(quotes)] == periods):
         return
-    # 답으로 정정한 줄은 고친 글 그대로 둡니다.
+    # said는 줄, 기간, 답의 순서입니다. 답으로 정정한 줄은 고친 글 그대로 둡니다.
     said = dict(zip(quotes, x.said, strict=False))
     answers = x.said[len(quotes) + 1 :] if quotes else x.said
     if x.short_number:

@@ -732,9 +732,8 @@ class ReviewService:
             # 빈 성과가 있으면 자리가 모자라서 빠진 것이 아닙니다.
             full = all(self.works(p) for p in self.r.slots)
             reason = f"성과는 {len(self.r.slots)}개까지 쓸 수 있어 " if full else ""
-            notices.append(
-                f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {goal_items.listed(unused)}."
-            )
+            names = goal_items.listed(unused)
+            notices.append(f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {names}.")
         if lines := unused_lines(sent, quotes):
             notices.append(f"업무로 정리하지 못한 줄 {len(lines)}건: {goal_items.listed(lines)}.")
         return " ".join(notices)
@@ -940,7 +939,8 @@ class ReviewService:
 
     def _analyze_import(self, k: str, exp_id: str = "") -> None:
         waiting = [x.id for x in self.works(k) if x.id in self.pending_works()]
-        if exp_id and not any(x.id == exp_id and self._is_pasted(x) for x in self.r.experiences.values()):
+        named = self.r.experiences.get(exp_id)
+        if exp_id and not (named and self._is_pasted(named)):
             raise ValueError("분류된 업무를 찾을 수 없습니다.")
         if not waiting or (exp_id and exp_id not in waiting):
             return

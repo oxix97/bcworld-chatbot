@@ -364,9 +364,8 @@ def _merge(same: list[_Section]) -> GoalSection:
         for work in s.works:
             if own := s.periods - shared - ai_grounding.periods(work.lines[0]):
                 work.lines[0] = f"{' '.join(sorted(own))} {work.lines[0]}"
-    return GoalSection(
-        same[0].name, [memo_unit("\n".join(w.lines)) for s in same for w in s.works], " ".join(sorted(shared))
-    )
+    units = [memo_unit("\n".join(w.lines)) for s in same for w in s.works]
+    return GoalSection(same[0].name, units, " ".join(sorted(shared)))
 
 
 def unused_lines(text: str, quotes: list[str]) -> list[str]:
@@ -489,11 +488,12 @@ def work_parts(text: str, known: Collection[str] = ()) -> list[WorkPart]:
         ):
             # 이름표 없이 목표 이름만 적은 소제목입니다.
             name, body = plain, ""
-        is_target = bool(name and not is_known) and (
-            _is_number_goal(line, name or "", below)
-            or bool(work)
-            and _is_inline_goal(line, below, bulleted or bool(re.search(r"\d", name or "")))
-        )
+        is_target = False
+        if name and not is_known:
+            is_target = _is_number_goal(line, name, below) or (
+                work is not None
+                and _is_inline_goal(line, below, bulleted or bool(re.search(r"\d", name)))
+            )
         if is_target:
             # '목표: 50명'은 새 목표가 아니라 바로 위 업무의 내용입니다.
             name, body = None, line
@@ -508,8 +508,10 @@ def work_parts(text: str, known: Collection[str] = ()) -> list[WorkPart]:
                 continue
             above_goals = False
             work, span = None, outer
-            goal, own = name, _goal_periods(line) | group
-            if not name:
+            goal = name
+            if name:
+                own = _goal_periods(line) | group
+            else:
                 group = own = _goal_periods(line)
                 add(plain, is_work=False)
             if not body:
@@ -531,6 +533,7 @@ def work_parts(text: str, known: Collection[str] = ()) -> list[WorkPart]:
             before = outer.periods if outer else set()
             span = _Span(heading[1], _next_periods(before, heading[1]), indent, part)
             kind = _PERIOD_KIND_RE.search(heading[1])
+            # 목표 위, 목표 줄 바로 위, 앞 소제목과 단위(분기, 반기, 월)가 같은 소제목은 다음 목표에도 이어집니다.
             if (
                 not goal
                 or _split_line(below)[0] is not None
@@ -561,7 +564,8 @@ def work_parts(text: str, known: Collection[str] = ()) -> list[WorkPart]:
         if work and joins and len(work.text) + len(body) < LINE_TEXT_MAX:
             work.text += f"\n{body}"
             continue
-        if span:
+        # 앞에 붙이면 한 줄의 한도를 넘는 긴 줄에는 기간을 periods에만 둡니다.
+        if span and len(span.name) + len(plain) < LINE_TEXT_MAX:
             named = ai_grounding.periods(span.name)
             if not named or not named <= ai_grounding.periods(plain):
                 plain = f"{span.name} {plain}"
@@ -570,6 +574,7 @@ def work_parts(text: str, known: Collection[str] = ()) -> list[WorkPart]:
         work = add(plain, is_work=not _is_non_work(body))
         work_indent, work_bulleted = indent, bool(_BULLET_RE.match(body))
 
-    parts = [part for part in parts if not any(part is heading for heading in joined_headings)]
+    # 내용이 같은 다른 항목까지 빠지지 않게 ==이 아니라 is로 견줍니다.
+    parts = [part for part in parts if not any(part is joined for joined in joined_headings)]
     with_lines = {part.goal for part in parts if part.text}
     return [part for part in parts if part.text or part.goal not in with_lines]
