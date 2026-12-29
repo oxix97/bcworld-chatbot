@@ -97,7 +97,12 @@ export function GoalApp({ chips }: { chips: Chips }) {
   now.current.unsent = unsentTexts(drafts, writing);
   const page = useRef<HTMLElement>(null);
   useKeepFocus(page, busy);
-  const answers = useRef(new Map<Job, (data?: Data) => void>());
+  const answers = useRef(
+    new Map<
+      Job,
+      { done: (data?: Data) => void; refuse?: (reason: string) => void }
+    >(),
+  );
   const [queue] = useState(() => createQueue(run));
 
   function store(next: Data) {
@@ -163,7 +168,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
       store(next);
       if (replaced) {
         moveToReplaced(next);
-        answer?.();
+        answer?.done();
         return;
       }
       tell(next.notice);
@@ -175,7 +180,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
         if (op === "actual") fail((map) => map.delete(key));
         refill();
       }
-      answer?.(next);
+      answer?.done(next);
     } catch (err) {
       if (err instanceof SessionExpired) {
         expire(true);
@@ -185,8 +190,9 @@ export function GoalApp({ chips }: { chips: Chips }) {
         fail((map) => map.set(key, (err as Error).message));
         return;
       }
-      tell((err as Error).message);
-      answer?.();
+      const refuse = err instanceof SessionExpired ? undefined : answer?.refuse;
+      (refuse ?? tell)((err as Error).message);
+      answer?.done();
     }
   }
   // 사용자의 요청을 차례로 보냅니다. 실패하면 안내를 띄우고 멈추고 undefined를 돌려줍니다.
@@ -194,22 +200,24 @@ export function GoalApp({ chips }: { chips: Chips }) {
     bodies: T[],
     sent?: (body: T) => void,
     key?: string,
+    refuse?: (reason: string) => void,
   ): Promise<Data | undefined> {
     msg("");
-    return deliver(bodies, sent, key);
+    return deliver(bodies, sent, key, refuse);
   }
   async function deliver<T extends Body>(
     bodies: T[],
     sent?: (body: T) => void,
     key = LIST_KEY,
+    refuse?: (reason: string) => void,
   ): Promise<Data | undefined> {
     lock(true);
     const last = await sendInOrder(
       bodies,
       (body) =>
-        new Promise<Data | undefined>((answer) => {
+        new Promise<Data | undefined>((done) => {
           const job: Job = { kind: "user", key, body };
-          answers.current.set(job, answer);
+          answers.current.set(job, { done, refuse });
           queue.push(job);
         }),
       sent,

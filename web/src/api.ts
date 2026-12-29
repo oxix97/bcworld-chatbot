@@ -119,7 +119,7 @@ export type Goal = {
   target: string;
   unit: string;
   direction: Direction;
-  // 원문에 방향이 없어 짐작했습니다.
+  // 확인 요청입니다. 방향을 짐작했거나 목표값을 확인하지 못했습니다. target이 비었으면 읽지 못했다는 뜻입니다.
   guessed: boolean;
   kind: "도달할 값" | "줄인 양" | "늘린 양";
   due: string;
@@ -140,6 +140,8 @@ export type Card = {
   rate_text: string;
   actual: string;
   unit: string;
+  // 실적의 확인 요청입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+  actual_guessed?: boolean;
   needs_actual: boolean;
   actual_hint: string;
   choices: { value: string; label: string }[];

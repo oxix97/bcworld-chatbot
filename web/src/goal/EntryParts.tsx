@@ -1,7 +1,7 @@
 // 성과, 역량, 종합이 함께 쓰는 질문과 초안입니다.
 import { useState } from "react";
 import grades from "../../../data/grades.json";
-import { resultCanLead, type Data } from "../api";
+import { resultCanLead, type Data, type Goal } from "../api";
 import { PasteField, type Body, type Drafts, type Send } from "./GoalsStep";
 import {
   answered,
@@ -20,6 +20,8 @@ export type EntryDraft = {
   answer?: string;
   work?: string;
   actual?: string;
+  // 카드에서 고치던 목표입니다. 있으면 고치는 칸을 엽니다.
+  goal?: Partial<Goal>;
   body?: string;
   // AI에게 고쳐 달라고 적던 말입니다.
   revise?: string;
@@ -81,12 +83,15 @@ export const unsentTexts = (
     reference,
     fix?.text,
     fix?.goal?.name,
-    ...Object.values(writing).flatMap(({ answer, work, body, revise }) => [
-      answer,
-      work,
-      body,
-      revise,
-    ]),
+    ...Object.values(writing).flatMap(
+      ({ answer, work, goal, body, revise }) => [
+        answer,
+        work,
+        goal?.name,
+        body,
+        revise,
+      ],
+    ),
   ]
     .filter((text) => text?.trim())
     .join("\n\n");

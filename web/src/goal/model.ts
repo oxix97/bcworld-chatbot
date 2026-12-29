@@ -1,6 +1,7 @@
 // 화면의 계산은 모두 여기 두고 컴포넌트는 그리기만 합니다.
 import {
   joinNotice,
+  type Card,
   type Data,
   type Entry,
   type EvaluationStage,
@@ -194,8 +195,18 @@ export function goalSummary(goal: Goal): string {
 }
 export function guessText(goal: Goal): string {
   const target = targetText(goal);
-  if (!goal.guessed || !target) return "";
-  return `${target}${/[상만]$/.test(target) ? "으로" : "로"} 읽었습니다. 맞나요?`;
+  if (!goal.guessed) return "";
+  return target ? askRead(target) : "목표값을 읽지 못했습니다. 고쳐 적어 주세요.";
+}
+export const actualGuessText = ({ actual, unit, actual_guessed }: Card): string =>
+  actual_guessed && actual ? askRead(actual + unit) : "";
+// 받침이 있으면 '으로'이고, 받침이 ㄹ이면 '로'입니다. 숫자는 0, 3, 6(영, 삼, 육)이 '으로'입니다.
+function askRead(value: string): string {
+  const last = value.at(-1)!;
+  const code = last.charCodeAt(0) - 0xac00;
+  const closed =
+    code >= 0 && code < 11172 ? ![0, 8].includes(code % 28) : "036".includes(last);
+  return `${value}${closed ? "으로" : "로"} 읽었습니다. 맞나요?`;
 }
 
 type OrganizeCommand = { op: "goals_read" | "sort"; text: string };
