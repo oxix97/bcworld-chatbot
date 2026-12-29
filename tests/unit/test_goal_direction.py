@@ -188,3 +188,128 @@ def test_calculated_difference_of_a_limit_is_not_missing():
 def test_zero_limit_does_not_divide():
     x = goal_work("누락 목표 0건 이하, 실적 2건, 달성률 50%", "0", "2", "건")
     assert "50%" in goal_items.missing_values(x, goal_items.draft(x).body)[1]
+
+
+# 리뷰에서 나온 경우: 다른 목표로 옮겨 가지 않기
+
+
+def chat(*texts):
+    s = ReviewService()
+    for text in texts:
+        s.run(P[0], text=text)
+    return s, work(s)
+
+
+LIMIT = "마감 목표 2시간 이하, 실적 2.5시간입니다. 담당자가 부족했습니다."
+
+
+def test_new_goal_of_the_same_unit_does_not_take_the_direction():
+    _, x = chat(LIMIT, "교육 이수 목표 10시간, 실적 8시간입니다.")
+    assert (x.goal, x.direction) == ("10", "") and questions.is_shortfall(x)
+
+
+@pytest.mark.parametrize("answer, direction", [
+    ("목표는 3시간으로 정정합니다.", "이하"), ("목표는 2시간이 아니라 3시간입니다.", "이하"),
+    ("3시간이 맞습니다.", "이하"), ("목표는 3시간 미만으로 정정합니다.", "미만"),
+    ("목표는 3시간 이상으로 정정합니다.", ""), ("목표는 3시간 초과로 정정합니다.", ""),
+    ("교육 목표 3시간, 실적 2시간입니다.", ""),
+])  # fmt: skip
+def test_only_a_number_correction_keeps_the_direction(answer, direction):
+    before = Experience(goal="2", actual="2.5", unit="시간", direction="이하")
+    x = before.model_copy(update={"goal": "3"})
+    assert questions.updated_direction(before, x, answer) == direction
+
+
+def test_answer_that_mentions_the_same_goal_keeps_the_direction():
+    x = Experience(goal="2", actual="2.5", unit="시간", direction="이하")
+    assert questions.updated_direction(x, x, "목표 2시간을 넘긴 까닭은 담당자 부족입니다.") == "이하"
+    assert questions.updated_direction(x, x, "목표는 2시간 이상으로 정정합니다.") == ""
+    y = x.model_copy(update={"direction": ""})
+    assert questions.updated_direction(y, y, "담당자가 부족했습니다.", "목표 2시간 이하") == ""
+
+
+def test_correction_to_another_unit_drops_the_direction():
+    _, x = chat(LIMIT, "목표는 40건으로 정정합니다.")
+    assert (x.goal, x.direction) == ("40", "")
+
+
+# 단위
+
+
+@pytest.mark.parametrize("line", [
+    "목표 2시간 이하, 실적 90분", "목표 120분 이하, 실적 2.5시간", "목표 2시간 이하 40건, 실적 28건",
+])  # fmt: skip
+def test_different_units_are_not_judged(line):
+    s = ReviewService()
+    s.run(P[0], "import", f"마감: {line}. 제가 점검표를 만들었습니다.")
+    for x in (work(s), chat(f"마감 {line}입니다.")[1]):
+        assert questions.outcome(x) == "" and x.direction == "이하"
+    assert "미치지" not in s.r.entries[P[0]].body
+
+
+def test_facts_do_not_compare_an_unlisted_unit_with_another():
+    assert ai_grounding.goal_results("목표 3영업일 이내, 실적 5건") == []
+
+
+def test_other_work_corrected_in_the_first_answer_is_not_the_goal():
+    _, x = chat("모집 목표 40명, 실적 28명입니다. 제가 조를 40명 이하로 수정했습니다.")
+    assert x.direction == "" and questions.is_shortfall(x)
+
+
+def test_number_correction_with_an_unlisted_unit_keeps_the_direction():
+    _, x = chat("마감 목표 3영업일 이내, 실적 5영업일입니다.", "목표는 6영업일로 정정합니다.")
+    assert (x.goal, x.direction) == ("6", "이하") and not questions.is_shortfall(x)
+
+
+def test_corrected_actual_of_another_unit_is_not_judged():
+    _, x = chat(LIMIT, "실적은 90분으로 정정합니다.")
+    assert questions.outcome(x) == ""
+
+
+@pytest.mark.parametrize("goal, over, under", [
+    ("3영업일 이내", "5영업일", "2영업일"), ("5점 이하", "6점", "3점"), ("3 영업일 미만", "3영업일", "2영업일"),
+])  # fmt: skip
+def test_unlisted_unit_before_the_direction(goal, over, under):
+    for actual, missed in ((over, True), (under, False)):
+        memo = f"마감: 목표 {goal}, 실적 {actual}. 제가 점검표를 만들었습니다."
+        s = ReviewService()
+        s.run(P[0], "import", memo)
+        assert questions.is_shortfall(work(s)) is missed
+        assert [r.missed for r in ai_grounding.goal_results(memo)] == [missed]
+
+
+# 근거 글에서 읽는 실적과 정정
+
+
+@pytest.mark.parametrize("text, missed", [
+    ("목표 2시간 이하, 기존 4시간에서 1.5시간으로 줄였습니다.", [False]),
+    ("목표 2시간 이하, 4시간 → 2.5시간", [True]),
+    ("오류 목표 3건 이하, 전표 120건 가운데 오류 2건입니다.", [False]),
+    ("오류 목표 3건 이하, 전표 120건을 점검해 실적 2건입니다.", [False]),
+    ("오류 목표 3건 이하, 2건 발생, 처리 목표 40건, 실적 28건", [False, True]),
+])  # fmt: skip
+def test_actual_of_a_limit_is_not_the_starting_value(text, missed):
+    assert [r.missed for r in ai_grounding.goal_results(text)] == missed
+
+
+@pytest.mark.parametrize("text", [
+    "목표 2시간 이하를 달성했습니다.", "목표 2시간을 넘는 성과를 냈습니다.", "달성률은 125%입니다.",
+])  # fmt: skip
+def test_missed_limit_blocks_claims(text):
+    with pytest.raises(FactError):
+        validate(f"월 마감 처리 {text}", "월 마감 처리 목표 2시간 이하, 실적 2.5시간")
+
+
+def test_exceeded_is_allowed_only_for_the_limit_itself():
+    source = "마감 목표 2시간 이하, 실적 2.5시간. 교육 목표 2회, 실적 1회"
+    validate("마감 목표 2시간을 넘겼습니다.", source)
+    with pytest.raises(FactError):
+        validate("교육 목표 2회를 넘겼습니다.", source)
+
+
+def test_edit_cannot_say_exceeded_after_the_direction_is_turned_back():
+    s, _ = imported("1.5")
+    s.run(P[0], text="목표는 2시간 이상으로 정정합니다.")
+    assert questions.is_shortfall(work(s))
+    with pytest.raises(ValueError, match="과장"):
+        s.run(P[0], "edit", f"{s.r.entries[P[0]].body} 목표를 넘겼습니다.")
