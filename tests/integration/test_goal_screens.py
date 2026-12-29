@@ -80,3 +80,9 @@ def test_goal_app_keeps_expiry_notice_and_rescued_text():
     # 갈 곳이 없어진 글은 사용자가 '지우기'를 누를 때만 지웁니다.
     assert app.count('rescue("")') == 1
     assert 'onClick={() => rescue("")}' in app
+
+
+def test_goal_app_shows_refusal_on_top_when_the_form_is_gone():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    # 고치는 칸이 닫혔으면 거절된 까닭을 화면 위에 보여 줍니다.
+    assert "if (!refuse?.(reason)) tell(reason);" in app
