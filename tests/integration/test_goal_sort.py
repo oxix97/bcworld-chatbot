@@ -1,0 +1,551 @@
+"""붙여넣은 한 일을 목표에 나누고 옮기는 흐름입니다. 외부 요청은 없고 사례는 모두 가상입니다(#306)."""
+
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from provider_fakes import OpenAIFake
+
+from review_chatbot import api
+from review_chatbot.ai.config import Settings
+from review_chatbot.ai.llm import LLMClient
+from review_chatbot.ai.mock import MockAIClient
+from review_chatbot.ai.prompts import SORT_LINES
+from review_chatbot.domain.models import (
+    ASK_PLACE,
+    LEAD_ROLE,
+    OFF_GOAL,
+    UNUSED_SLOT,
+    C,
+    Goal,
+    O,
+    WorkLine,
+)
+from review_chatbot.policies.safety import REFERENCE_MESSAGE, TRAIT_MESSAGE
+from review_chatbot.services.review import TITLE_GUIDE, ReviewService
+
+FIRST, SECOND, THIRD = "성과 1", "성과 2", "성과 3"
+SHARING = "커뮤니케이션"
+FAKE = OpenAIFake()
+MEMO = "- 재고표를 정비함\n- 반려 사유를 분류함\n- 안내문을 새로 만듦"
+
+
+def goals_of(*names):
+    return [Goal(text=name, name=name) for name in names]
+
+
+def live(*answers):
+    """(가짜 AI를 붙인 리뷰, 보낸 요청)입니다."""
+    sent, queue = [], iter(answers)
+
+    def handler(request):
+        got = FAKE.sent(request)
+        sent.append((json.loads(got.text), got.system))
+        answer = next(queue)
+        if isinstance(answer, Exception):
+            raise answer
+        return FAKE.answer(answer)
+
+    config = Settings(provider="openai", key="test-only", retries=0)
+    return ReviewService(client=LLMClient(config, httpx.MockTransport(handler))), sent
+
+
+def places(*pairs):
+    return {"places": [{"number": number, "goal": goal} for number, goal in pairs]}
+
+
+def analysis(*actions, **cells):
+    """줄마다 한 일을 정리한 답입니다."""
+    items = [
+        {"number": n, "action": action, "result": "", "team_action": "", "achievement": "",
+         "comment": action, "unfinished": False}
+        for n, action in enumerate(actions, 1)
+    ]  # fmt: skip
+    return {
+        "items": items, "situation": "", "short_number": 0, "goal": "", "actual": "", "unit": "",
+        "cause": "", "response": "", "empty_response": False, "plan": "", "contribution": "",
+        "title": "가상 업무", "competencies": [], "feedback": "", "conflict": False, "reject": False,
+        **cells,
+    }  # fmt: skip
+
+
+def with_goals(s, *goals):
+    s.run(FIRST, "goals", goals=list(goals))
+    return s
+
+
+def placed(s):
+    names = {goal.id: goal.name for goal in s.r.goals}
+    return [(line.text, names.get(line.place, line.place)) for line in s.r.lines]
+
+
+def work(s, key):
+    return s.r.experiences[s.r.entries[key].source]
+
+
+def quotes(s, key):
+    return [unit.quote for unit in work(s, key).memo_units]
+
+
+def snapshot(s):
+    return s.r.model_dump()
+
+
+def moved(s, text, place):
+    """화면처럼 마지막 응답의 목록에서 한 줄만 바꿔 보냅니다."""
+    lines = [WorkLine(**line.model_dump()) for line in s.r.lines]
+    next(line for line in lines if line.text == text).place = place
+    s.run(FIRST, "lines", lines=lines)
+
+
+# 나누기
+
+
+def test_lines_go_to_the_goals_the_ai_picked():
+    s, sent = live(places((1, 1), (2, 2), (3, 0)))
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    assert placed(s) == [
+        ("재고표를 정비함", "재고 정리"), ("반려 사유를 분류함", "신청서 점검"), ("안내문을 새로 만듦", OFF_GOAL),
+    ]  # fmt: skip
+    [(payload, system)] = sent
+    assert payload == {
+        "goals": [{"number": 1, "name": "재고 정리"}, {"number": 2, "name": "신청서 점검"}],
+        "lines": [
+            {"number": 1, "text": "재고표를 정비함"},
+            {"number": 2, "text": "반려 사유를 분류함"},
+            {"number": 3, "text": "안내문을 새로 만듦"},
+        ],
+    }
+    assert SORT_LINES in system
+    assert s.pending_analysis() == [FIRST, SECOND, THIRD]
+
+
+@pytest.mark.parametrize("answer, waiting", [
+    ([(1, 1)], {2, 3}),
+    ([(1, 1), (1, 2), (2, 1), (3, 1)], {1}),
+    ([(1, 9), (2, 1), (3, 1)], {1}),
+    ([(1, -1), (2, 1), (3, 1)], {1}),
+    ([(1, 1), (2, 1), (3, 1), (4, 1), (0, 2)], set()),
+])  # fmt: skip
+def test_unsure_lines_wait_for_the_user(answer, waiting):
+    s, _ = live(places(*answer))
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    assert len(s.r.lines) == 3
+    assert {n for n, line in enumerate(s.r.lines, 1) if line.place == ASK_PLACE} == waiting
+
+
+def test_named_goals_need_no_ai():
+    s, sent = live()
+    training = Goal(text="신입 교육 참여 40명 이상", name="신입 교육")
+    with_goals(s, *goals_of("재고 정리"), training)
+    s.run(FIRST, "sort", "안녕하세요\n목표: 재고 정리\n- 재고표를 정비함\n목표: 신입 교육 참여 40명 이상\n- 자료를 만듦\n"
+          "신입 교육\n- 강의를 함\n기타 업무\n- 회의실을 정리함")
+    assert sent == []
+    assert placed(s) == [
+        ("안녕하세요", UNUSED_SLOT), ("재고표를 정비함", "재고 정리"), ("자료를 만듦", "신입 교육"),
+        ("강의를 함", "신입 교육"), ("기타 업무", UNUSED_SLOT), ("회의실을 정리함", OFF_GOAL),
+    ]  # fmt: skip
+    assert len(s.r.goals) == 2
+
+
+def test_only_lines_without_a_goal_are_sent():
+    s, sent = live(places((1, 2)))
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", "- 반려 사유를 분류함\n목표: 재고 정리\n- 재고표를 정비함")
+    assert [line["text"] for line in sent[0][0]["lines"]] == ["반려 사유를 분류함"]
+    assert placed(s) == [("반려 사유를 분류함", "신청서 점검"), ("재고표를 정비함", "재고 정리")]
+
+
+def test_goals_in_the_memo_are_added():
+    s, _ = live()
+    with_goals(s, *goals_of("가", "나", "다", "라"))
+    s.run(FIRST, "sort", "목표: 교육 참여 40명 이상\n- 자료를 만듦\n목표: 문의 줄이기\n- 안내문을 고침\n목표: 가\n- 점검함")
+    added = s.r.goals[-1]
+    assert len(s.r.goals) == 5
+    assert (added.text, added.target, added.unit, added.direction) == ("교육 참여 40명 이상", "40", "명", "이상")
+    assert [line.place for line in s.r.lines] == [added.id, ASK_PLACE, s.r.goals[0].id]
+    assert "5개" in s.notice and "문의 줄이기" in s.notice
+
+
+def test_first_goals_can_come_from_the_memo():
+    s, sent = live()
+    s.run(FIRST, "sort", "목표: 재고 정리\n- 재고표를 정비함\n목표: 신청서 점검")
+    assert [goal.name for goal in s.r.goals] == ["재고 정리", "신청서 점검"]
+    assert s.r.slots == [FIRST, SECOND] and quotes(s, FIRST) == ["재고표를 정비함"] and sent == []
+
+
+@pytest.mark.parametrize("name", ["(1)", "[]", "①", "1."])
+def test_goal_line_without_a_name_does_not_break(name):
+    s, _ = live()
+    s.run(FIRST, "sort", f"목표: {name}\n- 재고표를 정비함")
+    assert [line.text for line in s.r.lines if "재고표" in line.text] == ["재고표를 정비함"]
+
+
+def test_memo_without_any_goal_waits_for_the_user():
+    s, sent = live()
+    s.run(FIRST, "sort", MEMO)
+    assert {line.place for line in s.r.lines} == {ASK_PLACE} and sent == []
+
+
+def test_ai_failure_keeps_the_lines():
+    s, _ = live(httpx.ConnectError("가상 연결 실패"))
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    assert [line.place for line in s.r.lines] == [ASK_PLACE] * 3
+    assert "AI" in s.notice
+    assert s.pending_analysis() == []
+
+
+@pytest.mark.parametrize("line, goal", [
+    ("재고표를 정비함", 1), ("신청서 양식을 고침", 2), ("회의에 참석함", -1), ("재고 신청서를 고침", -1),
+])  # fmt: skip
+def test_mock_matches_words(line, goal):
+    [found] = MockAIClient().sort_lines(goals_of("재고 정리", "신청서 점검"), [line])
+    assert (found.number, found.goal) == (1, goal)
+
+
+# 카드
+
+
+def test_card_works_from_its_lines():
+    s, _ = live(places((1, 1), (2, 1), (3, 2)), analysis("재고표를 정비했습니다.", "반려 사유를 분류했습니다."))
+    with_goals(s, *goals_of("재고 정리", "안내문 정비"))
+    s.run(FIRST, "sort", f"가상 공방 상반기 실적\n{MEMO}")
+    x = work(s, FIRST)
+    assert (x.goal_name, x.said) == ("재고 정리", ["재고표를 정비함", "반려 사유를 분류함", "상반기"])
+    s.run(FIRST, "analyze")
+    assert "재고표를 정비했습니다." in s.r.entries[FIRST].body
+    assert s.pending_analysis() == [SECOND]
+
+
+def test_off_goal_lines_make_one_card():
+    s, _ = live(places((1, 0), (2, 1), (3, 0)))
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    assert s.r.slots == [FIRST, SECOND, THIRD]
+    assert s.r.entries[THIRD].goal_id == OFF_GOAL
+    assert quotes(s, THIRD) == ["재고표를 정비함", "안내문을 새로 만듦"]
+
+
+def written(*, answers=(), names=("재고 정리", "신청서 점검", "안내문 정비")):
+    """목표마다 한 줄씩 두고 셋 다 확정한 리뷰입니다."""
+    s, sent = live(
+        places((1, 1), (2, 2), (3, 3)),
+        analysis("재고표를 정비했습니다."), analysis("반려 사유를 분류했습니다."), analysis("안내문을 새로 만들었습니다."),
+        *answers,
+    )  # fmt: skip
+    with_goals(s, *goals_of(*names))
+    s.run(FIRST, "sort", MEMO)
+    for key in s.r.slots:
+        s.run(key, "analyze")
+        s.run(key, "accept")
+    return s, sent
+
+
+def test_moving_a_line_resets_only_two_cards():
+    s, _ = written(answers=[
+        analysis("재고표를 정비했습니다.", result="문의가 줄었습니다."),
+        analysis("반려 사유를 분류했습니다.", "재고표를 정비했습니다."),
+    ])  # fmt: skip
+    third = work(s, THIRD).model_copy(deep=True)
+    s.run(FIRST, text="문의가 줄었습니다.")
+
+    moved(s, "재고표를 정비함", s.r.goals[1].id)
+
+    assert (quotes(s, FIRST), quotes(s, SECOND)) == ([], ["재고표를 정비함", "반려 사유를 분류함"])
+    assert s.pending_analysis() == [SECOND]
+    assert work(s, THIRD) == third and s.r.entries[THIRD].status == "CONFIRMED"
+    # 옮긴 줄로 쓴 문장은 남지 않고, 답은 남는다
+    assert s.r.entries[FIRST].body == s.r.entries[SECOND].body == ""
+    assert s.r.entries[SECOND].status == "NEEDS_REVIEW"
+    assert work(s, FIRST).said == ["문의가 줄었습니다."] and work(s, FIRST).action == ""
+
+
+def test_both_cards_with_lines_are_analyzed_again():
+    s, _ = live(
+        places((1, 1), (2, 1), (3, 2)),
+        analysis("재고표를 정비했습니다.", "반려 사유를 분류했습니다."), analysis("안내문을 새로 만들었습니다."),
+    )  # fmt: skip
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    for key in s.r.slots:
+        s.run(key, "analyze")
+    assert s.pending_analysis() == []
+    moved(s, "반려 사유를 분류함", s.r.goals[1].id)
+    assert s.pending_analysis() == [FIRST, SECOND]
+
+
+def test_answers_are_sent_again_after_a_move():
+    s, sent = written(answers=[analysis("재고표를 정비했습니다."), analysis("재고표를 정비했습니다.", "안내문을 새로 만들었습니다.")])
+    s.run(FIRST, text="제가 재고표 양식도 정했습니다.")
+    moved(s, "안내문을 새로 만듦", s.r.goals[0].id)
+    s.run(FIRST, "analyze")
+    payload = sent[-1][0]
+    assert [source["text"] for source in payload["sources"]] == ["재고표를 정비함", "안내문을 새로 만듦"]
+    assert payload["answers"] == ["제가 재고표 양식도 정했습니다."]
+
+
+def test_reading_the_actual_follows_its_line():
+    goals = [Goal(text="교육 참여 40명 이상", name="교육 참여", target="40", unit="명"), *goals_of("신청서 점검")]
+    memo = "- 안내문을 고침\n- 교육에 목표 40명 중 28명이 참여함"
+    s, _ = live(
+        places((1, 1), (2, 1)),
+        analysis("안내문을 고쳤습니다.", "", short_number=2, goal="40", actual="28", unit="명"),
+    )
+    with_goals(s, *goals)
+    s.run(FIRST, "sort", memo)
+    s.run(FIRST, "analyze")
+    assert (work(s, FIRST).actual, work(s, FIRST).short_number) == ("28", 2)
+
+    moved(s, "안내문을 고침", goals[1].id)
+    assert (work(s, FIRST).actual, work(s, FIRST).short_number) == ("28", 1)
+
+    moved(s, "교육에 목표 40명 중 28명이 참여함", goals[1].id)
+    x = work(s, FIRST)
+    assert (x.goal, x.unit, x.actual, x.short_number) == ("40", "명", "", 0)
+
+
+def test_actual_written_by_the_user_stays():
+    s, _ = written()
+    work(s, FIRST).actual = "12"
+    moved(s, "재고표를 정비함", UNUSED_SLOT)
+    assert work(s, FIRST).actual == "12"
+
+
+def test_linked_competency_is_checked_again():
+    note = {"name": SHARING, "reason": "정비", "comment": "재고표를 정비했습니다."}
+    s, _ = live(
+        places((1, 1), (2, 2), (3, 2)),
+        analysis("재고표를 정비했습니다.", competencies=[note]), analysis("분류했습니다.", "만들었습니다."),
+    )  # fmt: skip
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    for key in s.r.slots:
+        s.run(key, "analyze")
+        s.run(key, "accept")
+    s.run(SHARING, "link", source=FIRST)
+    s.run(SHARING, "accept")
+    moved(s, "재고표를 정비함", s.r.goals[1].id)
+    assert s.r.entries[SHARING].status == "NEEDS_REVIEW"
+    assert s.r.entries[SHARING].source in s.r.experiences
+
+
+def test_pasting_again_starts_the_cards_over():
+    s, _ = written(answers=[analysis("재고표를 정비했습니다."), places((1, 1))])
+    s.run(FIRST, text="제가 재고표 양식도 정했습니다.")
+    s.run(FIRST, "grade", "A")
+    s.run(SECOND, "edit", "반려 사유를 분류했습니다. 직접 고쳤습니다.")
+    s.run(THIRD, "leave")
+    goals = list(s.r.goals)
+
+    s.run(FIRST, "sort", "- 선반을 정리함")
+
+    assert s.r.goals == goals and placed(s) == [("선반을 정리함", "재고 정리")]
+    for key in s.r.slots:
+        entry, x = s.r.entries[key], work(s, key)
+        assert (entry.body, entry.turns, entry.grade, entry.status, entry.edited) == ("", [], None, "EDITING", False)
+        assert (x.action, x.actual, x.analysis, x.items, x.unread) == ("", "", None, [], [])
+    assert work(s, FIRST).said == ["선반을 정리함", ""] and work(s, SECOND).said == []
+    assert s.pending_analysis() == [FIRST]
+
+
+def test_pasting_again_keeps_competencies_whole():
+    s = with_goals(ReviewService(), *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, text="제가 가상 공방 재고표에 새 도구를 처음 적용하고 변경 사항을 참여자에게 공유해 정리 시간이 줄었습니다.")
+    s.run(FIRST, "accept")
+    s.run(SECOND, "leave")
+    s.run(SHARING, "link", source=FIRST)
+    s.run(SHARING, "accept")
+    s.run(O, "overall")
+    s.run(FIRST, "sort", "- 재고표를 정비함")
+    entries = s.r.entries
+    assert entries[SHARING].source == entries[FIRST].source
+    assert entries[SHARING].status == entries[O].status == "NEEDS_REVIEW"
+
+
+def test_left_out_card_is_not_analyzed():
+    s, _ = live(places((1, 1), (2, 2), (3, 2)))
+    with_goals(s, *goals_of("재고 정리", "신청서 점검"))
+    s.run(FIRST, "sort", MEMO)
+    s.run(FIRST, "leave")
+    assert s.pending_analysis() == [SECOND]
+    s.run(FIRST, "reopen")
+    assert s.pending_analysis() == [FIRST, SECOND]
+
+
+def test_mock_keeps_the_conversation_after_lines_change():
+    training = Goal(text="교육 참여 40명 이상", name="교육 참여", target="40", unit="명")
+    s = with_goals(ReviewService(), training)
+    s.run(FIRST, "sort", "- 교육 자료를 만듦")
+    assert quotes(s, FIRST) == ["교육 자료를 만듦"]
+    s.run(FIRST, text="제가 가상 교육 자료를 만들었고 목표 40명 중 28명이 참여했습니다.")
+    s.run(FIRST, text="원인은 홍보가 늦은 것이고, 대응으로 안내문을 보냈고, 앞으로 한 달 전에 알리겠습니다.")
+    x = work(s, FIRST)
+    body, action = s.r.entries[FIRST].body, x.action
+    assert body and x.actual == "28"
+    s.run(FIRST, "lines", lines=[*s.r.lines, WorkLine(text="강의를 함", place=training.id)])
+    assert (s.r.entries[FIRST].body, work(s, FIRST).action, work(s, FIRST).actual) == (body, action, "28")
+
+
+# 줄 바꾸기
+
+
+def test_lines_are_added_changed_and_removed():
+    s, _ = written()
+    first, _, third = s.r.lines
+    s.run(FIRST, "lines", lines=[
+        WorkLine(id=first.id, text="재고표를 두 번 정비함", place=first.place, periods="1분기"),
+        WorkLine(text="선반을 정리함", place=first.place, periods="올해"),
+        third.model_copy(),
+    ])  # fmt: skip
+    assert quotes(s, FIRST) == ["재고표를 두 번 정비함", "선반을 정리함"]
+    assert quotes(s, SECOND) == []
+    # 기간은 서버가 읽은 값만 쓴다
+    assert [line.periods for line in s.r.lines] == ["", "", ""]
+    assert s.r.lines[0].id == first.id and all(line.id for line in s.r.lines)
+    assert s.r.entries[THIRD].status == "CONFIRMED"
+
+
+def test_same_list_changes_nothing():
+    s, _ = written()
+    before = snapshot(s)
+    s.run(FIRST, "lines", lines=[line.model_copy() for line in s.r.lines])
+    assert snapshot(s) == before
+
+
+@pytest.mark.parametrize("bad", [
+    [WorkLine(text="가", place="없는 목표")], [WorkLine(id="a", text="가", place=ASK_PLACE)] * 2,
+    [WorkLine(text="계좌 110-1234-567890 정리", place=ASK_PLACE)],
+    [WorkLine(text="가" * 1000, place=ASK_PLACE) for _ in range(11)],
+])  # fmt: skip
+def test_bad_lines_change_nothing(bad):
+    s, _ = written()
+    before = snapshot(s)
+    with pytest.raises(ValueError):
+        s.run(FIRST, "lines", lines=bad)
+    assert snapshot(s) == before
+
+
+def test_corrected_line_stays_corrected():
+    s, _ = written()
+    x = work(s, FIRST)
+    x.said = ["재고표를 6번 정비함", "", "6번으로 정정합니다."]
+    s.run(FIRST, "lines", lines=[*s.r.lines, WorkLine(text="선반을 정리함", place=s.r.goals[0].id)])
+    assert work(s, FIRST).said == ["재고표를 6번 정비함", "선반을 정리함", "", "6번으로 정정합니다."]
+
+
+# 민감정보와 하향 평가
+
+
+def test_personal_information_never_reaches_the_ai():
+    s, sent = live(places((1, 1)))
+    with_goals(s, *goals_of("재고 정리"))
+    s.run(FIRST, "sort", "- 재고표를 정비함 010-1234-5678")
+    assert "1234" not in json.dumps(sent[0][0]) and "전화번호 1개" in s.notice
+    before = snapshot(s)
+    with pytest.raises(ValueError):
+        s.run(FIRST, "sort", "- 계좌 110-1234-567890을 정리함")
+    assert snapshot(s) == before and len(sent) == 1
+
+
+@pytest.mark.parametrize("text", ["", " \n", "---"])
+def test_empty_memo_is_refused(text):
+    s, sent = live()
+    with pytest.raises(ValueError, match="메모"):
+        s.run(FIRST, "sort", text)
+    assert sent == []
+
+
+def test_too_long_line_is_refused():
+    s, _ = live()
+    with pytest.raises(ValueError, match="1,000자"):
+        s.run(FIRST, "sort", f"목표: 가\n- {'가나 ' * 400}")
+
+
+def downward(stage="하향 2차"):
+    s, sent = live(places((1, 1)), places((1, 1)))
+    s.run(FIRST, "role", LEAD_ROLE)
+    s.run(FIRST, "stage", stage)
+    return s, sent
+
+
+OPINION = "피평가자가 재고표를 정비해 누락을 줄였습니다."
+
+
+def test_reference_text_is_refused_in_second_stage():
+    s, sent = downward()
+    s.run(FIRST, "reference", OPINION)
+    with_goals(s, *goals_of("재고 정리"))
+    with pytest.raises(ValueError, match=REFERENCE_MESSAGE):
+        s.run(FIRST, "sort", f"- 안내문을 고침\n- {OPINION}")
+    with pytest.raises(ValueError, match=REFERENCE_MESSAGE):
+        s.run(FIRST, "lines", lines=[WorkLine(text=OPINION, place=s.r.goals[0].id)])
+    assert s.r.lines == [] and sent == []
+
+
+def test_downward_memo_is_checked_like_the_old_paste():
+    s, _ = downward("하향 1차")
+    with_goals(s, *goals_of("재고 정리"))
+    with pytest.raises(ValueError, match=TRAIT_MESSAGE):
+        s.run(FIRST, "sort", "- 피평가자는 성실한 성격입니다.")
+    s.run(FIRST, "sort", "- 대리가 재고표를 정비했습니다.")
+    assert TITLE_GUIDE in s.notice
+
+
+# API
+
+
+@pytest.fixture
+def client():
+    browser = TestClient(api.app)
+    browser.get("/api/review")
+    return browser
+
+
+def send(client, op, key=FIRST, expected=200, **body):
+    res = client.post("/api/review", json={"key": key, "op": op, **body})
+    assert res.status_code == expected, res.text
+    return res.json()
+
+
+def test_commands_over_the_api(client):
+    send(client, "goals_read", text="재고 정리\n신청서 점검")
+    lines = send(client, "sort", text="- 재고표를 정비함\n- 회의에 참석함")["review"]["lines"]
+    assert [line["place"] == ASK_PLACE for line in lines] == [False, True]
+    lines[1]["place"] = OFF_GOAL
+    data = send(client, "lines", lines=[*lines, {"id": "", "text": "선반을 정리함", "place": UNUSED_SLOT}])
+    assert list(data["review"]["entries"])[:3] == [FIRST, SECOND, THIRD]
+    assert len({line["id"] for line in data["review"]["lines"]}) == 3
+    assert data["pending_analysis"] == []
+
+
+@pytest.mark.parametrize("op, body, expected", [
+    ("sort", {"key": SECOND, "text": "가"}, 400), ("sort", {"text": "가", "lines": []}, 400),
+    ("sort", {"text": "가", "source": "나"}, 400), ("lines", {}, 400), ("lines", {"lines": [], "text": "가"}, 400),
+    ("lines", {"lines": [], "key": C[0]}, 400), ("lines", {"lines": [], "goals": []}, 400),
+    ("goals", {"goals": [], "lines": []}, 400), ("chat", {"text": "가", "lines": []}, 400),
+    ("lines", {"lines": [{"text": "", "place": ASK_PLACE}]}, 422), ("lines", {"lines": [{"text": "가"}]}, 422),
+    ("lines", {"lines": [{"text": "가" * 1001, "place": ASK_PLACE}]}, 422),
+])  # fmt: skip
+def test_wrong_requests(client, op, body, expected):
+    send(client, "goals_read", text="재고 정리\n신청서 점검")
+    send(client, op, expected=expected, **body)
+
+
+@pytest.mark.parametrize("op, body", [
+    ("sort", {"text": "- 재고표를 정비함"}), ("lines", {"lines": [{"text": "가", "place": ASK_PLACE}]}),
+])  # fmt: skip
+def test_old_reviews_are_not_mixed(client, op, body):
+    send(client, "import", text="- 제가 가상 재고표를 정비해 누락을 찾았습니다.")
+    assert "새 리뷰" in send(client, op, expected=400, **body)["detail"]
+
+
+def test_lines_are_not_logged(caplog):
+    caplog.set_level("DEBUG")
+    s, _ = live(places((1, 1)))
+    with_goals(s, *goals_of("재고 정리"))
+    s.run(FIRST, "sort", "- 재고표를 정비함")
+    assert "purpose=sort" in caplog.text and "재고" not in caplog.text
