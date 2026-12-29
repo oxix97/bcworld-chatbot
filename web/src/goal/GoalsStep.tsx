@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { Data, Goal, WorkLine } from "../api";
+import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
 import {
   addLine,
@@ -431,13 +432,7 @@ export function GoalsStep({
     });
   }
   async function copy() {
-    let ok = true;
-    try {
-      await navigator.clipboard.writeText(goalsText);
-    } catch {
-      ok = false;
-    }
-    setCopied({ text: goalsText, ok });
+    setCopied({ text: goalsText, ok: await copyText(goalsText) });
   }
   async function change(body: Body) {
     if (await send([body])) edit("");
@@ -649,18 +644,7 @@ export function GoalsStep({
         </p>
       )}
       {tried && !copied.ok && (
-        <label className="goal-field">
-          <span className="goal-warning">
-            복사하지 못했습니다. 아래 글을 골라 직접 복사해 주세요.
-          </span>
-          <textarea
-            className="goal-input"
-            rows={goals.length + 1}
-            readOnly
-            value={goalsText}
-            onFocus={(event) => event.target.select()}
-          />
-        </label>
+        <CopyFallback text={goalsText} rows={goals.length + 1} />
       )}
       <div className="goal-actions">
         {tried && copied.ok && (

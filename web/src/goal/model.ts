@@ -48,8 +48,8 @@ export const fromOldScreen = (data: Data) =>
   (Object.keys(data.review.experiences).length > 0 ||
     Object.values(data.review.entries).some(isWritten));
 
-const competencies = (data: Data) => Object.keys(data.criteria.active);
-const performances = (data: Data) =>
+export const competencies = (data: Data) => Object.keys(data.criteria.active);
+export const performances = (data: Data) =>
   Object.keys(data.review.entries).filter(
     (key) => key !== OVERALL && !(key in data.criteria.active),
   );
@@ -279,6 +279,15 @@ export const currentQuestion = ({ turns }: Entry): string => {
   const last = turns.at(-1);
   return last?.action === "ASK" ? last.reply : "";
 };
+// 지금 답할 질문입니다. 수치가 충돌했으면 그 안내가 먼저입니다.
+export function questionText(data: Data, key: string): string {
+  const item = data.review.entries[key];
+  if (!isConflicted(data, key)) return currentQuestion(item);
+  const last = item.turns.at(-1);
+  return last?.action === "PARTIAL"
+    ? last.reply
+    : "수치가 서로 맞지 않습니다. 맞는 값을 적어 주세요.";
+}
 // 사용자가 적은 말이 아니라 앱이 대화에 남기는 이름입니다.
 const NOT_ANSWERS = ["건너뛰기", "업무 분석"];
 export const answered = ({ turns }: Entry) =>
@@ -291,20 +300,25 @@ export const answered = ({ turns }: Entry) =>
       : [];
   });
 
+// 서버는 근거가 모두 찬 글만 confirm으로 받습니다.
+export const confirmOp = (data: Data, key: string) =>
+  data.review.entries[key].quality === "SUFFICIENT" &&
+  !data.remaining_questions[key]
+    ? "confirm"
+    : "accept";
+
 export function confirmButton(
   data: Data,
   key: string,
   failed: Failed,
 ): { label: string; op: "confirm" | "accept"; disabled: boolean } {
   const item = data.review.entries[key];
-  const left = Boolean(data.remaining_questions[key]);
   let label = "확정하고 역량으로";
-  if (left) label = "질문을 남기고 확정";
+  if (data.remaining_questions[key]) label = "질문을 남기고 확정";
   else if (nextCard(data, key)) label = "확정하고 다음 목표";
   return {
     label,
-    // 서버는 근거가 모두 찬 글만 confirm으로 받습니다.
-    op: item.quality === "SUFFICIENT" && !left ? "confirm" : "accept",
+    op: confirmOp(data, key),
     disabled:
       !item.body ||
       Boolean(item.proposal) ||
@@ -319,4 +333,143 @@ export function resortText(data: Data): string {
   if (goals?.length || linesByPlace(data).ask.length < lines.length) return "";
   const text = lines.map((line) => line.text).join("\n");
   return text.length > MAX_TEXT ? "" : text;
+}
+
+// 목표와 줄 목록을 바꾸는 명령의 key입니다.
+export const LIST_KEY = "성과 1";
+// 역량을 한꺼번에 연결하거나 확정하는 명령의 key입니다.
+export const ALL_COMPETENCIES = "역량 전체";
+export const settledAll = (data: Data, keys: string[]) =>
+  keys.every((key) => isSettled(data.review.entries[key]));
+// 이 역량이 근거로 쓰는 성과입니다. 따로 적은 경험이면 없습니다.
+export const sourceOf = (data: Data, key: string) => {
+  const { entries } = data.review;
+  return performances(data).find(
+    (name) => entries[name].source && entries[name].source === entries[key].source,
+  );
+};
+// 성과에서 근거를 찾은 역량입니다. 성과를 모두 정하기 전에는 서버가 찾지 않습니다.
+export const evidenced = (data: Data) =>
+  (data.competency_recommendations?.items ?? []).filter(
+    ({ status }) => status !== "none",
+  );
+// 연결할 역량입니다. 이미 연결했거나 쓴 글이 있거나 적지 않기로 한 역량은 덮지 않습니다.
+export const linkable = (data: Data): string[] =>
+  evidenced(data)
+    .filter(({ competency, linked }) => {
+      const item = data.review.entries[competency];
+      return !linked && !item.source && !isWritten(item);
+    })
+    .map(({ competency }) => competency);
+// 한꺼번에 확정할 역량입니다. 하나라도 막히면 모두 막히므로 확정할 수 있는 것만 고릅니다.
+export const confirmable = (data: Data): string[] =>
+  competencies(data).filter((key) => {
+    const item = data.review.entries[key];
+    return (
+      item.body && !item.proposal && !isSettled(item) && !isConflicted(data, key)
+    );
+  });
+export const linkCommand = (data: Data) => ({
+  op: "link_all",
+  text: linkable(data).join("\n"),
+});
+
+const isConfirmed = (item: Entry) =>
+  item.status === "CONFIRMED" && isSettled(item);
+// 서버는 성과와 역량을 하나 이상씩 확정해야 종합을 만듭니다.
+export const canSummarize = (data: Data) =>
+  [performances(data), competencies(data)].every((keys) =>
+    keys.some((key) => data.review.entries[key].status === "CONFIRMED"),
+  );
+const readyForOverall = (data: Data) =>
+  settledAll(data, [...performances(data), ...competencies(data)]);
+
+// 단계에 들어올 때 저절로 보낼 명령입니다. 화면은 이름마다 한 번만 보냅니다.
+export function autoCommand(
+  data: Data,
+  step: Step,
+): { name: "linked" | "summarized"; key: string; body: object } | undefined {
+  if (step === "competencies" && linkable(data).length)
+    return { name: "linked", key: ALL_COMPETENCIES, body: linkCommand(data) };
+  if (
+    step === "finish" &&
+    readyForOverall(data) &&
+    canSummarize(data) &&
+    !isWritten(data.review.entries[OVERALL])
+  )
+    return { name: "summarized", key: OVERALL, body: { op: "overall" } };
+  return undefined;
+}
+
+export function finishButton(data: Data): {
+  label: string;
+  act: "make" | "confirm" | "copy";
+  disabled: boolean;
+} {
+  const item = data.review.entries[OVERALL];
+  const ready = readyForOverall(data);
+  if (canSummarize(data)) {
+    const make = (label: string) => ({
+      label,
+      act: "make" as const,
+      disabled: false,
+    });
+    if (!item.body)
+      return make(ready ? "종합 만들기" : "지금까지 확정한 내용으로 만들기");
+    if (item.status === "NEEDS_REVIEW" || (ready && data.overall_scope?.partial))
+      return make("종합 다시 만들기");
+    if (!isSettled(item))
+      return {
+        label: "종합 확정하기",
+        act: "confirm",
+        disabled: Boolean(item.proposal),
+      };
+  }
+  return { label: "전체 복사", act: "copy", disabled: !copyAll(data).text };
+}
+
+export const commentLabel = (data: Data) =>
+  stageOf(data) === SELF_STAGE ? "셀프 코멘트" : "평가자 코멘트";
+// 항목 하나를 복사할 글입니다. 성과에는 제목과 주요 실적을 함께 넣습니다.
+export function entryText(data: Data, key: string): string {
+  const { title, achievement, body } = data.review.entries[key];
+  if (!performances(data).includes(key)) return `${key}\n${body}`;
+  return [
+    title ? `${key}. ${title}` : key,
+    achievement && `주요 실적\n${achievement}`,
+    `${commentLabel(data)}\n${body}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+// 화면과 복사에서 읽는 순서입니다.
+export const readingOrder = (data: Data) => [
+  ...performances(data),
+  ...competencies(data),
+  OVERALL,
+];
+export function copyAll(data: Data): { text: string; left: string[] } {
+  const { entries } = data.review;
+  const keys = readingOrder(data);
+  return {
+    text: keys
+      .filter((key) => isConfirmed(entries[key]))
+      .map((key) => entryText(data, key))
+      .join("\n\n\n"),
+    left: keys.filter((key) => !isConfirmed(entries[key])),
+  };
+}
+// 받침이 있으면 '은'입니다. 성과 이름은 숫자로 끝납니다.
+export function withTopic(word: string): string {
+  const last = word.at(-1) ?? "";
+  const code = last.charCodeAt(0) - 0xac00;
+  const closed =
+    code >= 0 && code < 11172 ? code % 28 > 0 : "013678".includes(last);
+  return word + (closed ? "은" : "는");
+}
+export function copyNotice(data: Data): string {
+  const { left } = copyAll(data);
+  const count = readingOrder(data).length - left.length;
+  const done = `확정한 ${count}개를 복사했습니다.`;
+  return left.length ? `${done} ${withTopic(left.join(", "))} 빠졌습니다.` : done;
 }

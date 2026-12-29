@@ -1,0 +1,392 @@
+// 성과, 역량, 종합이 함께 쓰는 질문과 초안입니다.
+import { useState } from "react";
+import grades from "../../../data/grades.json";
+import { resultCanLead, type Data } from "../api";
+import { PasteField, type Body, type Send } from "./GoalsStep";
+import {
+  answered,
+  competencies,
+  isConflicted,
+  MAX_TEXT,
+  sourceOf,
+  type CardState,
+} from "./model";
+import { MissingItems, reviseOptions, ReviseRequest } from "./ReviseBox";
+
+// 항목마다 아직 보내지 않은 글입니다. 없는 칸은 고치고 있지 않다는 뜻입니다.
+export type EntryDraft = {
+  answer?: string;
+  work?: string;
+  actual?: string;
+  body?: string;
+  // 실적을 모른다고 했습니다.
+  unknown?: boolean;
+};
+export type ChangeDraft = (change: (now: EntryDraft) => EntryDraft) => void;
+type ChipSet = Record<string, readonly { label: string; text: string }[]>;
+export type Chips = { self: ChipSet; downward: ChipSet };
+
+export const MARKS: Record<CardState, { mark: string; label: string }> = {
+  empty: { mark: "○", label: "아직 적지 않음" },
+  analyzing: { mark: "…", label: "정리하는 중" },
+  failed: { mark: "!", label: "정리하지 못함" },
+  writing: { mark: "○", label: "쓰는 중" },
+  recheck: { mark: "!", label: "다시 확인" },
+  done: { mark: "●", label: "확정" },
+  skipped: { mark: "–", label: "적지 않음" },
+};
+// 분석 실패를 따지지 않는 화면에서 cardState에 넘깁니다.
+export const NOT_FAILED: ReadonlySet<string> = new Set();
+
+export function StateBadge({ state }: { state: CardState }) {
+  return (
+    <small
+      className={
+        state === "recheck" ? "goal-state goal-warning" : "goal-state"
+      }
+    >
+      <span aria-hidden="true">{MARKS[state].mark}</span> {MARKS[state].label}
+    </small>
+  );
+}
+
+export function Achievement({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <>
+      <h3 className="goal-legend">주요 실적</h3>
+      <p className="goal-written">{text}</p>
+    </>
+  );
+}
+
+export function UnsentHint() {
+  return (
+    <span className="goal-hint" role="status">
+      적던 내용을 보내거나 지워 주세요.
+    </span>
+  );
+}
+
+// 고치던 글이 지금 글과 다릅니다.
+export const isUnsaved = (data: Data, key: string, draft: EntryDraft = {}) =>
+  draft.body !== undefined && draft.body !== data.review.entries[key].body;
+
+export function entryTools(
+  key: string,
+  draft: EntryDraft,
+  onDraft: ChangeDraft,
+  send: Send,
+) {
+  return {
+    write: (changed: EntryDraft) => onDraft((now) => ({ ...now, ...changed })),
+    command: (body: object) => send([body], undefined, key),
+    // 보낸 글만 비웁니다. 기다리는 동안 더 적었거나 실패했으면 그대로 둡니다.
+    async submit(
+      field: "answer" | "work" | "actual" | "body",
+      body: Body,
+      to = key,
+    ) {
+      const sent = draft[field];
+      if (!(await send([body], undefined, to))) return;
+      onDraft((now) =>
+        now[field] === sent ? { ...now, [field]: undefined } : now,
+      );
+    },
+  };
+}
+export type EntryTools = ReturnType<typeof entryTools>;
+
+export function QuestionBox({
+  data,
+  entryKey,
+  label,
+  hint,
+  chips,
+  draft,
+  tools,
+  paused,
+  expired,
+  onSkip,
+}: {
+  data: Data;
+  entryKey: string;
+  label: string;
+  hint?: string;
+  chips: ChipSet;
+  draft: EntryDraft;
+  tools: EntryTools;
+  paused: boolean;
+  expired: boolean;
+  // 건너뛸 수 없는 물음이면 주지 않습니다.
+  onSkip?: () => void;
+}) {
+  const item = data.review.entries[entryKey];
+  const answers = answered(item);
+  const asked = data.review.experiences[item.source]?.asked.at(-1) ?? "";
+  // 역량 여럿이 한 경험을 함께 쓰므로 다른 역량을 물은 기록은 보지 않습니다.
+  const topic = competencies(data).includes(asked) || !asked ? entryKey : asked;
+  const examples = isConflicted(data, entryKey)
+    ? []
+    : (chips[topic] ?? chips.default);
+  const answer = draft.answer ?? "";
+  return (
+    <div className="goal-question">
+      {answers.length > 0 && (
+        <details>
+          <summary className="goal-summary">
+            지금까지의 답 {answers.length}개
+          </summary>
+          <dl className="goal-answers">
+            {answers.map((pair, index) => (
+              <div key={index}>
+                <dt className="goal-hint">{pair.question}</dt>
+                <dd className="goal-answer">{pair.answer}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      )}
+      <PasteField
+        label={label}
+        hint={hint}
+        value={answer}
+        rows={2}
+        limit={MAX_TEXT}
+        busy={expired}
+        onChange={(text) => tools.write({ answer: text })}
+      />
+      <div className="goal-options">
+        {examples.map(({ label: name, text }) => (
+          <button
+            key={name}
+            type="button"
+            className="goal-option"
+            disabled={expired}
+            onClick={() =>
+              tools.write({ answer: answer.trim() ? `${answer}\n${text}` : text })
+            }
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      <div className="goal-form-actions">
+        {onSkip && (
+          <button
+            className="goal-plain"
+            disabled={paused || Boolean(answer.trim())}
+            onClick={onSkip}
+          >
+            건너뛰기
+          </button>
+        )}
+        <button
+          className="goal-second"
+          disabled={paused || !answer.trim() || answer.length > MAX_TEXT}
+          onClick={() =>
+            void tools.submit("answer", { op: "chat", text: answer.trim() })
+          }
+        >
+          보내기
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function DraftText({
+  data,
+  entryKey,
+  label,
+  heading = true,
+  draft,
+  tools,
+  paused,
+  expired,
+  locked = false,
+  fixing,
+}: {
+  data: Data;
+  entryKey: string;
+  label: string;
+  heading?: boolean;
+  draft: EntryDraft;
+  tools: EntryTools;
+  paused: boolean;
+  expired: boolean;
+  // 분석 중이거나 다시 만들어야 해서 고칠 수 없습니다.
+  locked?: boolean;
+  fixing: Fixing;
+}) {
+  const { entries, experiences } = data.review;
+  const item = entries[entryKey];
+  const work = experiences[item.source];
+  const card = data.cards?.[sourceOf(data, entryKey) ?? entryKey];
+  const editing = draft.body !== undefined;
+  const unsaved = isUnsaved(data, entryKey, draft);
+  const body = draft.body ?? "";
+  return (
+    <>
+      <Achievement text={item.achievement} />
+      {editing ? (
+        <>
+          <PasteField
+            label={label}
+            value={body}
+            rows={6}
+            busy={expired}
+            autoFocus
+            onChange={(text) => tools.write({ body: text })}
+          />
+          <div className="goal-form-actions">
+            <button
+              className="goal-plain"
+              onClick={() => tools.write({ body: undefined })}
+            >
+              취소
+            </button>
+            <button
+              className="goal-second"
+              disabled={
+                paused ||
+                locked ||
+                !unsaved ||
+                !body.trim() ||
+                body.length > MAX_TEXT
+              }
+              onClick={() =>
+                void tools.submit("body", { op: "edit", text: body.trim() })
+              }
+            >
+              반영
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {heading && <h3 className="goal-legend">{label}</h3>}
+          <p className="goal-written">{item.body}</p>
+        </>
+      )}
+      <MissingItems items={data.missing_items?.[entryKey]} />
+      {(fixing === "revise" || item.proposal) && (
+        <ReviseRequest
+          entry={item}
+          options={reviseOptions.filter(
+            ({ needsResult }) =>
+              !needsResult ||
+              (work &&
+                resultCanLead([work], card?.outcome === "미달", card?.lines)),
+          )}
+          unsaved={unsaved}
+          disabled={paused || locked}
+          onRevise={async (text) =>
+            (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
+              .proposal
+          }
+          onApply={async () => {
+            if (
+              unsaved &&
+              !confirm("적용하지 않은 편집은 사라집니다. 제안을 적용할까요?")
+            )
+              return;
+            if (await tools.command({ op: "apply" }))
+              tools.write({ body: undefined });
+          }}
+          onKeep={() => void tools.command({ op: "keep" })}
+        />
+      )}
+    </>
+  );
+}
+
+export type Fixing = "" | "menu" | "revise";
+export const useFixing = () => useState<Fixing>("");
+export function FixButtons({
+  item,
+  draft,
+  tools,
+  paused,
+  locked = false,
+  fixing,
+  onFix,
+}: {
+  item: { body: string };
+  draft: EntryDraft;
+  tools: EntryTools;
+  paused: boolean;
+  locked?: boolean;
+  fixing: Fixing;
+  onFix: (fixing: Fixing) => void;
+}) {
+  return (
+    <>
+      <button
+        className="goal-plain"
+        aria-expanded={Boolean(fixing)}
+        disabled={locked}
+        onClick={() => onFix(fixing ? "" : "menu")}
+      >
+        고치기
+      </button>
+      {fixing && (
+        <>
+          <button
+            className="goal-option"
+            disabled={paused || locked || draft.body !== undefined}
+            onClick={() => tools.write({ body: item.body })}
+          >
+            직접 고치기
+          </button>
+          <button
+            className="goal-option"
+            aria-pressed={fixing === "revise"}
+            disabled={locked}
+            onClick={() => onFix(fixing === "revise" ? "menu" : "revise")}
+          >
+            AI 수정
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
+export const GRADE_NOTE_ID = "goal-grade-note";
+export function GradeSelect({
+  data,
+  entryKey,
+  tools,
+  paused,
+}: {
+  data: Data;
+  entryKey: string;
+  tools: EntryTools;
+  paused: boolean;
+}) {
+  const skill = competencies(data).includes(entryKey);
+  return (
+    <label className="goal-grade">
+      등급
+      <select
+        className="goal-input goal-move"
+        aria-label={`${entryKey} 등급`}
+        value={data.review.entries[entryKey].grade ?? ""}
+        aria-describedby={GRADE_NOTE_ID}
+        disabled={paused}
+        onChange={(event) =>
+          void tools.command({ op: "grade", text: event.target.value })
+        }
+      >
+        <option value="">미선택</option>
+        {Object.entries(grades).map(([code, label]) => (
+          <option key={code} value={code}>
+            {/* 역량의 D는 지금 화면처럼 '개선필요'로 보여 줍니다. */}
+            {skill && code === "D" ? "개선필요" : label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}

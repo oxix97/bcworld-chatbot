@@ -6,16 +6,22 @@ import {
   SessionExpired,
   type Data,
 } from "../api";
-import { CardStep, type CardDraft, type Chips } from "./CardStep";
+import { CardStep } from "./CardStep";
+import { CompetencyStep } from "./CompetencyStep";
+import type { ChangeDraft, Chips, EntryDraft } from "./EntryParts";
+import { FinishStep } from "./FinishStep";
 import { GoalsStep, type Body, type Drafts } from "./GoalsStep";
 import {
+  autoCommand,
   cardKeys,
   defaultChoice,
   isGoalsOnly,
   isSettled,
   nextCard,
   reachable,
+  LIST_KEY,
   startCommands,
+  started,
   STEPS,
   stepOf,
   toAnalyze,
@@ -29,22 +35,32 @@ import "./goal.css";
 const RESET = { op: "reset" };
 const NO_DRAFTS: Drafts = { goals: "", work: "" };
 
-// '올해 목표 적기'를 골랐는지만 브라우저에 둡니다. 적은 글은 두지 않습니다.
-const GOALS_ONLY = "goal-goals-only";
-function keepGoalsOnly(on: boolean) {
+// 새로고침해도 이어야 하는 표시만 브라우저에 둡니다. 적은 글은 두지 않습니다.
+// goals-only는 '올해 목표 적기'를 골랐다는 것이고, 나머지는 저절로 보내는 명령을 이미 보냈다는 것입니다.
+type Mark = "goals-only" | "linked" | "summarized";
+// 브라우저가 막았으면 새로고침하기 전까지만 기억합니다.
+const marks = new Set<Mark>();
+function mark(name: Mark, on: boolean) {
+  if (on) marks.add(name);
+  else marks.delete(name);
   try {
-    if (on) sessionStorage.setItem(GOALS_ONLY, "1");
-    else sessionStorage.removeItem(GOALS_ONLY);
+    if (on) sessionStorage.setItem(`goal-${name}`, "1");
+    else sessionStorage.removeItem(`goal-${name}`);
   } catch {
-    // 브라우저가 막았으면 새로고침한 뒤 평가 쓰기로 엽니다.
+    // marks에는 남습니다.
   }
 }
-function keptGoalsOnly() {
+function marked(name: Mark) {
+  if (marks.has(name)) return true;
   try {
-    return sessionStorage.getItem(GOALS_ONLY) === "1";
+    return sessionStorage.getItem(`goal-${name}`) === "1";
   } catch {
     return false;
   }
+}
+function forgetSent() {
+  mark("linked", false);
+  mark("summarized", false);
 }
 
 // 카드를 쓰는 단계부터 남은 분석을 보냅니다. 줄을 나누는 동안에는 보내지 않습니다.
@@ -62,8 +78,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
   const [expired, expire] = useState(false);
   // 정리하기 전의 글입니다. 다른 단계에 다녀와도 남도록 여기에 둡니다.
   const [drafts, draft] = useState(NO_DRAFTS);
-  // 카드마다 보내지 않은 글입니다. 목표 순서가 바뀌어도 따라가도록 목표 id로 둡니다.
-  const [writing, write] = useState<Record<string, CardDraft>>({});
+  // 항목마다 보내지 않은 글입니다. 성과는 목표 순서가 바뀌어도 따라가도록 목표 id로 둡니다.
+  const [writing, write] = useState<Record<string, EntryDraft>>({});
   const [opened, setOpened] = useState<string>();
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   const latest = useRef<Data>(undefined);
@@ -138,9 +154,16 @@ export function GoalApp({ chips }: { chips: Chips }) {
   async function send<T extends Body>(
     bodies: T[],
     sent?: (body: T) => void,
-    key = "성과 1",
+    key?: string,
   ): Promise<Data | undefined> {
     msg("");
+    return deliver(bodies, sent, key);
+  }
+  async function deliver<T extends Body>(
+    bodies: T[],
+    sent?: (body: T) => void,
+    key = LIST_KEY,
+  ): Promise<Data | undefined> {
     lock(true);
     const last = await sendInOrder(
       bodies,
@@ -181,7 +204,15 @@ export function GoalApp({ chips }: { chips: Chips }) {
       // 다시 들어오면 실패했던 카드도 한 번 더 보냅니다.
       fail((map) => map.clear());
     }
-    if (!expired) refill();
+    if (expired) return;
+    // 저절로 보내는 명령은 실패해도 되풀이하지 않습니다. 화면에 버튼이 남습니다.
+    const command = autoCommand(data, next);
+    if (command && !marked(command.name)) {
+      mark(command.name, true);
+      // 앞서 확정할 때 받은 안내를 지우지 않습니다.
+      void deliver([command.body], undefined, command.key);
+    }
+    refill();
   }
 
   useEffect(() => {
@@ -191,6 +222,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
         .then((opened) => {
           msg("");
           store(opened);
+          // 다른 리뷰에서 남은 표시입니다.
+          if (!started(opened)) forgetSent();
           enter(stepOf(opened));
         })
         .catch((err) => {
@@ -204,14 +237,14 @@ export function GoalApp({ chips }: { chips: Chips }) {
   }, []);
 
   if (!data) return <p className="goal-loading">{notice || "리뷰 준비 중…"}</p>;
-  const chosen = choice ?? defaultChoice(data, keptGoalsOnly());
+  const chosen = choice ?? defaultChoice(data, marked("goals-only"));
   const goalsOnly = isGoalsOnly(data, chosen);
 
   async function start() {
     const commands = startCommands(data!, chosen);
     if (commands.length && !(await send(commands))) return;
     choose(chosen);
-    keepGoalsOnly(chosen.goalsOnly);
+    mark("goals-only", chosen.goalsOnly);
     go("goals");
   }
   async function reset() {
@@ -219,7 +252,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
     queue.dropAnalyses();
     if (!(await send([RESET]))) return;
     expire(false);
-    keepGoalsOnly(false);
+    mark("goals-only", false);
+    forgetSent();
     choose(undefined);
     draft(NO_DRAFTS);
     write({});
@@ -237,6 +271,9 @@ export function GoalApp({ chips }: { chips: Chips }) {
     if (key) openCard(key);
     else go("competencies");
   }
+
+  const changeDraft = (id: string, change: Parameters<ChangeDraft>[0]) =>
+    write((all) => ({ ...all, [id]: change(all[id] ?? {}) }));
 
   // 올해 목표 적기는 목표를 복사하면 끝납니다.
   const steps = reachable(data).filter(
@@ -305,9 +342,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
             busy={busy}
             expired={expired}
             chips={chips}
-            onDraft={(change) =>
-              write((all) => ({ ...all, [cardId]: change(all[cardId] ?? {}) }))
-            }
+            onDraft={(change) => changeDraft(cardId, change)}
             onOpen={openCard}
             onRetry={() => {
               fail((map) => map.delete(cardKey));
@@ -322,13 +357,32 @@ export function GoalApp({ chips }: { chips: Chips }) {
             onLines={() => go("goals")}
             send={send}
           />
+        ) : step === "competencies" ? (
+          <CompetencyStep
+            data={data}
+            drafts={writing}
+            busy={busy}
+            expired={expired}
+            chips={chips}
+            onDraft={changeDraft}
+            onCards={() => go("cards")}
+            onFinish={() => go("finish")}
+            send={send}
+          />
         ) : (
-          <section className="goal-card">
-            <h1 className="goal-title">
-              {STEPS.find(({ step: name }) => name === step)!.label}
-            </h1>
-            <p className="goal-text">이 단계의 화면은 아직 만들고 있습니다.</p>
-          </section>
+          <FinishStep
+            data={data}
+            drafts={writing}
+            busy={busy}
+            expired={expired}
+            onDraft={changeDraft}
+            onGo={(key) => {
+              const goalId = data.cards?.[key]?.goal_id;
+              if (goalId) keepOpened(goalId);
+              go(goalId ? "cards" : "competencies");
+            }}
+            send={send}
+          />
         )}
       </main>
     </div>

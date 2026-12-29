@@ -443,6 +443,81 @@
   flex-basis: 100%;
   text-align: right;
 }
+.goal-skills {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.goal-skill,
+.goal-entry {
+  margin: 0;
+  padding: 20px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  font-size: inherit;
+}
+.goal-skill-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+.goal-skill-head .goal-hint {
+  margin: 0;
+}
+.goal-skill-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.goal-state {
+  color: #475569;
+}
+.goal-state.goal-warning {
+  color: #9a3412;
+  font-weight: 600;
+}
+.goal-skill-act {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.goal-skill-act .goal-second,
+.goal-skill-act .goal-plain,
+.goal-skill-act.goal-plain {
+  padding: 5px 10px;
+}
+.goal-skill .goal-question {
+  margin: 12px 0;
+}
+.goal-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.goal-tools .goal-plain {
+  padding: 4px 8px 4px 0;
+}
+.goal-alert-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.goal-skill .goal-written,
+.goal-entry .goal-written {
+  margin-bottom: 8px;
+}
+.goal-title + .goal-alert,
+.goal-text + .goal-alert,
+.goal-hint + .goal-alert {
+  margin-top: 16px;
+}
 .goal-step-button:focus-visible,
 .goal-tab:focus-visible,
 .goal-option:focus-visible,
