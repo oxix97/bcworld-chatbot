@@ -646,8 +646,47 @@ hr {
   gap: 4px 16px;
 }
 .responseTime {
+  gap: 4px;
   margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
   font-variant-numeric: tabular-nums;
+}
+/* 기다리는 동안에도 표를 펼칠 수 있게 합니다. */
+[aria-busy="true"] .responseTime {
+  pointer-events: auto;
+}
+.responseTimeTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.responseTimeTable th,
+.responseTimeTable td {
+  padding: 2px 12px 2px 0;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+.responseTimeTable thead {
+  opacity: 0.75;
+}
+/* 막대 칸이 남는 폭을 쓰고, 좁으면 먼저 줄어듭니다. */
+.responseTimeTable td:nth-child(3) {
+  width: 100%;
+}
+.responseTimeTable td > div {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--blue);
+}
+@media (max-width: 640px) {
+  .responseTimeTable tbody th {
+    min-width: 112px;
+    white-space: normal;
+    word-break: keep-all;
+  }
 }
 .tracker {
   margin: 16px 2px 0;
