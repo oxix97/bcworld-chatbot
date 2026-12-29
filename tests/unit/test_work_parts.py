@@ -188,6 +188,12 @@ def test_joined_line_stays_short_enough():
     assert len(parts) > 1 and all(len(p.text) <= LINE_TEXT_MAX for p in parts)
 
 
+def test_period_is_kept_apart_when_the_line_is_already_long():
+    line = "가" * (LINE_TEXT_MAX - 2)
+    [head, work] = work_parts(f"1분기\n- {line}")
+    assert (head.text, work.text, work.periods) == ("1분기", line, "1분기")
+
+
 # 사라지는 줄
 
 
