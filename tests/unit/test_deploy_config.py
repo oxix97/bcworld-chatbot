@@ -11,7 +11,7 @@ def test_vercel_json_deploys_only_main_branch():
     assert config["installCommand"] == "npm --prefix web ci"
     assert config["buildCommand"] == "npm --prefix web run build"
     assert config["outputDirectory"] == "web/dist"
-    # 위에서부터 처음 맞는 규칙을 씁니다. 개발 주소만 시험용 서버로 가고 나머지는 운영 서버로 갑니다(#292, #299).
+    # 위에서부터 처음 맞는 규칙을 씁니다. 개발 주소만 시험용 서버로 가고 나머지는 운영 서버로 갑니다(#292, #299, #302).
     assert config["rewrites"] == [
         {
             "source": "/api/review",
@@ -20,7 +20,7 @@ def test_vercel_json_deploys_only_main_branch():
         },
         {
             "source": "/api/review",
-            "destination": "https://stockwellness.duckdns.org/bcworldchatbot/api/review",
+            "destination": "https://34-47-79-29.sslip.io/api/review",
         },
     ]
 
