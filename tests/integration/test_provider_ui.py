@@ -31,6 +31,12 @@ def test_web_shows_name_from_server():
     assert source.count('data.provider !== "mock" && (') == 2
 
 
+def test_response_time_is_next_to_model_name():
+    source = re.sub(r"\s+", " ", MAIN)
+    assert "가상 사례만 입력하세요. <ResponseTime />" in source
+    assert source.count("<ResponseTime />") == 1
+
+
 def test_web_accepts_missing_provider_name():
     assert "provider: string;" in API
     assert "provider_name?: string;" in API

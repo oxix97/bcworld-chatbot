@@ -6,7 +6,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..ai.schemas import Analysis, MemoUnit, WorkItem
-from .enums import Action, EvidenceSource, Quality, Status
+from .enums import Action, Direction, EvidenceSource, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
 criteria = json.loads((DATA / "competencies.json").read_text(encoding="utf-8"))
@@ -61,6 +61,8 @@ class Experience(Model):
     goal: str = ""
     actual: str = ""
     unit: str = ""
+    # 비어 있으면 높을수록 좋은 목표로 봅니다(#305).
+    direction: Direction | Literal[""] = ""
     cause: str = ""
     response: str = ""
     empty_response: bool = False

@@ -366,7 +366,7 @@ AI를 켠 서버에서 위의 예시처럼 목표를 적으면 목표마다 카�
 | 3 | `사용 안 함` | `UNUSED_IMPORT_SLOT` L689 · `사용 안 함` | 일치 |
 | 3 | `업무 상황` | `classifyFactRows` L708 · `업무 상황` | 일치 |
 | 3 | `목표·실적` | `classifyFactRows` L714 · `목표·실적` | 일치 |
-| 3 | `목표 40명 · 실적 28명` | `classifyGoalActual` L731 · `목표 ${goal}${rateInfo.unit} · 실적 ${actual}${rateInfo.unit}` | 일치 |
+| 3 | `목표 40명 · 실적 28명` | `classifyGoalActual` L731 · `목표 ${formatGoal(rateInfo)} · 실적 ${formatQuantity(rateInfo.actual, rateInfo.unit)}` | 일치 |
 | 3 | `확인됨` | `classifyFacts` L746 · `확인됨` | 일치 |
 | 3 | `추가 확인 필요` | `classifyFacts` L748 · `추가 확인 필요` | 일치 |
 | 3 | `선택 사항` | `classifyFacts` L749 · `선택 사항` | 일치 |
