@@ -45,6 +45,12 @@ def goal_lines(text: str) -> list[str]:
     return lines
 
 
+def _undated(text: str) -> list[Quantity]:
+    """기한에 든 수를 뺀 수치입니다."""
+    due = _DUE_RE.search(text)
+    return [q for q in quantities(text) if not (due and due.start() <= q.start < due.end())]
+
+
 def _as_written(q: Quantity, text: str) -> tuple[str, str]:
     """적은 그대로의 수와 단위입니다. '1억 2천만원'처럼 둘로 나눌 수 없으면 풀어 쓴 수입니다."""
     if match := _NUMBER_UNIT_RE.fullmatch(text[q.start : q.end]):
@@ -64,6 +70,9 @@ def _guessed_direction(
     kind: GoalKind, baseline: Quantity | None, target: Quantity, direction: str, text: str
 ) -> Direction:
     """원문에 방향이 없을 때 짐작합니다. direction은 AI의 답입니다."""
+    if not target.value:
+        # '0원 이상'이면 실적이 몇이든 이룬 것이 됩니다.
+        return "이하"
     if kind != "도달할 값":
         return "이상"
     if baseline and baseline.value != target.value:
@@ -100,7 +109,8 @@ def _goal(
     if not baseline and not _REACHED_VALUE_RE.match(text, target.end):
         goal.kind = _KINDS.get(kind, "도달할 값")
     goal.direction = written or _guessed_direction(goal.kind, baseline, target, direction, text)
-    goal.guessed = not written
+    # 다른 수치도 있으면 잘못 골랐을 수 있어 확인받습니다.
+    goal.guessed = not written or any(q not in (baseline, target) for q in _undated(text))
     return goal
 
 
@@ -131,7 +141,7 @@ def read_goal(line: str) -> Goal:
     """규칙으로 읽습니다. 못 읽은 칸은 비우고, 틀린 칸은 사용자가 고칩니다."""
     text = _plain(line)
     due = _DUE_RE.search(text)
-    found = [q for q in quantities(text) if not (due and due.start() <= q.start < due.end())]
+    found = _undated(text)
     baseline, target = _from_to(found, text) or (None, _only_target(found, text))
     return _goal(line, line, baseline, target, due[1] if due else "")
 
