@@ -3,10 +3,10 @@ from pathlib import Path
 from typing import Literal, get_args
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..ai.schemas import Analysis, MemoUnit, WorkItem
-from .enums import Action, Direction, EvidenceSource, Quality, Status
+from .enums import Action, Direction, EvidenceSource, GoalKind, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
 criteria = json.loads((DATA / "competencies.json").read_text(encoding="utf-8"))
@@ -28,6 +28,8 @@ ALL_COMPETENCIES = "역량 전체"
 # goal 요청의 source입니다. 연초 목표에 없던 업무라는 표시입니다(#242).
 OFF_GOAL = "목표 외 업무"
 GOAL_NAME_MAX = 100
+GOAL_TEXT_MAX = 200
+MAX_GOALS = 5
 # 한 성과에 묶을 수 있는 업무 수입니다(대표 업무 포함, #242).
 WORKS_MAX = 3
 
@@ -48,6 +50,30 @@ class UserContext(Model):
     # 평가 단계입니다. 하향 단계의 사례는 평가자가 관찰한 피평가자의 업무로 다루며,
     # 피평가자는 "피평가자"로만 부르고 이름·사번 같은 식별정보 필드는 두지 않습니다.
     evaluation_type: Stage
+
+
+class Goal(Model):
+    """목표 하나입니다. 업무(Experience)와 섞지 않고, 목표는 업무를 모릅니다(#306)."""
+
+    # 화면에서 공백만 남긴 칸은 빈 칸입니다.
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    id: str = Field(default="", validate_default=True)
+    text: str = Field(default="", max_length=GOAL_TEXT_MAX)
+    name: str = Field(max_length=GOAL_NAME_MAX)
+    baseline: str = ""
+    target: str = ""
+    unit: str = ""
+    direction: Direction = "이상"
+    # 원문에 방향이 없어 앱이 짐작했습니다.
+    guessed: bool = False
+    kind: GoalKind = "도달할 값"
+    due: str = ""
+
+    @field_validator("id")
+    @classmethod
+    def _new_id(cls, value: str) -> str:
+        return value or uuid4().hex
 
 
 class Experience(Model):

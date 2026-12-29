@@ -25,6 +25,7 @@ from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall, updated_d
 from ..policies.safety import guard
 from ..policies.writing import closed, observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
+from .goal_reading import checked_goal, read_goal
 from .mock import MockAIClient
 from .prompts import (
     DOWNWARD_EXTRACT,
@@ -36,6 +37,7 @@ from .prompts import (
     EXTRACT_GOAL,
     EXTRACT_IMPORTED,
     OVERALL,
+    READ_GOALS,
     RETRY,
     REVISE,
     SELF_SPLIT,
@@ -49,6 +51,7 @@ from .schemas import (
     Analysis,
     Draft,
     GoalAnalysis,
+    GoalDrafts,
     Message,
     Revision,
     SplitResult,
@@ -379,6 +382,22 @@ class LLMClient:
         return validate_split_result(
             result, text, downward=downward, ai_written=True
         )
+
+    def read_goals(self, lines):
+        answer = self.ask(
+            READ_GOALS,
+            {"goals": [{"number": n, "text": line} for n, line in enumerate(lines, 1)]},
+            GoalDrafts,
+            purpose="goals",
+        )
+        if answer.reject:
+            raise ValueError("실제 업무의 목표를 입력하세요.")
+        drafts = {draft.number: draft for draft in answer.goals}
+        # 번호가 빠진 줄도 목표에서 빠지지 않게 규칙으로 읽습니다.
+        return [
+            checked_goal(drafts[n], line) if n in drafts else read_goal(line)
+            for n, line in enumerate(lines, 1)
+        ]
 
     def needs_analysis(self, x):
         return x.analysis is None

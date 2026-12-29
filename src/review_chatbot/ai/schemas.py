@@ -100,6 +100,24 @@ class SplitResult(BaseModel):
     reject: bool = False
 
 
+class GoalDraft(BaseModel):
+    """목표 한 줄을 칸으로 나눈 AI의 답입니다(#306)."""
+
+    number: int
+    name: str
+    baseline: str
+    target: str
+    unit: str
+    direction: str
+    kind: str
+    due: str
+
+
+class GoalDrafts(BaseModel):
+    goals: list[GoalDraft]
+    reject: bool
+
+
 class MemoUnit(BaseModel):
     """메모에서 한 목표 아래에 적은 실적 하나입니다(#289)."""
 

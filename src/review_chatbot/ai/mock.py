@@ -26,6 +26,7 @@ from ..policies.writing import (
     polite_sentence,
     unique_sentences,
 )
+from .goal_reading import read_goal
 from .schemas import Draft, SplitResult
 from .splitter import (
     CONCRETE_VERB_RE,
@@ -925,6 +926,9 @@ class MockAIClient:
 
     def split_memo(self, text: str, *, stage=SELF_STAGE) -> SplitResult:
         return split_memo_text(text, downward=stage in DOWNWARD_STAGES)
+
+    def read_goals(self, lines):
+        return [read_goal(line) for line in lines]
 
     def needs_analysis(self, x):
         return False
