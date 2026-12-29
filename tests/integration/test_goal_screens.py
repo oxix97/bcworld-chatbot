@@ -1,0 +1,82 @@
+"""목표를 먼저 적는 화면(#307)의 문구를 소스로 확인합니다."""
+
+import re
+from pathlib import Path
+
+from review_chatbot.services.review import KEPT_REPLY
+
+WEB = Path(__file__).resolve().parents[2] / "web" / "src"
+SCREENS = [
+    path
+    for path in [*sorted((WEB / "goal").glob("*.tsx")), WEB / "goal" / "model.ts"]
+    if ".test." not in path.name
+]
+
+
+def sources() -> str:
+    return "\n".join(
+        re.sub(r"\s+", " ", path.read_text(encoding="utf-8")) for path in SCREENS
+    )
+
+
+def test_goal_screens_do_not_promise_saving_or_submission():
+    source = sources()
+    for word in ("저장", "가입", "추천 등급"):
+        assert word not in source
+    notice = "실제 평가로 제출되지 않습니다"
+    assert notice in source
+    assert "제출" not in source.replace(notice, "")
+
+
+def test_goal_screens_keep_grade_notes():
+    source = sources()
+    assert "등급은 본인이 선택합니다. AI는 추천하지 않습니다." in source
+    assert "등급은 평가자가 선택합니다. AI는 추천하지 않습니다." in source
+
+
+def test_goal_screens_tell_provider_only_when_live():
+    source = sources()
+    guarded = re.findall(r'data\.provider !== "mock" && [^;{}]*\{[^{}]*\}[^{}]*전송됩니다', source)
+    assert guarded and len(guarded) == source.count("전송됩니다")
+    # 제공자 이름은 서버가 알려 준 값만 씁니다.
+    assert not re.search("openai|gemini", source, re.IGNORECASE)
+
+
+def test_goal_screens_open_only_with_query():
+    main = " ".join((WEB / "main.tsx").read_text(encoding="utf-8").split())
+    assert re.search(
+        r"showsGoalScreens\(window\.location\.search\) \? \( <GoalApp [^>]*/> \) : \( <App /> \)", main
+    )
+
+
+def test_goal_styles_do_not_touch_current_screens():
+    css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    classes = re.findall(r"\.([A-Za-z][\w-]*)", css)
+    assert classes and all(name.startswith("goal-") for name in classes)
+    selectors = [s.strip() for s in re.findall(r"([^{};]+)\{", css)]
+    for selector in selectors:
+        if not selector.startswith("@"):
+            assert all(part.strip().startswith(".goal-") for part in selector.split(","))
+
+
+def test_goal_screens_know_the_kept_answer_reply():
+    # 화면은 이 말로 시작하는 답을 보고 반영하지 못한 답을 알립니다.
+    model = (WEB / "goal" / "model.ts").read_text(encoding="utf-8")
+    assert f'"{KEPT_REPLY}"' in model
+
+
+def test_goal_messages_stay_on_screen():
+    # 긴 화면의 맨 아래 버튼을 눌러도 안내와 처리 중 표시가 보여야 합니다.
+    css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
+    rule = css.split(".goal-messages {", 1)[1].split("}", 1)[0]
+    assert "position: sticky" in rule
+
+
+def test_goal_app_keeps_expiry_notice_and_rescued_text():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    # 만료되면 단계를 옮겨도 막힌 까닭이 보여야 합니다.
+    assert 'if (!keepNotice && !expired) msg("");' in app
+    # 갈 곳이 없어진 글은 사용자가 '지우기'를 누를 때만 지웁니다.
+    assert app.count('rescue("")') == 1
+    assert 'onClick={() => rescue("")}' in app

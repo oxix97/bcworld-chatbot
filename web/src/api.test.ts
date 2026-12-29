@@ -103,7 +103,7 @@ describe("request", () => {
     respond(200, { review: { entries: {} } });
     await post();
     expect(renderToStaticMarkup(createElement(ResponseTime))).toMatch(
-      /⏱ 질문 답변 \d+\.\d초</,
+      /⏱ \d+\.\d초 · 총 \d+\.\d초</,
     );
   });
 
