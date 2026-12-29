@@ -108,6 +108,33 @@ def test_unclear_target_is_left_empty(line):
     assert (g.baseline, g.target, g.unit, g.guessed) == ("", "", "", False)
 
 
+@pytest.mark.parametrize("line", ["미수금 0원", "미수금 0원 달성", "미수금 잔액 0원으로"])
+def test_zero_is_never_a_floor(line):
+    # '0원 이상'이면 실적이 몇이든 이룬 것이 된다. AI가 이상이라고 답해도 같다
+    assert cells(read_goal(line)) == ("0", "원", "이하", True, "도달할 값")
+    answered = checked_goal(draft(target="0", unit="원", direction="이상", kind="늘린 양"), line)
+    assert answered.direction == "이하" and answered.guessed
+
+
+def test_written_direction_of_zero_is_kept():
+    assert cells(read_goal("미수금 0원 초과")) == ("0", "원", "초과", False, "도달할 값")
+
+
+@pytest.mark.parametrize("line, target, unit", [
+    ("3일 이내 답변율 95%", "3", "일"), ("신입 5명 대상 교육 40시간 이상", "40", "시간"),
+])  # fmt: skip
+def test_another_number_in_the_line_is_asked_again(line, target, unit):
+    g = read_goal(line)
+    assert (g.target, g.unit, g.guessed) == (target, unit, True)
+    assert checked_goal(draft(target=target, unit=unit), line).guessed
+
+
+def test_baseline_and_due_are_not_other_numbers():
+    line = "처리 시간 3시간에서 2시간 이하로 단축, 12월 31일까지"
+    assert not read_goal(line).guessed
+    assert not checked_goal(draft(baseline="3", target="2", unit="시간"), line).guessed
+
+
 def test_target_is_the_number_with_a_direction_or_a_goal_word():
     assert read_goal("신입 5명 대상 교육 40시간 이상").target == "40"
     assert read_goal("신입 5명 대상 교육 목표 40시간").target == "40"
