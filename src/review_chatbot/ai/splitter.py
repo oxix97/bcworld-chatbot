@@ -10,7 +10,7 @@ from ..policies.grounding import (
     token,
 )
 from ..policies.grounding import unit as grounding_unit
-from ..policies.questions import compare, read_direction
+from ..policies.questions import compare, read_direction, read_limit, read_unit
 from ..policies.safety import _TITLE, OBSERVED_REDUCTION, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import formal, polite_sentence
@@ -271,6 +271,15 @@ def extract_goal_actual(text: str) -> tuple[str, str, str]:
             actual = match.group(3).strip()
             actual_unit = (match.group(4) or "").strip()
             unit = goal_unit if goal_unit and goal_unit == actual_unit else ""
+            goal_end = match.end(2 if goal_unit else 1)
+            limit_unit, limit = read_limit(text[goal_end:], goal_unit)
+            if limit and not unit:
+                # 낮을수록 좋은 목표는 단위를 칸마다 적힌 그대로 붙여, 서로 다르면 견주지 않게 합니다(#305).
+                if not goal_unit:
+                    goal_end = text.index(limit_unit, goal_end) + len(limit_unit)
+                actual_unit = actual_unit or read_unit(text[match.end(3) :])
+                actual_end = text.index(actual_unit, match.end(3)) + len(actual_unit)
+                return text[match.start(1) : goal_end], text[match.start(3) : actual_end], ""
             return goal, actual, unit
     return "", "", ""
 

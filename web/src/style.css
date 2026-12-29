@@ -639,6 +639,24 @@ hr {
 [aria-busy="true"] .provider[role="status"] {
   border-bottom: 2px solid var(--blue);
 }
+/* responseTime: 임시 응답 시간 표시(#309) */
+.provider:has(.responseTime) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+/* 이전 기록이 길어도 첫 줄이 모델 이름 옆에 남도록 두 줄을 안내 줄에 따로 놓습니다. */
+.responseTime {
+  display: contents;
+  font-variant-numeric: tabular-nums;
+}
+.responseTime > :first-child {
+  margin-left: auto;
+}
+.responseTime > :nth-child(2) {
+  flex-basis: 100%;
+  text-align: right;
+}
 .tracker {
   margin: 16px 2px 0;
   padding: 12px;
@@ -1256,7 +1274,8 @@ nav .entry > span {
 }
 .achievementMetrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 8px;
   margin: 0 0 10px;
 }

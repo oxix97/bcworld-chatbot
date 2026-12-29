@@ -314,5 +314,6 @@ def segments(body: str, x, *, downward: bool = False) -> list[DraftSegment] | No
     ]
 
 
-def required_values(x) -> tuple[str, str] | None:
-    return (_number(x.goal), _number(x.actual)) if is_shortfall(x) else None
+def required_values(x) -> tuple[str, str, str] | None:
+    """미달 업무의 (목표, 실적, 방향)입니다."""
+    return (_number(x.goal), _number(x.actual), x.direction) if is_shortfall(x) else None

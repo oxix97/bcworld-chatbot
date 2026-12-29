@@ -48,6 +48,7 @@ import {
   type ImportSlot,
   type OverallScope,
 } from "./api";
+import { ResponseTime } from "./responseTime";
 import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
@@ -1218,7 +1219,7 @@ function classifyGoalActual(
   const rateInfo =
     item.slot !== UNUSED_IMPORT_SLOT ? (rates?.[item.slot] ?? null) : null;
   return rateInfo
-    ? `목표 ${goal}${rateInfo.unit} · 실적 ${actual}${rateInfo.unit}`
+    ? `목표 ${formatGoal(rateInfo)} · 실적 ${formatQuantity(rateInfo.actual, rateInfo.unit)}`
     : `목표 ${goal} · 실적 ${actual}`;
 }
 function classifyFacts(
@@ -1543,7 +1544,7 @@ function AchievementCard({ rateInfo }: { rateInfo: AchievementRate }) {
           <Target aria-hidden="true" />
           <b>목표 대비 실적</b>
         </span>
-        <span className="calcBadge">입력한 수치로 계산</span>
+        {!limit && <span className="calcBadge">입력한 수치로 계산</span>}
       </div>
       <dl className="achievementMetrics">
         <div>
@@ -3143,7 +3144,7 @@ function App() {
         {data.provider !== "mock" && (
           <div className="provider">
             {data.model} · {data.level} · {data.provider_name || data.provider}에
-            전송됩니다. 가상 사례만 입력하세요.
+            전송됩니다. 가상 사례만 입력하세요. <ResponseTime />
           </div>
         )}
         {busy && (

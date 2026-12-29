@@ -1,4 +1,5 @@
 import demoExamples from "../../data/demo_examples.json";
+import { timed } from "./responseTime";
 
 export type EvidenceSource = "memo" | "answer";
 export type EvaluationStage = "셀프 평가" | "하향 1차" | "하향 2차";
@@ -173,6 +174,10 @@ export class SessionExpired extends Error {}
 export class RequestPending extends Error {}
 
 export async function request(method = "GET", body?: object): Promise<Data> {
+  return timed(body, () => send(method, body));
+}
+
+async function send(method: string, body?: object): Promise<Data> {
   if (import.meta.env.MODE === "preview") {
     if (method === "POST")
       throw Error("미리보기에서는 AI 작성과 저장을 사용할 수 없습니다.");

@@ -466,6 +466,7 @@ class LLMClient:
         for attr in FACTS:
             setattr(x, attr, getattr(a, attr))
         x.direction = updated_direction(before, x, text, earlier)
+        x.actual = ai_grounding.written_actual(x, f"{earlier}\n{text}")
         # 칸에 적은 기여는 이번 답변에 없어도 남깁니다. 지우기는 칸에서만 합니다.
         x.contribution = a.contribution or x.contribution
         x.analysis = a
@@ -530,6 +531,7 @@ class LLMClient:
             setattr(x, attr, getattr(x.analysis, attr))
         source = goal_items.source_of(x, number) if number else ""
         x.direction = updated_direction(before, x, text, source)
+        x.actual = ai_grounding.written_actual(x, f"{source}\n{text}")
         x.contribution = a.contribution or x.contribution
         if not x.goal_name:
             x.title = a.title

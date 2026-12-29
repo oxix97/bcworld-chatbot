@@ -2,7 +2,7 @@ import re
 from typing import NamedTuple
 
 from .grounding import LIST_MARK, evaluator_voice, normalized, require_grounded_numbers
-from .questions import read_direction
+from .questions import LIMITS
 from .writing import polite_sentence
 
 _GRADE = re.compile(
@@ -470,6 +470,9 @@ _OVERSTATEMENT = re.compile(
 )
 
 
+# '2시간 이하' 목표를 '넘는 성과'처럼 넘은 것을 이룬 일로 적은 말입니다(#305).
+BOAST = re.compile(r"성과|달성(?!하지)")
+
 UNGROUNDED_MESSAGE = "근거를 먼저 확인하세요."
 # 아직 일어나지 않은 일을 가리는 뒷말은 같은 줄에서만 봅니다. 다음 줄은 다른 말입니다(#287).
 OBSERVED_REDUCTION = re.compile(
@@ -514,17 +517,18 @@ def _values(text):
 
 def require_shortfall_sentence(text, facts, shortfall, claims=None):
     """claims는 과장 표현을 볼 (글, 근거)입니다. 없으면 text와 facts를 봅니다(#289)."""
-    goal, actual = (v.replace(",", "") for v in shortfall)
+    goal, actual, *direction = (v.replace(",", "") for v in shortfall)
     if not any(
         {goal, actual} <= _values(sentence)
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text)
     ):
         raise ValueError("목표 미달 사례는 목표와 실적을 함께 적은 문장을 포함해 주세요.")
     text, facts = claims or (text, facts)
-    # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다(#305).
-    is_limit = bool(read_direction(facts, goal, ""))
     for m in _OVERSTATEMENT.finditer(text):
-        if is_limit and "넘" in m.group():
+        # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다(#305).
+        rest = re.split(r"(?<=[.!?])\s|\n", text[m.end() :])[0]
+        exceeded = "넘" in m[0] and not BOAST.search(rest)
+        if exceeded and direction and direction[0] in LIMITS:
             continue
         if m.group() not in facts:
             raise ValueError("목표 미달 사실과 맞지 않는 과장 표현을 제거하세요.")

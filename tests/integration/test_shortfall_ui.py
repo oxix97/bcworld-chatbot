@@ -104,10 +104,16 @@ def test_web_hides_the_rate_of_a_lower_is_better_goal():
     card = block(MAIN_TSX, "function AchievementCard", "function ShortfallStepper")
     assert 'const limit = rateInfo.direction === "이하" || rateInfo.direction === "미만"' in card
     # 달성률 칸, 그리고 막대와 안내문입니다.
-    assert card.count("{!limit && (") == 2
-    assert card.index("{!limit && (") < card.index("metricRate")
+    # 계산하지 않으므로 '입력한 수치로 계산' 배지도 뺍니다.
+    assert card.count("{!limit && ") == 3
+    assert card.index("{!limit && ") < card.index("calcBadge") < card.index("metricRate")
     assert card.rindex("{!limit && (") < card.index("achievementBar") < card.index("achievementNote")
     assert "formatGoal(rateInfo)" in card
+    # 달성률 칸이 빠져도 남은 칸이 너비를 나눠 가집니다.
+    assert "grid-auto-flow: column" in block(STYLE_CSS, ".achievementMetrics {", "}")
+    fact = block(MAIN_TSX, "function classifyGoalActual", "function classifyFacts")
+    # goal 칸에 단위까지 적힌 목표('3영업일')에 단위를 또 붙이지 않게 서버가 읽은 수치를 씁니다.
+    assert "목표 ${formatGoal(rateInfo)} · 실적 ${formatQuantity(rateInfo.actual, rateInfo.unit)}" in fact
     aside = block(MAIN_TSX, "function ShortfallAside", "const OFF_GOAL")
     assert "`${formatGoal(rateInfo)} → ${formatQuantity(rateInfo.actual, rateInfo.unit)}`" in aside
 
