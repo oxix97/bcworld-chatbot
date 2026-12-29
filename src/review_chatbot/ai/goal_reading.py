@@ -234,7 +234,8 @@ def _parse_line(line: str) -> Goal | None:
         return None
     name, *rest = [" ".join(cell.split()) for cell in match[1].split("|")]
     cells = dict(cell.partition(" ")[::2] for cell in rest)
-    if len(name) > GOAL_NAME_MAX or not cells.keys() <= {"기준", "목표", "기한"}:
+    too_long = len(name) > GOAL_NAME_MAX or any(len(cell) > GOAL_TEXT_MAX for cell in rest)
+    if too_long or not cells.keys() <= {"기준", "목표", "기한"}:
         return None
     goal = Goal(text=match[1][:GOAL_TEXT_MAX], name=name, due=cells.get("기한", ""))
     baseline = cells.get("기준", "")
