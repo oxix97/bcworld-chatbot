@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from . import safety, shortfall
 from .grounding import _PERIOD, LIST_MARK, UNIT_PATTERN, normalized, token
-from .questions import limit_word, reaches
+from .questions import reaches, read_limit
 
 OTHERS_WORK = "다른 사람이 한 일의 수치입니다"
 
@@ -295,25 +295,36 @@ def _goals(sentence: str) -> list[Quantity]:
     return [q for q in quantities(sentence) if _GOAL.search(sentence[: q.start])]
 
 
+# 목표 수치 뒤에 붙는 방향 말입니다. _BOUND는 '3영업일 이내'처럼 목록에 없는 단위까지 읽습니다.
+_DIRECTION = r"\s*(?:이하|이내|미만|이상|초과)"
+_BOUND = rf"(?P<bound>\s*(?:[가-힣]{{1,3}})?{_DIRECTION})"
+
+
 def _check_goals(text: str, source: str, reached: Collection[str]) -> None:
     known = [q for s in _sentences(source) for q in _goals(s)]
     for q in (q for s in _sentences(text) for q in _goals(s)):
         if q.unit != "%" and known and q.value not in {k.value for k in known}:
             raise ValueError(f"입력한 목표가 아닙니다: {q}")
     if all_missed(source):
-        limits = {
-            q.value for s in _sentences(source) for q in _goals(s) if limit_word(s[q.end :])
-        }
+        limits = [
+            q for s in _sentences(source) for q in _goals(s) if read_limit(s[q.end :], q.unit)[1]
+        ]
         for sentence in _sentences(text):
             if sentence in reached:
                 continue
             for q in _goals(sentence):
-                # '목표 2시간 이하'를 넘겼다는 말은 이루지 못했다는 말입니다.
-                done = "완료|달성|채웠" + ("" if q.value in limits else "|넘")
-                if re.match(
-                    rf"\s*[을를]\s*(?:모두\s*|전부\s*|초과\s*)?(?:{done})",
+                claim = re.match(
+                    rf"{_BOUND}?\s*[을를]\s*(?:모두\s*|전부\s*|초과\s*)?(?:완료|달성|채웠|넘)",
                     sentence[q.end :],
-                ):
+                )
+                if not claim:
+                    continue
+                rest = sentence[q.end + claim.end() :]
+                # '목표 2시간 이하'를 넘겼다는 말은 이루지 못했다는 말입니다.
+                exceeded = claim[0].endswith("넘") and re.match("[었겼]습니다", rest)
+                is_limit = any(q.value == g.value and q.unit in (g.unit, "") for g in limits)
+                not_done = claim["bound"] and rest.startswith("하지")
+                if not (not_done or (is_limit and exceeded)):
                     raise ValueError(f"목표를 모두 이루지 않았습니다: {q}")
 
 
@@ -340,8 +351,26 @@ SHORT_WORDS = re.compile(r"(?:미달|못\s*미[치침쳤쳐]|미치지(?:\s*못)
 
 
 class GoalResult(NamedTuple):
-    rate: Decimal | None  # 목표가 0이면 없습니다.
+    rate: Decimal | None  # 낮을수록 좋은 목표는 달성률을 쓰지 않습니다.
     missed: bool
+
+
+# '4시간에서 1.5시간으로', '120건 가운데 2건'의 앞 수치는 실적이 아니라 견주는 기준입니다.
+_BASELINE = re.compile(r"\s*(?:에서|가운데|중(?![가-힣])|이던|였던|→|->)")
+_ACTUAL_HEAD = re.compile(r"(?:실적|실제)[^\d.\n]{0,8}$")
+
+
+def _limit_actual(
+    sentence: str, goal: Quantity, goals: list[Quantity], others: list[Quantity]
+) -> Quantity | None:
+    """낮을수록 좋은 목표의 실적입니다. 줄이기 전 값이나 전체 건수를 먼저 적는 일이 많아 따로 고릅니다."""
+    end = next((g.start for g in goals if g.start > goal.start), len(sentence))
+    near = [q for q in others if goal.start < q.start < end]
+    if goal == goals[0]:
+        near += [q for q in reversed(others) if q.start < goal.start]
+    near = [q for q in near if not _BASELINE.match(sentence, q.end)] or near
+    named = [q for q in near if _ACTUAL_HEAD.search(sentence[: q.start])]
+    return next(iter(named or near), None)
 
 
 def goal_results(source: str) -> list[GoalResult]:
@@ -350,13 +379,16 @@ def goal_results(source: str) -> list[GoalResult]:
     for sentence in _sentences(source):
         found, goals = quantities(sentence), _goals(sentence)
         for goal in goals:
+            unit, direction = read_limit(sentence[goal.end :], goal.unit)
             others = [q for q in found if q not in goals and q.unit in (goal.unit, "")]
-            others += [q for q in found if q not in goals and not goal.unit]
-            after = [q for q in others if q.start > goal.start]
-            actual = after[0] if after else others[-1] if others else None
-            direction = limit_word(sentence[goal.end :])
+            others += [q for q in found if q not in goals and not unit]
+            if direction:
+                actual = _limit_actual(sentence, goal, goals, others)
+            else:
+                after = [q for q in others if q.start > goal.start]
+                actual = after[0] if after else others[-1] if others else None
             if actual and (goal.value or direction):
-                rate = actual.value / goal.value * 100 if goal.value else None
+                rate = None if direction else actual.value / goal.value * 100
                 results.append(
                     GoalResult(rate, not reaches(goal.value, actual.value, direction))
                 )
@@ -574,7 +606,7 @@ def validate(
     downward: bool = False,
     reference: str = "",
     off_goal: bool = False,
-    shortfall: tuple[str, str] | None = None,
+    shortfall: tuple[str, ...] | None = None,
     reached: Collection[str] = (),
     short_source: str = "",
 ) -> None:
@@ -631,7 +663,7 @@ def user_text(x) -> str:
 Fields = list[tuple[str, Quantity]]
 
 _FIX = r"(?:정정|수정(?:합니다|할게요|해\s*주)|변경(?:합니다|할게요|해\s*주)|바꿔\s*주|고쳐\s*주)(?!셨|었|신)"
-_FIX_TO = re.compile(rf"\s*(?:(?:으로|로)\s*{_FIX}|(?:이|가)?\s*맞(?:습니다|아요))")
+_FIX_TO = re.compile(rf"(?P<direction>{_DIRECTION})?\s*(?:(?:으로|로)\s*{_FIX}|(?:이|가)?\s*맞(?:습니다|아요))")
 _NOT = r"\s*(?:이|가|은|는)?\s*아니(?:라|고)\s*"
 # '4건으로 정정합니다'에서 _FIX_TO 뒤에 남는 끝말입니다.
 _FIX_END = re.compile(
@@ -733,6 +765,8 @@ def said_after(before, after, text: str, *, downward: bool = False) -> list[str]
             written = sentence[new.start : new.end]
             # 반영한 정정 구절은 근거에 남기지 않아야 다음 정정이 옛 수치를 하나로 고릅니다.
             end = new.end
+            if (fix := _FIX_TO.match(sentence, end)) and fix["direction"]:
+                written += fix["direction"]
             for tail in (_FIX_TO, _FIX_END):
                 if hit := tail.match(sentence, end):
                     end = hit.end()
@@ -869,8 +903,9 @@ def _replace(
     # '확인 시간이 20분에서 10분으로'처럼 항목 이름이 바로 앞에 없으면 이름으로 고르지 않습니다.
     named = [p for p in places if label and p[2] == label]
     chosen = named or ([] if label and not old else places)
+    turned = re.search(rf"{_DIRECTION}$", written)
     # '확인 시간은 10분이 맞습니다'처럼 이미 적은 수치를 다시 확인한 말입니다.
-    if not old and any(
+    if not (old or turned) and any(
         q.value == new.value and q.unit == new.unit and _label(t[: q.start]) in (label, "")
         for t in said
         for q in quantities(t)
@@ -879,5 +914,9 @@ def _replace(
     if len({(name, q.value) for _, q, name in chosen}) != 1:
         return False
     for i, q, _ in reversed(chosen):
-        said[i] = said[i][: q.start] + written + said[i][q.end :]
+        rest = said[i][q.end :]
+        if turned:
+            # '3시간 이하로'처럼 방향까지 고쳤으면 옛 방향 말도 함께 바꿉니다(#305).
+            rest = re.sub(rf"^{_DIRECTION}", "", rest)
+        said[i] = said[i][: q.start] + written + rest
     return True

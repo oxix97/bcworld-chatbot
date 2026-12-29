@@ -97,55 +97,98 @@ def is_shortfall(x) -> bool:
     return outcome(x) == "미달"
 
 
-def limit_word(text: str) -> Literal["이하", "미만", ""]:
-    """수치 바로 뒤의 글이 낮을수록 좋은 목표라는 말로 시작하면 그 방향입니다."""
-    match = re.match(r"\s*(이하|이내|미만)", text)
-    if not match:
-        return ""
-    return "미만" if match[1] == "미만" else "이하"
+Limit = Literal["이하", "미만", ""]
+LIMITS = ("이하", "미만")
+_LIMIT = re.compile(r"\s*([가-힣]{1,3}?)?\s*(이하|이내|미만)")
+# '2시간 이하 목표', '2시간 이내를 목표로'처럼 뒤에 적기도 합니다.
+_LIMIT_THEN_GOAL = re.compile(_LIMIT.pattern + r"[을를]?\s*목표")
+
+
+def read_limit(rest: str, unit: str) -> tuple[str, Limit]:
+    """수치 바로 뒤의 글이 낮을수록 좋은 목표라는 말로 시작하면 (단위, 방향)입니다.
+
+    unit을 못 읽었으면 '3영업일 이내'처럼 목록에 없는 짧은 단위도 읽습니다."""
+    match = _LIMIT.match(rest)
+    if not match or (unit and match[1]):
+        return unit, ""
+    return unit or match[1] or "", "미만" if match[2] == "미만" else "이하"
 
 
 # ai_grounding._GOAL처럼 '목표' 바로 뒤의 수치만 목표로 봅니다. '목표 대비 2시간'은 목표가 아닙니다.
 _GOAL_HEAD = r"목표(?:(?!대비|실적|실제|보다|중)[^\d.\n]){0,8}"
+_FIXED = r"(?:(?:으로|로)\s*(?:정정|수정|변경|바꿔|고쳐)|(?:이|가)?\s*맞)"
+_Word = Literal["이하", "미만", "이상", "정정", ""]
+# '2시간 이상 걸림'은 목표를 고친 말이 아닙니다.
+_TURNED_BACK = re.compile(rf"\s*(?:이상|초과)\s*(?:{_FIXED}|입니다|이에요)")
 
 
-def _after_goal(text: str, goal: str, unit: str) -> list[str]:
-    """목표로 적은 수치와 단위가 나올 때마다 그 뒤에 이어진 글입니다."""
+def _goal_words(text: str, goal: str, unit: str, corrected: bool = False) -> list[_Word]:
+    """목표 수치를 적은 자리마다 뒤에 붙은 말입니다: 이하, 미만, 이상, 정정(수치만 고침), ''.
+
+    corrected면 '3시간이 맞습니다'처럼 '목표'라는 말 없이 고친 수치도 봅니다."""
     parsed = parse_quantity(goal)
     if parsed is None:
         return []
     text = _normalize_unit(text)
     name = parsed[1] or _normalize_unit(unit)
     units = r"\s*".join(map(re.escape, name.replace(" ", ""))) if name else UNIT_PATTERN
-    return [
-        text[m.end() :]
-        for m in re.finditer(
-            rf"({_GOAL_HEAD})?(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(?:{units})?", text
+    words: list[_Word] = []
+    for m in re.finditer(
+        rf"({_GOAL_HEAD})?(아니(?:라|고)\s*)?(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*({units})?", text
+    ):
+        if float(m[3].replace(",", "")) != parsed[0]:
+            continue
+        rest = text[m.end() :]
+        known = m[4] or name
+        limit = read_limit(rest, known)[1]
+        unlisted = "" if known else "[가-힣]{0,3}?"
+        fixed = m[2] or re.match(
+            rf"\s*{unlisted}\s*(?:이하|이내|미만|이상|초과)?\s*{_FIXED}", rest
         )
-        if float(m[2].replace(",", "")) == parsed[0]
-        # '2시간 이하 목표', '2시간 이내를 목표로'처럼 뒤에 적기도 합니다.
-        and (m[1] or re.match(r"\s*(?:이하|이내|미만)[을를]?\s*목표", text[m.end() :]))
-    ]
+        is_goal = m[1] or (limit and _LIMIT_THEN_GOAL.match(rest))
+        if not (is_goal or (corrected and fixed)):
+            continue
+        if limit:
+            words.append(limit)
+        elif _TURNED_BACK.match(rest):
+            words.append("이상")
+        else:
+            words.append("정정" if fixed else "")
+    return words
 
 
-def read_direction(text: str, goal: str, unit: str) -> Literal["이하", "미만", ""]:
+def _last_direction(words: list[_Word]) -> Limit | None:
+    """마지막에 적은 방향입니다. '이상'이면 ''이고, 방향을 적지 않았으면 None입니다."""
+    for word in reversed(words):
+        if word == "이하" or word == "미만":
+            return word
+        if word == "이상":
+            return ""
+    return None
+
+
+def read_direction(text: str, goal: str, unit: str) -> Limit:
     """목표 수치 바로 뒤에 적은 말만 읽습니다. 고쳐 적었으면 나중에 적은 말을 씁니다(#305)."""
-    words = [word for rest in _after_goal(text, goal, unit) if (word := limit_word(rest))]
-    return words[-1] if words else ""
+    return _last_direction(_goal_words(text, goal, unit)) or ""
 
 
 def updated_direction(before, x, answer: str, earlier: str = "") -> Direction | Literal[""]:
-    """목표 칸을 새로 채운 업무의 방향입니다. 이번 답, 앞서 읽은 방향, 앞의 글 순서로 봅니다.
+    """목표 칸을 새로 채운 업무의 방향입니다.
 
-    '목표는 3시간으로 정정합니다'처럼 수치만 고치면 앞의 방향을 남깁니다."""
-    if word := read_direction(answer, x.goal, x.unit):
-        return word
-    if any(re.match(r"\s*이상", rest) for rest in _after_goal(answer, x.goal, x.unit)):
-        return ""
+    같은 목표면 이번 답(answer)이 방향을 고칠 때만 바뀝니다. 목표가 바뀌었으면 이번 답, 앞의 글(earlier)
+    순서로 새 수치를 적은 자리의 말을 따르고, 수치만 고쳐 말한 답일 때만 앞의 방향을 남깁니다."""
+    old, new = parse_quantity(before.goal), parse_quantity(x.goal)
     same_unit = not (before.unit and x.unit) or before.unit == x.unit
-    if x.goal and before.direction and same_unit:
-        return before.direction
-    return read_direction(earlier, x.goal, x.unit)
+    kept: Direction | Literal[""] = before.direction if same_unit else ""
+    same_goal = bool(old and new and old[0] == new[0] and same_unit)
+    # 앞에 목표가 없었으면 '조를 40명 이하로 수정했습니다'는 목표를 고친 말이 아닙니다.
+    words = _goal_words(answer, x.goal, x.unit, corrected=bool(old) and not same_goal)
+    if not (words or same_goal):
+        words = _goal_words(earlier, x.goal, x.unit)
+    direction = _last_direction(words)
+    if direction is not None:
+        return direction
+    return kept if same_goal or (words and set(words) == {"정정"}) else ""
 
 
 class AchievementRate(TypedDict):

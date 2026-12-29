@@ -2,7 +2,7 @@ import re
 from typing import NamedTuple
 
 from .grounding import LIST_MARK, evaluator_voice, normalized, require_grounded_numbers
-from .questions import read_direction
+from .questions import LIMITS
 from .writing import polite_sentence
 
 _GRADE = re.compile(
@@ -514,17 +514,17 @@ def _values(text):
 
 def require_shortfall_sentence(text, facts, shortfall, claims=None):
     """claims는 과장 표현을 볼 (글, 근거)입니다. 없으면 text와 facts를 봅니다(#289)."""
-    goal, actual = (v.replace(",", "") for v in shortfall)
+    goal, actual, *direction = (v.replace(",", "") for v in shortfall)
     if not any(
         {goal, actual} <= _values(sentence)
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text)
     ):
         raise ValueError("목표 미달 사례는 목표와 실적을 함께 적은 문장을 포함해 주세요.")
     text, facts = claims or (text, facts)
-    # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다(#305).
-    is_limit = bool(read_direction(facts, goal, ""))
     for m in _OVERSTATEMENT.finditer(text):
-        if is_limit and "넘" in m.group():
+        # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다(#305).
+        exceeded = "넘" in m[0] and text[m.end() :].startswith("습니다")
+        if exceeded and direction and direction[0] in LIMITS:
             continue
         if m.group() not in facts:
             raise ValueError("목표 미달 사실과 맞지 않는 과장 표현을 제거하세요.")
