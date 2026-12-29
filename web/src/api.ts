@@ -22,6 +22,8 @@ export type AchievementRate = {
   unit: string;
   rate: number;
   shortfall: boolean;
+  // 목표에 적힌 방향입니다. 없으면 높을수록 좋은 목표입니다(#305).
+  direction?: "이상" | "초과" | "이하" | "미만";
 };
 export type Experience = {
   situation: string;
@@ -32,6 +34,7 @@ export type Experience = {
   goal?: string;
   actual?: string;
   unit?: string;
+  direction?: string;
   cause?: string;
   response?: string;
   empty_response?: boolean;

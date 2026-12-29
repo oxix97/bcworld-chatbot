@@ -10,7 +10,7 @@ from ..policies.grounding import (
     token,
 )
 from ..policies.grounding import unit as grounding_unit
-from ..policies.questions import is_shortfall
+from ..policies.questions import compare, read_direction, read_limit, read_unit
 from ..policies.safety import _TITLE, OBSERVED_REDUCTION, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import formal, polite_sentence
@@ -271,6 +271,15 @@ def extract_goal_actual(text: str) -> tuple[str, str, str]:
             actual = match.group(3).strip()
             actual_unit = (match.group(4) or "").strip()
             unit = goal_unit if goal_unit and goal_unit == actual_unit else ""
+            goal_end = match.end(2 if goal_unit else 1)
+            limit_unit, limit = read_limit(text[goal_end:], goal_unit)
+            if limit and not unit:
+                # 낮을수록 좋은 목표는 단위를 칸마다 적힌 그대로 붙여, 서로 다르면 견주지 않게 합니다(#305).
+                if not goal_unit:
+                    goal_end = text.index(limit_unit, goal_end) + len(limit_unit)
+                actual_unit = actual_unit or read_unit(text[match.end(3) :])
+                actual_end = text.index(actual_unit, match.end(3)) + len(actual_unit)
+                return text[match.start(1) : goal_end], text[match.start(3) : actual_end], ""
             return goal, actual, unit
     return "", "", ""
 
@@ -659,12 +668,12 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     clauses = split_actor_clauses(content)
     # 하향 평가에서 평가자 지원 절의 목표·실적은 피평가자의 목표·실적이 아닙니다(#139).
     evaluee_clauses = [c for c in clauses if not (downward and evaluator_support(c))]
-    goal, actual, unit = extract_goal_actual(
-        content if len(evaluee_clauses) == len(clauses) else " ".join(evaluee_clauses)
-    )
+    evaluee_text = content if len(evaluee_clauses) == len(clauses) else " ".join(evaluee_clauses)
+    goal, actual, unit = extract_goal_actual(evaluee_text)
     # 목표 미달 사례의 목표·실적 절은 goal·actual로만 두고 본인 행동·결과에 넣지 않습니다(#151·#152).
     # 초안은 목표·실적을 정형 문장(goal_actual_sentence)으로 쓰고, 역량 추천은 본인 행동만 봅니다.
-    shortfall = is_shortfall(SplitCase(goal=goal, actual=actual, unit=unit))
+    direction = read_direction(evaluee_text, goal, unit)
+    shortfall = compare(goal, actual, unit, direction) == "미달"
     task_parts: list[str] = []
     team_parts: list[str] = []
     action_parts: list[str] = []
@@ -759,7 +768,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         unit=unit,
         source_quote=source_quote,
     )
-    if is_shortfall(case):
+    if shortfall:
         for text in shortfall_texts:
             for field, value in zip(
                 ("cause", "response", "plan"), _shortfall_fields(text), strict=True
