@@ -317,7 +317,7 @@ class ReviewService:
         질문 한도(사례당 3번)는 같은 사례를 고른 역량끼리 공유하므로, `link_all`과 같은 순서(C)로
         질문을 배정하고 한도를 넘는 역량은 질문 없이 부분 초안(`partial`)으로 둡니다.
         """
-        if not all(map(self.settled, self.r.slots)):
+        if not (self.confirmed(self.r.slots) and all(map(self.settled, self.r.slots))):
             return None
         cases = [
             (p, self.r.experiences[self.r.entries[p].source]) for p in self.confirmed(self.r.slots)
