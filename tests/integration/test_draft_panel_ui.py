@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "web" / "src"
 API_TS = (WEB / "api.ts").read_text(encoding="utf-8")
 MAIN_TSX = (WEB / "main.tsx").read_text(encoding="utf-8")
+REVISE_TSX = (WEB / "goal" / "ReviseBox.tsx").read_text(encoding="utf-8")
 STYLE_CSS = (WEB / "style.css").read_text(encoding="utf-8")
 GRADE_NOTE = "등급은 본인이 선택합니다. AI는 추천하지 않습니다."
 SHF_TURNS = (
@@ -119,14 +120,14 @@ def test_draft_panel_moves_to_aside_with_three_column_layout():
 
 
 def test_missing_content_is_told_under_the_draft_and_the_proposal():
-    notice = block(MAIN_TSX, "function MissingItems", "\n}\n")
+    notice = block(REVISE_TSX, "function MissingItems", "\n}\n")
     assert "초안에 넣지 못한 내용 {items.length}건: {items.join(\", \")}" in " ".join(notice.split())
     # 운영 API가 아직 missing_items를 주지 않으면 보여 주지 않습니다.
     assert "if (!items?.length) return null;" in notice
     use = "<MissingItems items={data.missing_items?.[key]} />"
     panel = block(MAIN_TSX, '"draftPanel"', "</article>")
     assert panel.index("<DraftText") < panel.index(use) < panel.index("draftActions")
-    request = block(MAIN_TSX, "function ReviseRequest", "\n}\n")
+    request = block(REVISE_TSX, "function ReviseRequest", "\n}\n")
     assert request.index("AI 개선 제안") < request.index("<MissingItems items={missing} />")
     assert "missing={data.missing_items?.[key]}" in block(MAIN_TSX, "<ReviseRequest", "/>")
     # 확정은 막지 않습니다.
@@ -217,7 +218,7 @@ def test_draft_segments_api_drives_labels_only_for_shortfall_drafts():
 
 
 def test_fixed_requests_pass_the_input_screen():
-    table = block(MAIN_TSX, "const reviseOptions", "\n];")
+    table = block(REVISE_TSX, "const reviseOptions", "\n];")
     labels = re.findall(r'label:\s*"([^"]+)"', table)
     requests = re.findall(r'request:\s*"([^"]+)"', table)
     assert labels == ["간결하게", "문장 다듬기", "결과를 앞에"]
@@ -236,7 +237,7 @@ def test_opening_the_edit_screen_does_not_ask_ai():
 
 
 def test_revise_request_copy():
-    request = " ".join(block(MAIN_TSX, "function ReviseRequest", "\n}\n").split())
+    request = " ".join(block(REVISE_TSX, "function ReviseRequest", "\n}\n").split())
     for text in (
         "AI에게 수정 요청",
         "예) 두 문장으로 줄여 주세요",
@@ -263,7 +264,7 @@ def test_revise_request_copy():
 
 
 def test_typed_request_is_cleared_only_when_the_proposal_changes():
-    request = " ".join(block(MAIN_TSX, "function ReviseRequest", "\n}\n").split())
+    request = " ".join(block(REVISE_TSX, "function ReviseRequest", "\n}\n").split())
     kept = "if (proposal === undefined || proposal === entry.proposal) return false;"
     assert request.index(kept) < request.index("setProposedBy(label)")
     assert 'if (await ask("직접 입력", text.trim())) setText("");' in request
