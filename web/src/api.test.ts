@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   joinNotice,
@@ -8,6 +10,7 @@ import {
   type Experience,
   type ImportLine,
 } from "./api";
+import { ResponseTime } from "./responseTime";
 
 const respond = (status: number, body: object, headers?: HeadersInit) => {
   const fetchMock = vi
@@ -94,6 +97,14 @@ describe("request", () => {
   it("서버가 notice를 주지 않아도 응답을 받는다", async () => {
     respond(200, { review: { entries: {} } });
     expect(joinNotice((await post()).notice)).toBe("");
+  });
+
+  it("AI 요청에 걸린 시간을 화면에 남긴다", async () => {
+    respond(200, { review: { entries: {} } });
+    await post();
+    expect(renderToStaticMarkup(createElement(ResponseTime))).toMatch(
+      /⏱ 질문 답변 \d+\.\d초</,
+    );
   });
 
   it("미리보기에서는 POST를 보내지 않는다", async () => {
