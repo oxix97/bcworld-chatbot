@@ -295,7 +295,9 @@ def set_lines(s: ReviewService, lines: list[WorkLine]) -> None:
 
 
 def _work_of(s: ReviewService, owner: str) -> Experience:
-    return next(x for x in s.r.experiences.values() if x.goal_id == owner)
+    """목표의 카드가 쓰는 업무입니다."""
+    entries = (cast(Performance, s.r.entries[k]) for k in s.r.slots)
+    return s.r.experiences[next(e.source for e in entries if e.goal_id == owner)]
 
 
 def _new_work(s: ReviewService, owner: str) -> Experience:
@@ -337,14 +339,22 @@ def sync(s: ReviewService) -> None:
 
     for k, (owner, goal) in zip(cards, owners.items(), strict=True):
         entry = cast(Performance, r.entries[k])
+        restored = None
         if not entry.source:
-            x = _new_work(s, owner)
+            # 지웠다가 되살린 목표는 역량이 쓰고 있어 남겨 둔 업무를 다시 씁니다.
+            restored = next((x for x in r.experiences.values() if x.goal_id == owner), None)
+            x = restored or _new_work(s, owner)
             r.experiences[x.id] = x
             entry.source = x.id
         x = r.experiences[entry.source]
         if goal:
             entry.title = x.title = x.goal_name = goal.name
         _put_lines(s, k, x, goal, [line for line in r.lines if line.place == owner])
+        if restored:
+            _fill_goal(x, goal)
+            s._recheck(x)
+            if not x.conflict:
+                s.render(k, x)
     # 지운 목표의 업무는 역량이 쓰고 있을 때만 남깁니다.
     used = {entry.source for entry in r.entries.values()}
     for x in [x for x in r.experiences.values() if x.goal_id and x.id not in used]:
@@ -360,6 +370,10 @@ def _put_lines(
     quotes = [unit.quote for unit in x.memo_units]
     if texts == quotes and (not quotes or x.said[len(quotes)] == periods):
         return
+    entry = s.r.entries[k]
+    if entry.status == "SKIPPED" and (len(texts) > len(quotes) or not set(texts) <= set(quotes)):
+        # 적지 않기로 한 카드에 줄을 더하면 다시 쓰는 것입니다.
+        entry.status = "EDITING"
     # said는 줄, 기간, 답의 순서입니다. 답으로 정정한 줄은 고친 글 그대로 둡니다.
     said = dict(zip(quotes, x.said, strict=False))
     answers = x.said[len(quotes) + 1 :] if quotes else x.said
@@ -380,7 +394,7 @@ def _put_lines(
         x.empty_response = x.conflict = False
         _fill_goal(x, goal)
         if not goal:
-            x.title = cast(Performance, s.r.entries[k]).title = ""
+            x.title = cast(Performance, entry).title = ""
     s._recheck(x)
     if not x.conflict:
         s.render(k, x)
