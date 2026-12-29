@@ -41,8 +41,10 @@ def test_goal_screens_tell_provider_only_when_live():
 
 
 def test_goal_screens_open_only_with_query():
-    main = (WEB / "main.tsx").read_text(encoding="utf-8")
-    assert "showsGoalScreens(window.location.search) ? <GoalApp /> : <App />" in main
+    main = " ".join((WEB / "main.tsx").read_text(encoding="utf-8").split())
+    assert re.search(
+        r"showsGoalScreens\(window\.location\.search\) \? \( <GoalApp [^>]*/> \) : \( <App /> \)", main
+    )
 
 
 def test_goal_styles_do_not_touch_current_screens():

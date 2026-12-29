@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 GUIDE_PATH = ROOT / "docs" / "user-guide.md"
 GUIDE = GUIDE_PATH.read_text(encoding="utf-8")
 MAIN_TSX = (ROOT / "web" / "src" / "main.tsx").read_text(encoding="utf-8")
+REVISE_TSX = (ROOT / "web" / "src" / "goal" / "ReviseBox.tsx").read_text(encoding="utf-8")
+SOURCES = f"{MAIN_TSX}\n{REVISE_TSX}"
 GRADE_NOTE = "등급은 본인이 선택합니다. AI는 추천하지 않습니다."
 TABLE_HEADING = "## 화면 문구 대조표"
 FLOW_HEADINGS = (
@@ -54,15 +56,15 @@ FORBIDDEN = ("저장", "가입", "로그인", "제출")
 
 
 def source_block(identifier: str) -> str:
-    """main.tsx 최상위 function/const/type 선언 하나의 소스 구간을 반환한다."""
+    """main.tsx와 ReviseBox.tsx의 최상위 function/const/type 선언 하나의 소스 구간을 반환한다."""
     head = re.search(
         rf"^(?:export )?(?:async )?(?:function|const|type) {re.escape(identifier)}\b",
-        MAIN_TSX,
+        SOURCES,
         re.MULTILINE,
     )
-    assert head is not None, f"main.tsx에 {identifier} 선언이 없습니다."
-    tail = TOP_LEVEL.search(MAIN_TSX, head.end())
-    return MAIN_TSX[head.start() : tail.start() if tail else len(MAIN_TSX)]
+    assert head is not None, f"화면 코드에 {identifier} 선언이 없습니다."
+    tail = TOP_LEVEL.search(SOURCES, head.end())
+    return SOURCES[head.start() : tail.start() if tail else len(SOURCES)]
 
 
 def flatten(text: str) -> str:
