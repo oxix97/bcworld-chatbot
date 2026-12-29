@@ -15,16 +15,19 @@ import {
   type Chips,
   type EntryDraft,
 } from "./EntryParts";
-import { PasteField, type Send } from "./GoalsStep";
+import { GoalForm, GoalGuess, PasteField, type Send } from "./GoalsStep";
 import {
+  actualGuessText,
   addLine,
   cardKeys,
   cardState,
   confirmButton,
   commentLabel,
   currentQuestion,
+  editGoal,
   gradeNote,
   isConflicted,
+  isUnconfirmed,
   keptTurn,
   LIST_KEY,
   MAX_LINE,
@@ -109,6 +112,7 @@ export function CardStep({
   const dirty =
     unsaved ||
     draft.actual !== undefined ||
+    Object.keys(draft.goal ?? {}).length > 0 ||
     (asking && Boolean(draft.answer?.trim()));
   const button = confirmButton(data, cardKey, failed);
   const onward = nextCard(data, cardKey) ? "다음 목표" : "역량으로";
@@ -140,6 +144,9 @@ export function CardStep({
   }
   const primary = primaryButton();
 
+  const showsRead = hasContent && !analyzing;
+  const actualGuess = actualGuessText(card);
+  const unconfirmed = isUnconfirmed(data, cardKey);
   const showActualInput =
     typing ||
     draft.actual !== undefined ||
@@ -184,7 +191,32 @@ export function CardStep({
           <b className="goal-target-name">목표</b> {card.goal_text}
         </p>
       )}
-      {hasContent && !analyzing && goal?.target && (
+      {goal && (draft.goal || (showsRead && goal.guessed)) && (
+        <div className="goal-read">
+          {draft.goal ? (
+            <GoalForm
+              goal={goal}
+              changed={draft.goal}
+              paused={paused}
+              onChange={(changed) => tools.write({ goal: changed })}
+              onSubmit={async (changed, refuse) => {
+                const body = editGoal(goal.id, changed);
+                if (await send([body], undefined, undefined, refuse))
+                  tools.write({ goal: undefined });
+              }}
+              onClose={() => tools.write({ goal: undefined })}
+            />
+          ) : (
+            <GoalGuess
+              goal={goal}
+              paused={paused}
+              onConfirm={(body) => void send([body])}
+              onFix={() => tools.write({ goal: {} })}
+            />
+          )}
+        </div>
+      )}
+      {showsRead && goal?.target && (
         <form
           className={askActual ? "goal-actual goal-actual-ask" : "goal-actual"}
           onSubmit={(event) => {
@@ -217,6 +249,7 @@ export function CardStep({
                 aria-label="실적 고치기"
                 autoFocus={typing}
                 inputMode="decimal"
+                readOnly={paused}
                 maxLength={20}
                 value={actual}
                 onChange={(event) =>
@@ -262,7 +295,23 @@ export function CardStep({
               모르겠어요
             </button>
           )}
-          {card.gap_text && (
+          {actualGuess && draft.actual === undefined && (
+            <p className="goal-guess goal-line-break">
+              {actualGuess}
+              <button
+                type="button"
+                className="goal-plain"
+                aria-label={`맞습니다: 실적 ${card.actual}${card.unit}`}
+                disabled={paused}
+                onClick={() =>
+                  void tools.command({ op: "actual", text: card.actual })
+                }
+              >
+                맞습니다
+              </button>
+            </p>
+          )}
+          {card.gap_text && !unconfirmed && (
             <span
               className={
                 card.outcome === "미달" ? "goal-warning" : "goal-copied"
@@ -278,6 +327,11 @@ export function CardStep({
             </small>
           )}
         </form>
+      )}
+      {showsRead && unconfirmed && !card.actual_hint && (
+        <p className="goal-hint">
+          확인하면 목표와 견준 문장이 초안에 들어갑니다.
+        </p>
       )}
       {card.notes.map((note) => (
         <p className="goal-alert" key={note}>

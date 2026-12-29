@@ -1,0 +1,317 @@
+// 앱이 확인하지 못한 목표와 실적을 사용자에게 묻는 화면입니다(#308).
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { Card, Data, Goal } from "../api";
+import { CardStep } from "./CardStep";
+import { unsentTexts } from "./EntryParts";
+import { GoalForm, GoalsStep } from "./GoalsStep";
+import { card, entry, samples, withEntries } from "./sample";
+
+const KEY = "성과 1";
+const NOTE = "확인하면 목표와 견준 문장이 초안에 들어갑니다.";
+const UNREAD = "목표값을 읽지 못했습니다. 고쳐 적어 주세요.";
+const GOAL_ASK = "2시간 이하로 읽었습니다. 맞나요?";
+const ACTUAL_ASK = "2.5시간으로 읽었습니다. 맞나요?";
+const nothing = () => {};
+const judged = { outcome: "미달", gap_text: "목표보다 0.5시간 많습니다" } as const;
+
+const withGoal = (over: Partial<Goal>): Data => {
+  const [first, ...rest] = samples.goalsOnly.review.goals!;
+  const { review } = samples.goalsOnly;
+  return {
+    ...samples.goalsOnly,
+    review: { ...review, goals: [{ ...first, ...over }, ...rest] },
+  };
+};
+const cardStep = (goal: Partial<Goal>, read: Partial<Card>, over: object = {}) => {
+  const item = entry({ source: "w", quality: "SUFFICIENT", body: "점검표를 만들었습니다." });
+  const data = withEntries(withGoal(goal), { [KEY]: item });
+  data.cards = {
+    ...data.cards,
+    [KEY]: card({ actual: "2.5", needs_actual: false, ...read }),
+  };
+  return (
+    <CardStep
+      data={data}
+      cardKey={KEY}
+      failed={new Map()}
+      draft={{}}
+      busy={false}
+      expired={false}
+      chips={{ self: { default: [] }, downward: { default: [] } }}
+      onDraft={nothing}
+      onOpen={nothing}
+      onRetry={nothing}
+      onSettle={nothing}
+      onNext={nothing}
+      onLines={nothing}
+      send={async () => undefined}
+      {...over}
+    />
+  );
+};
+const renderCard = (...step: Parameters<typeof cardStep>) =>
+  renderToStaticMarkup(cardStep(...step));
+const goalsStep = (goal: Partial<Goal>, fix?: object, over: object = {}) => (
+    <GoalsStep
+      data={withGoal(goal)}
+      goalsOnly={false}
+      drafts={{ goals: "", work: "", fix: fix as never }}
+      busy={false}
+      expired={false}
+      onDraft={nothing}
+      send={async () => undefined}
+      onWrite={nothing}
+      onReview={nothing}
+      {...over}
+    />
+);
+const renderGoals = (...step: Parameters<typeof goalsStep>) =>
+  renderToStaticMarkup(goalsStep(...step));
+
+// 화면을 그리면서 요소를 모아, 브라우저 없이 버튼의 onClick을 부릅니다.
+type Drawn = ReactElement<Record<string, any>>;
+function inside(node: ReactNode): Drawn[] {
+  if (Array.isArray(node)) return node.flatMap(inside);
+  if (!isValidElement<Record<string, any>>(node)) return [];
+  const { type, props } = node;
+  if (typeof type === "function")
+    return inside((type as (props: object) => ReactNode)(props));
+  return [node, ...inside(props.children)];
+}
+function draw(step: ReactElement): Drawn[] {
+  let drawn: Drawn[] = [];
+  function Probe() {
+    drawn = inside(step);
+    return null;
+  }
+  renderToStaticMarkup(<Probe />);
+  return drawn;
+}
+const press = (drawn: Drawn[], label: string) =>
+  drawn
+    .find(({ type, props }) => type === "button" && props.children === label)!
+    .props.onClick();
+// 보낸 명령을 지금 응답으로 만들어 돌려줍니다.
+const sentBy = (send: ReturnType<typeof vi.fn>, data = withGoal({})) => {
+  const [body] = send.mock.calls[0][0];
+  return typeof body === "function" ? body(data) : body;
+};
+const buttons = (html: string) =>
+  [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map(([, label]) => label);
+const primary = (html: string) => html.match(/<button[^>]*class="goal-primary"[^>]*>/)![0];
+
+it("목표값을 읽지 못한 목표는 고치거나 수치가 없다고 답하게 한다", () => {
+  const html = renderGoals({ target: "", guessed: true });
+  expect(html).toContain(UNREAD);
+  expect(buttons(html)).toContain("수치 없는 목표입니다");
+  // 목표 두 개에 고치기가 하나씩입니다. 두 번째 목표는 방향을 짐작해 '맞습니다'가 있습니다.
+  expect(buttons(html).filter((label) => label === "고치기")).toHaveLength(2);
+  expect(buttons(html).filter((label) => label === "맞습니다")).toHaveLength(1);
+  expect(primary(html)).not.toContain("disabled");
+  expect(renderGoals({ target: "", guessed: false })).not.toContain(UNREAD);
+});
+
+it("목표값과 기준값 칸에는 숫자만 적으라고 알린다", () => {
+  expect(renderGoals({}, { id: "g1" }).match(/숫자만/g)).toHaveLength(2);
+});
+
+it("카드에서 목표를 확인하거나 그 자리에서 고칠 수 있다", () => {
+  const html = renderCard({ guessed: true }, judged);
+  expect(html).toContain(GOAL_ASK);
+  expect(html).toContain(NOTE);
+  expect(buttons(html)).toContain("맞습니다");
+  expect(html).not.toContain(judged.gap_text);
+  expect(primary(html)).not.toContain("disabled");
+  const fixing = renderCard({ guessed: true }, {}, { draft: { goal: { target: "2.5" } } });
+  expect(fixing).toContain('value="2.5"');
+  expect(buttons(fixing)).toContain("고친 내용 반영");
+  // 카드에서는 목표를 지우거나 옮기지 않습니다.
+  expect(buttons(fixing)).not.toContain("목표 지우기");
+  expect(buttons(fixing)).not.toContain("위로 옮기기");
+  expect(primary(fixing)).toContain("disabled");
+});
+
+it("카드에서도 읽지 못한 목표값을 묻는다", () => {
+  const html = renderCard(
+    { target: "", guessed: true },
+    { goal_text: "", actual: "", needs_actual: false },
+  );
+  expect(html).toContain(UNREAD);
+  expect(buttons(html)).toContain("수치 없는 목표입니다");
+  expect(buttons(html)).not.toContain("맞습니다");
+  // 수치가 없다고 답하면 견준 문장이 생기지 않습니다.
+  expect(html).not.toContain(NOTE);
+});
+
+it("카드에서 실적을 확인할 수 있고 확인 전에는 이뤘는지 보여 주지 않는다", () => {
+  const html = renderCard({}, { ...judged, actual_guessed: true });
+  expect(html).toContain(ACTUAL_ASK);
+  expect(html).toContain(NOTE);
+  expect(buttons(html).filter((label) => label === "맞습니다")).toHaveLength(1);
+  expect(html).not.toContain(judged.gap_text);
+  expect(primary(html)).not.toContain("disabled");
+  const typing = renderCard({}, { actual_guessed: true }, { draft: { actual: "3" } });
+  expect(typing).not.toContain(ACTUAL_ASK);
+});
+
+it("목표와 실적을 함께 물어도 안내는 한 번만 한다", () => {
+  const html = renderCard({ guessed: true }, { actual_guessed: true });
+  expect(html.split(NOTE)).toHaveLength(2);
+});
+
+it.each([
+  ["확인이 끝난 응답", { actual_guessed: false }],
+  ["확인 요청 칸이 없는 응답", {}],
+])("물을 것이 없으면 아무것도 더 보이지 않는다: %s", (_, over) => {
+  const html = renderCard({}, { ...judged, ...over });
+  expect(html).not.toContain("맞나요?");
+  expect(html).not.toContain("맞습니다");
+  expect(html).not.toContain(NOTE);
+  expect(html).toContain(judged.gap_text);
+});
+
+describe("누르면", () => {
+  const [g1, g2] = samples.goalsOnly.review.goals!;
+  const sender = (answer?: Data) => vi.fn(async (..._: unknown[]) => answer);
+
+  it("목표의 '맞습니다'는 화면에서 본 목표 그대로 확인 요청만 끈다", () => {
+    const steps = [
+      (send: unknown) => cardStep({ guessed: true }, {}, { send }),
+      (send: unknown) => goalsStep({ guessed: true }, undefined, { send }),
+    ];
+    for (const step of steps) {
+      const send = sender();
+      press(draw(step(send)), "맞습니다");
+      // 기다리는 동안 다른 탭에서 목표값이 바뀌었습니다.
+      expect(sentBy(send, withGoal({ target: "3", guessed: true }))).toEqual({
+        op: "goals",
+        goals: [{ ...g1, guessed: false }, g2],
+      });
+    }
+  });
+
+  it("실적의 '맞습니다'는 화면의 값을 보낸다", () => {
+    const send = sender();
+    press(draw(cardStep({}, { actual_guessed: true }, { send })), "맞습니다");
+    expect(sentBy(send)).toEqual({ op: "actual", text: "2.5" });
+  });
+
+  it.each<[string, Partial<Goal>, Partial<Goal>, boolean]>([
+    ["짐작한 목표를 고쳤다", { guessed: true }, { name: "새 이름" }, false],
+    ["읽지 못한 목표값을 적었다", { guessed: true, target: "" }, { target: "2" }, false],
+    ["읽지 못한 목표의 이름만 고쳤다", { guessed: true, target: "" }, { name: "새 이름" }, true],
+    ["읽지 못한 목표에 빈칸만 적었다", { guessed: true, target: "" }, { target: " " }, true],
+    ["읽은 목표값을 스스로 비웠다", { guessed: true }, { target: "" }, false],
+    ["수치 없는 목표를 고쳤다", { target: "" }, { name: "새 이름" }, false],
+  ])("'고친 내용 반영'의 확인 요청: %s", (_, goal, changed, guessed) => {
+    const steps = [
+      (send: unknown) => cardStep(goal, {}, { send, draft: { goal: changed } }),
+      (send: unknown) => goalsStep(goal, { id: "g1", goal: changed }, { send }),
+    ];
+    for (const step of steps) {
+      const send = sender();
+      press(draw(step(send)), "고친 내용 반영");
+      expect(sentBy(send, withGoal(goal)).goals[0]).toEqual({
+        ...g1,
+        ...goal,
+        ...changed,
+        guessed,
+      });
+      // 거절된 까닭을 이 칸에서 받습니다.
+      expect(send.mock.calls[0][3]).toBeTypeOf("function");
+    }
+  });
+
+  it("고치는 칸이 남아 있을 때만 거절된 까닭을 그 자리에서 받는다", () => {
+    const onSubmit = vi.fn();
+    const drawn = draw(
+      <GoalForm
+        goal={g1}
+        changed={{}}
+        paused={false}
+        onChange={nothing}
+        onSubmit={onSubmit}
+        onClose={nothing}
+      />,
+    );
+    press(drawn, "고친 내용 반영");
+    const [, refuse] = onSubmit.mock.calls[0];
+    // 칸이 닫혔으면 GoalApp이 화면 위에 보여 줍니다.
+    expect(refuse("가상 거절")).toBe(false);
+    drawn.find(({ props }) => props.className === "goal-form")!.props.ref.current = {};
+    expect(refuse("가상 거절")).toBe(true);
+  });
+
+  it("거절되면 고치던 목표를 그대로 두고, 받아들여지면 칸을 닫는다", async () => {
+    for (const [answer, closed] of [
+      [undefined, 0],
+      [samples.goalsOnly, 1],
+    ] as const) {
+      const send = sender(answer);
+      const onDraft = vi.fn();
+      const draft = { goal: { target: "두 시간 반" } };
+      press(draw(cardStep({}, {}, { send, draft, onDraft })), "고친 내용 반영");
+      await send.mock.results[0].value;
+      await Promise.resolve();
+      expect(onDraft).toHaveBeenCalledTimes(closed);
+    }
+  });
+});
+
+it("다른 리뷰로 바뀌면 카드에서 고치던 목표 이름을 따로 보여 준다", () => {
+  const drafts = { goals: "", work: "" };
+  expect(unsentTexts(drafts, { g1: { goal: { name: "고치던 이름" } } })).toBe("고치던 이름");
+});
+
+it("확인 전에는 AI 수정에서 결과를 앞세우지 않는다", () => {
+  const lines = [{ quote: "월 마감을 2시간에 끝냄", text: "", status: "applied", values: [] }];
+  const read = { lines: lines as never };
+  const revising = (over: Partial<Card>, goal: Partial<Goal> = {}) => {
+    const step = cardStep(goal, { ...read, ...over }, { draft: { revise: "" } });
+    const { data } = step.props as { data: Data };
+    data.review.experiences = { w: { result: "2시간에 끝냄" } as never };
+    data.review.entries[KEY].proposal = "제안";
+    return renderToStaticMarkup(step);
+  };
+  expect(revising({})).toContain("결과를 앞에");
+  expect(revising({ actual_guessed: true })).not.toContain("결과를 앞에");
+  expect(revising({}, { guessed: true })).not.toContain("결과를 앞에");
+});
+
+it("다른 값을 적어야 견줄 수 있으면 확인만 하면 된다고 말하지 않는다", () => {
+  const html = renderCard({}, { actual_guessed: true, actual_hint: "줄인 양을 적어 주세요" });
+  expect(html).toContain(ACTUAL_ASK);
+  expect(html).not.toContain(NOTE);
+});
+
+it("확인 버튼의 이름이 서로 다르다", () => {
+  const names = (html: string) =>
+    [...html.matchAll(/aria-label="((?:맞습니다|고치기|수치 없는)[^"]*)"/g)].map(([, name]) => name);
+  const goal = "월 마감 처리 시간 줄이기";
+  expect(names(renderCard({ guessed: true }, { actual_guessed: true }))).toEqual([
+    `고치기: ${goal}`,
+    `맞습니다: ${goal}`,
+    "맞습니다: 실적 2.5시간",
+  ]);
+  const all = names(renderGoals({ target: "", guessed: true }));
+  expect(all).toContain(`수치 없는 목표입니다: ${goal}`);
+  expect(all).toContain("맞습니다: 신입 교육 참여 늘리기");
+});
+
+it("기다리는 동안에는 실적 칸에 더 적을 수 없다", () => {
+  const field = (busy: boolean) =>
+    renderCard({}, {}, { busy }).match(/<input[^>]*aria-label="실적 고치기"[^>]*>/)![0];
+  expect(field(true)).toContain("readOnly");
+  expect(field(false)).not.toContain("readOnly");
+});
+
+it("확인을 요청한 목표를 고치면 목표값 칸부터 연다", () => {
+  const focused = (goal: Partial<Goal>) =>
+    draw(cardStep(goal, {}, { draft: { goal: {} } })).find(
+      ({ type, props }) => type === "input" && props.autoFocus,
+    )!.props.value;
+  expect(focused({ guessed: true })).toBe("2");
+  expect(focused({})).toBe("월 마감 처리 시간 줄이기");
+});
