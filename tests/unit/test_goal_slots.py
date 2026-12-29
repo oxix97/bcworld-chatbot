@@ -288,6 +288,16 @@ def test_skipped_items_do_not_hold_back_the_rest():
     assert "안내문" not in s.r.entries[O].body
 
 
+def test_recommendations_need_a_confirmed_performance():
+    s = written(*goals_of("재고 정리", "신청서 점검"), confirm=False)
+    s.run(FIRST, "leave")
+    s.run(SECOND, "leave")
+    assert s.competency_recommendations() is None
+    s.run(SECOND, "reopen")
+    s.run(SECOND, "accept")
+    assert s.competency_recommendations() is not None
+
+
 def test_leave_and_reopen_keep_the_text():
     s = finished(*goals_of("재고 정리", "신청서 점검"))
     body = s.r.entries[FIRST].body
@@ -339,6 +349,37 @@ def test_confirm_all_confirms_only_named_and_drafted():
         with pytest.raises(ValueError):
             s.run(ALL_COMPETENCIES, "confirm_all", names)
         assert snapshot(s) == before
+
+
+def test_confirm_all_takes_partial_and_changed_drafts():
+    s = started(*goals_of("재고 정리", "신청서 점검"))
+    # 둘째 업무는 결과를 적지 않아 질문이 남는다
+    for key, text in ((FIRST, WORK[0]), (SECOND, "제가 가상 신청서의 반려 사유를 기한 안에 분류했습니다.")):
+        s.run(key, text=text)
+        s.run(key, "accept")
+    s.run(ALL_COMPETENCIES, "link_all", f"{DUTY}\n{SHARING}")
+    s.run(SHARING, "accept")
+    s.run(FIRST, text="제가 재고표 사용 안내도 만들었습니다.")
+    states = {k: (s.r.entries[k].status, s.r.entries[k].quality) for k in (DUTY, SHARING)}
+    assert states == {DUTY: ("EDITING", "PARTIAL"), SHARING: ("NEEDS_REVIEW", "SUFFICIENT")}
+    s.run(ALL_COMPETENCIES, "confirm_all", f"{DUTY}\n{SHARING}")
+    assert s.confirmed(C) == [k for k in C if k in (DUTY, SHARING)]
+
+
+@pytest.mark.parametrize("left", ["초안 없음", "수정 제안", "수치 충돌"])
+def test_confirm_all_is_refused_as_a_whole(left):
+    s = drafted()
+    entry = s.r.entries[DUTY]
+    if left == "초안 없음":
+        entry.body = ""
+    elif left == "수정 제안":
+        entry.proposal = "제가 기한 안에 분류했습니다."
+    else:
+        s.r.experiences[entry.source].conflict = True
+    before = snapshot(s)
+    with pytest.raises(ValueError, match=DUTY):
+        s.run(ALL_COMPETENCIES, "confirm_all", f"{SHARING}\n{DUTY}")
+    assert snapshot(s) == before
 
 
 # 섞이지 않게 막는 것
