@@ -123,7 +123,9 @@ export function GoalApp({ chips }: { chips: Chips }) {
   // 다른 탭에서 새로 시작했습니다. 쓰던 글은 잃지 않게 따로 보여 주고 이 리뷰의 단계로 갑니다.
   function moveToReplaced(next: Data) {
     queue.dropAnalyses();
-    rescue(now.current.unsent);
+    // 앞서 남겨 둔 글도 사용자가 지울 때까지 둡니다.
+    const { unsent } = now.current;
+    rescue((kept) => [kept, unsent].filter(Boolean).join("\n\n"));
     write({});
     draft(({ goals, work }) => ({ goals, work }));
     choose(undefined);
@@ -221,7 +223,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
   }
   // 지난 안내는 지웁니다. 방금 보낸 명령의 안내를 들고 갈 때만 남깁니다.
   function go(next: Step, keepNotice = false) {
-    if (!keepNotice) msg("");
+    // 만료됐으면 어느 단계에서나 막힌 까닭이 보여야 합니다.
+    if (!keepNotice && !expired) msg("");
     enter(next);
     top();
   }
@@ -296,7 +299,6 @@ export function GoalApp({ chips }: { chips: Chips }) {
     choose(undefined);
     draft(NO_DRAFTS);
     write({});
-    rescue("");
     go("start");
   }
 

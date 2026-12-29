@@ -340,11 +340,17 @@ function FirstOpinion({
   onChange: (text?: string) => void;
   onSend: (text: string) => Promise<unknown>;
 }) {
+  // 적던 글이 있으면 열어 두고, 그 뒤에는 사용자가 접을 때까지 그대로 둡니다.
+  const [open, setOpen] = useState(unsent);
   async function submit(sent: string) {
     if (await onSend(sent)) onChange(undefined);
   }
   return (
-    <details className="goal-scope" open={unsent || undefined}>
+    <details
+      className="goal-scope"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary className="goal-summary">
         1차 의견 붙여넣기(참고용){saved && " · 넣었습니다"}
       </summary>
@@ -700,6 +706,11 @@ export function GoalsStep({
         <p className="goal-guide">
           목표는 1시간 동안 쓰지 않으면 지워집니다. 지금 복사해 두었다가 평가하는 날
           여기에 붙여넣으세요.
+        </p>
+      )}
+      {canReview && (
+        <p className="goal-hint goal-review-note">
+          팀원의 셀프 평가로 이어집니다. 직책자이거나 하향 평가를 쓰려면 목표를 복사하고 새로 시작하세요.
         </p>
       )}
       {tried && !copied.ok && (

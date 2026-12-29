@@ -297,13 +297,22 @@ export function CardStep({
           </p>
           {!editing &&
             (state === "failed" ? (
-              <button
-                className="goal-second"
-                disabled={paused}
-                onClick={() => tools.write({ body: item.body })}
-              >
-                직접 적기
-              </button>
+              <div className="goal-tools">
+                <button
+                  className="goal-second"
+                  disabled={paused}
+                  onClick={() => tools.write({ body: item.body })}
+                >
+                  직접 적기
+                </button>
+                <button
+                  className="goal-plain"
+                  disabled={paused}
+                  onClick={() => onSettle({ op: "leave" })}
+                >
+                  이번에는 적지 않기
+                </button>
+              </div>
             ) : (
               <button
                 className="goal-plain goal-again"
@@ -326,7 +335,7 @@ export function CardStep({
             value={newWork}
             rows={4}
             limit={MAX_LINE}
-            busy={expired}
+            busy={paused}
             onChange={(text) => tools.write({ work: text })}
           />
           <button
@@ -360,7 +369,6 @@ export function CardStep({
           draft={draft}
           tools={tools}
           paused={paused}
-          expired={expired}
           onSkip={
             conflict || !currentQuestion(item)
               ? undefined

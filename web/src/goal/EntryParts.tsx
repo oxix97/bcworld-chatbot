@@ -129,7 +129,6 @@ export function QuestionBox({
   draft,
   tools,
   paused,
-  expired,
   onSkip,
 }: {
   data: Data;
@@ -140,7 +139,6 @@ export function QuestionBox({
   draft: EntryDraft;
   tools: EntryTools;
   paused: boolean;
-  expired: boolean;
   // 건너뛸 수 없는 물음이면 주지 않습니다.
   onSkip?: () => void;
 }) {
@@ -180,7 +178,8 @@ export function QuestionBox({
         value={answer}
         rows={2}
         limit={MAX_TEXT}
-        busy={expired}
+        // 응답이 오면 칸이 사라질 수 있어 기다리는 동안에는 더 적지 못하게 합니다.
+        busy={paused}
         onChange={(text) => tools.write({ answer: text })}
       />
       <div className="goal-options">
@@ -189,7 +188,7 @@ export function QuestionBox({
             key={name}
             type="button"
             className="goal-option"
-            disabled={expired}
+            disabled={paused}
             onClick={() =>
               tools.write({ answer: answer.trim() ? `${answer}\n${text}` : text })
             }

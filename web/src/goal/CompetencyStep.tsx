@@ -88,7 +88,6 @@ function Competency({
     draft,
     tools,
     paused,
-    expired,
   };
 
   const written = item.body && (
