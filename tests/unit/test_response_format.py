@@ -9,6 +9,7 @@ from review_chatbot.ai.schemas import (
     Analysis,
     CompetencyNote,
     GoalDrafts,
+    LinePlaces,
     Message,
     Revision,
     SplitCase,
@@ -16,7 +17,7 @@ from review_chatbot.ai.schemas import (
 )
 from review_chatbot.domain.models import C
 
-FORMATS = (Analysis, SplitResult, Message, Revision, GoalDrafts)
+FORMATS = (Analysis, SplitResult, Message, Revision, GoalDrafts, LinePlaces)
 
 
 def nodes(node):
