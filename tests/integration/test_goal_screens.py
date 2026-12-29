@@ -71,3 +71,12 @@ def test_goal_messages_stay_on_screen():
     css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
     rule = css.split(".goal-messages {", 1)[1].split("}", 1)[0]
     assert "position: sticky" in rule
+
+
+def test_goal_app_keeps_expiry_notice_and_rescued_text():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    # 만료되면 단계를 옮겨도 막힌 까닭이 보여야 합니다.
+    assert 'if (!keepNotice && !expired) msg("");' in app
+    # 갈 곳이 없어진 글은 사용자가 '지우기'를 누를 때만 지웁니다.
+    assert app.count('rescue("")') == 1
+    assert 'onClick={() => rescue("")}' in app

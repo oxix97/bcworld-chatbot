@@ -275,3 +275,27 @@ it.each<[string, string[], number, string]>([
   expect(html).toContain(label);
   expect(html.match(/ 예시<\/button>/g)).toHaveLength(1);
 });
+
+// 다시 확인한 뒤의 지적
+it("요청을 기다리는 동안에는 곧 사라질 수 있는 칸에 더 적을 수 없다", () => {
+  const area = (html: string) => html.match(/<textarea[^>]*>/)![0];
+  const asked = entry({ ...written, turns: [ask] });
+  expect(area(renderCard(asked, { busy: true }))).toMatch(/readonly/i);
+  expect(area(renderCard(asked))).not.toMatch(/readonly/i);
+  expect(renderCard(asked, { busy: true })).toMatch(/<button[^>]*disabled[^>]*>기본 예시/);
+  expect(area(renderCard(entry(), { busy: true }))).toMatch(/readonly/i);
+});
+it("분석이 실패한 카드도 적지 않고 끝낼 수 있다", () => {
+  const data = withEntries(samples.goalsOnly, { [KEY]: entry({ source: "w" }) });
+  const over = {
+    data: { ...data, pending_analysis: [KEY] },
+    failed: new Map([[KEY, "분석하지 못했습니다."]]),
+  };
+  expect(renderCard(entry(), over)).toContain("이번에는 적지 않기");
+});
+it("평가 쓰기로 넘어가기 전에 이어질 역할과 평가를 알린다", () => {
+  const note =
+    "팀원의 셀프 평가로 이어집니다. 직책자이거나 하향 평가를 쓰려면 목표를 복사하고 새로 시작하세요.";
+  expect(renderGoals(samples.goalsOnly, {}, { goalsOnly: true })).toContain(note);
+  expect(renderGoals(samples.goalsOnly)).not.toContain(note);
+});
