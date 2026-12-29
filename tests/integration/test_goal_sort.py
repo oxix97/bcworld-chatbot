@@ -11,7 +11,7 @@ from review_chatbot import api
 from review_chatbot.ai.config import Settings
 from review_chatbot.ai.llm import LLMClient
 from review_chatbot.ai.mock import MockAIClient
-from review_chatbot.ai.prompts import SORT_LINES
+from review_chatbot.ai.prompts import READ_GOALS, SORT_LINES
 from review_chatbot.domain.models import (
     ASK_PLACE,
     LEAD_ROLE,
@@ -23,6 +23,7 @@ from review_chatbot.domain.models import (
     WorkLine,
 )
 from review_chatbot.policies.safety import REFERENCE_MESSAGE, TRAIT_MESSAGE
+from review_chatbot.services.goal_cards import READ_WITHOUT_AI
 from review_chatbot.services.review import TITLE_GUIDE, ReviewService
 
 FIRST, SECOND, THIRD = "성과 1", "성과 2", "성과 3"
@@ -53,6 +54,19 @@ def live(*answers):
 
 def places(*pairs):
     return {"places": [{"number": number, "goal": goal} for number, goal in pairs]}
+
+
+def drafts(*goals):
+    """목표 줄마다 (이름, 목표값, 단위, 방향, 읽은 표현)으로 답한 것입니다."""
+    empty = {"baseline": "", "kind": "도달할 값", "due": ""}
+    keys = ("name", "target", "unit", "direction", "quote")
+    return {
+        "goals": [
+            {"number": n, **empty, **dict(zip(keys, cells, strict=True))}
+            for n, cells in enumerate(goals, 1)
+        ],
+        "reject": False,
+    }
 
 
 def analysis(*actions, **cells):
@@ -160,7 +174,7 @@ def test_only_lines_without_a_goal_are_sent():
 
 
 def test_goals_in_the_memo_are_added():
-    s, _ = live()
+    s, _ = live(drafts(("교육 참여", "40", "명", "이상", "40명 이상")))
     with_goals(s, *goals_of("가", "나", "다", "라"))
     s.run(FIRST, "sort", "목표: 교육 참여 40명 이상\n- 자료를 만듦\n목표: 문의 줄이기\n- 안내문을 고침\n목표: 가\n- 점검함")
     added = s.r.goals[-1]
@@ -170,16 +184,46 @@ def test_goals_in_the_memo_are_added():
     assert "5개" in s.notice and "문의 줄이기" in s.notice
 
 
+def test_goal_inside_the_memo_is_read_by_ai():
+    memo = "목표: 월 마감 한 시간 반 이하\n- 점검표를 만듦\n목표: 교육 참여 40명 이상\n- 자료를 만듦"
+    s, sent = live(drafts(
+        ("월 마감", "1.5", "시간", "이하", "한 시간 반 이하"), ("교육 참여", "40", "명", "이상", "40명 이상"),
+    ))  # fmt: skip
+    s.run(FIRST, "sort", memo)
+    [(payload, system)] = sent
+    assert READ_GOALS in system
+    assert payload == {"goals": [
+        {"number": 1, "text": "월 마감 한 시간 반 이하"}, {"number": 2, "text": "교육 참여 40명 이상"},
+    ]}  # fmt: skip
+    assert [(g.name, g.target, g.unit, g.direction, g.guessed) for g in s.r.goals] == [
+        ("월 마감", "1.5", "시간", "이하", True), ("교육 참여", "40", "명", "이상", False),
+    ]  # fmt: skip
+    assert placed(s) == [("점검표를 만듦", "월 마감"), ("자료를 만듦", "교육 참여")]
+
+    # 같은 메모를 다시 붙여넣으면 이미 있는 목표라 묻지 않는다
+    s.run(FIRST, "sort", memo)
+    assert len(sent) == 1 and len(s.r.goals) == 2
+
+
+def test_goal_inside_the_memo_survives_an_ai_failure():
+    s, sent = live(httpx.ConnectError("가상 연결 실패"))
+    s.run(FIRST, "sort", "목표: 월 마감 한 시간 반 이하\n- 점검표를 만듦\n목표: 교육 참여 40명 이상\n- 자료를 만듦")
+    assert len(sent) == 1 and READ_WITHOUT_AI in s.notice
+    assert [(g.target, g.guessed) for g in s.r.goals] == [("", True), ("40", False)]
+    assert [line.text for line in s.r.lines] == ["점검표를 만듦", "자료를 만듦"]
+    assert [line.place for line in s.r.lines] == [goal.id for goal in s.r.goals]
+
+
 def test_first_goals_can_come_from_the_memo():
-    s, sent = live()
+    s, _ = live(drafts(("재고 정리", "", "", "", ""), ("신청서 점검", "", "", "", "")))
     s.run(FIRST, "sort", "목표: 재고 정리\n- 재고표를 정비함\n목표: 신청서 점검")
     assert [goal.name for goal in s.r.goals] == ["재고 정리", "신청서 점검"]
-    assert s.r.slots == [FIRST, SECOND] and quotes(s, FIRST) == ["재고표를 정비함"] and sent == []
+    assert s.r.slots == [FIRST, SECOND] and quotes(s, FIRST) == ["재고표를 정비함"]
 
 
 @pytest.mark.parametrize("name", ["(1)", "[]", "①", "1."])
 def test_goal_line_without_a_name_does_not_break(name):
-    s, _ = live()
+    s, _ = live(drafts(("", "", "", "", "")))
     s.run(FIRST, "sort", f"목표: {name}\n- 재고표를 정비함")
     assert [line.text for line in s.r.lines if "재고표" in line.text] == ["재고표를 정비함"]
 
@@ -364,6 +408,52 @@ def test_pasting_again_keeps_competencies_whole():
     entries = s.r.entries
     assert entries[SHARING].source == entries[FIRST].source
     assert entries[SHARING].status == entries[O].status == "NEEDS_REVIEW"
+
+
+@pytest.mark.parametrize("change", ["더하기", "옮겨 오기", "고치기"])
+def test_new_line_opens_a_skipped_card(change):
+    s, _ = written()
+    s.run(FIRST, "leave")
+    if change == "더하기":
+        added = WorkLine(text="창고를 정리함", place=s.r.goals[0].id)
+        s.run(FIRST, "lines", lines=[*s.r.lines, added])
+    elif change == "옮겨 오기":
+        moved(s, s.r.lines[1].text, s.r.goals[0].id)
+    else:
+        lines = [WorkLine(**line.model_dump()) for line in s.r.lines]
+        lines[0].text = "재고표를 새로 만듦"
+        s.run(FIRST, "lines", lines=lines)
+    assert s.r.entries[FIRST].status == "EDITING"
+    assert FIRST in s.pending_analysis()
+
+
+def test_skipped_card_stays_when_nothing_is_added():
+    s, _ = written()
+    s.run(FIRST, "leave")
+    s.run(FIRST, "lines", lines=[WorkLine(**line.model_dump()) for line in s.r.lines])
+    moved(s, s.r.lines[1].text, s.r.goals[2].id)
+    assert s.r.entries[FIRST].status == "SKIPPED"
+    moved(s, s.r.lines[0].text, UNUSED_SLOT)
+    assert s.r.entries[FIRST].status == "SKIPPED" and FIRST not in s.pending_analysis()
+
+
+def test_restored_goal_keeps_one_work():
+    """역량이 쓰는 목표를 지웠다가 옛 목록으로 되살립니다."""
+    s, _ = written(answers=[analysis("재고표를 정비했습니다.")])
+    goals = [Goal(**goal.model_dump()) for goal in s.r.goals]
+    s.run(SHARING, "link", source=FIRST)
+    linked = work(s, FIRST).id
+    s.run(FIRST, "goals", goals=goals[1:])
+    assert linked in s.r.experiences
+    s.run(FIRST, "goals", goals=goals)
+    assert work(s, FIRST).id == linked
+    assert [x.id for x in s.r.experiences.values() if x.goal_id == goals[0].id] == [linked]
+    # 줄은 '확인'에 있으므로 옛 글이 남지 않고, 다시 옮기면 다시 분석한다
+    assert s.r.entries[FIRST].body == "" and quotes(s, FIRST) == []
+    moved(s, "재고표를 정비함", goals[0].id)
+    assert s.pending_analysis() == [FIRST]
+    s.run(FIRST, "analyze")
+    assert "재고표를 정비했습니다." in s.r.entries[FIRST].body
 
 
 def test_left_out_card_is_not_analyzed():

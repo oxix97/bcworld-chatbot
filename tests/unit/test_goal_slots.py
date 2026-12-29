@@ -205,6 +205,29 @@ def test_removing_every_goal_starts_over():
     assert s.r.import_ids
 
 
+def test_restored_goal_is_judged_on_its_own_card():
+    training = goal("신입 교육 참여", target="40", unit="명")
+    second = goal("신청서 점검")
+    s = started(training, second)
+    s.run(FIRST, text=SHORT)
+    s.run(FIRST, "accept")
+    s.run(SECOND, text=WORK[1])
+    s.run(SECOND, "accept")
+    s.run(SHARING, "link", source=FIRST)
+    [linked] = s.works(SHARING)
+
+    s.run(FIRST, "goals", goals=[second])
+    s.run(FIRST, "goals", goals=[training, second])
+    # 역량이 쓰던 업무를 되살리므로 같은 목표의 업무가 둘이 되지 않는다
+    assert [x.id for x in s.r.experiences.values() if x.goal_id == training.id] == [linked.id]
+    assert "28명" in s.r.entries[FIRST].body and s.r.entries[FIRST].status == "EDITING"
+
+    s.run(FIRST, "goals", goals=[training.model_copy(update={"target": "9"}), second])
+    [x] = s.works(FIRST)
+    assert (x.goal, s.achievement_rate(FIRST)["shortfall"]) == ("9", False)
+    assert "미달" not in s.r.entries[FIRST].body
+
+
 # 목표를 고쳤을 때
 
 
@@ -251,6 +274,50 @@ def test_text_written_by_hand_gets_a_proposal():
     entry = s.r.entries[FIRST]
     assert (entry.body, entry.status) == (by_hand, "NEEDS_REVIEW")
     assert "50명" in entry.proposal
+
+
+@pytest.mark.parametrize("target, unit, kept", [
+    ("2시간", "시간", ("2", "시간")), ("2시간", "", ("2", "시간")), ("두 시간", "시간", ("2", "시간")),
+    ("1억 2천만", "원", ("120,000,000", "원")), ("30억", "원", ("30", "억원")), ("40", "명", ("40", "명")),
+    ("2.5", "시간", ("2.5", "시간")), ("3", "영업일", ("3", "영업일")), ("", "", ("", "")),
+])  # fmt: skip
+def test_cell_is_split(target, unit, kept):
+    [g] = started(goal("월 마감", target=target, unit=unit)).r.goals
+    assert (g.target, g.unit) == kept
+    [g] = started(goal("월 마감", baseline=target, unit=unit)).r.goals
+    assert (g.baseline, g.unit) == kept
+
+
+def test_both_cells_share_the_unit():
+    for cells in ({"baseline": "3시간", "target": "2"}, {"baseline": "3", "target": "두 시간"}):
+        [g] = started(goal("월 마감", **cells)).r.goals
+        assert (g.baseline, g.target, g.unit) == ("3", "2", "시간")
+
+
+@pytest.mark.parametrize("target, unit", [
+    ("두 시간 반", "시간"), ("2시간 반", ""), ("2시간 이하", "시간"), ("2시간", "분"), ("약 2", "시간"), ("상위권", ""),
+    ("1시간 30분", ""), ("1억 2천 5백만", "원"), ("2~3", "시간"), ("2", "2시간"),
+])  # fmt: skip
+def test_cell_without_a_plain_number_is_refused(target, unit):
+    first = goal("월 마감", target="3", unit="시간")
+    s = started(first)
+    before = snapshot(s)
+    with pytest.raises(ValueError, match="^목표값에는 숫자만 적어 주세요. 수치가 없는 목표는 비워 두세요.$"):
+        s.run(FIRST, "goals", goals=[first.model_copy(update={"target": target, "unit": unit})])
+    with pytest.raises(ValueError, match="^기준값에는 숫자만 적어 주세요."):
+        s.run(FIRST, "goals", goals=[goal("월 마감", baseline=target, unit=unit)])
+    assert snapshot(s) == before
+
+
+def test_grade_in_a_cell_is_refused():
+    # 등급은 숫자인지 보기 전에 금지 정보 검사에서 막힌다
+    with pytest.raises(ValueError):
+        started(goal("협력사 평가", target="A등급"))
+
+
+def test_cells_of_two_units_are_refused():
+    with pytest.raises(ValueError, match="기준값"):
+        started(goal("월 마감", baseline="90분", target="1시간"))
 
 
 def test_checking_a_guess_changes_no_text():

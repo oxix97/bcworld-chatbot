@@ -15,11 +15,11 @@ FAKE = OpenAIFake()
 LINES = ["월 마감 처리 시간 3시간에서 2시간으로 단축, 12월까지", "신입 교육 참여 40명 이상"]
 CLOSING = {
     "number": 1, "name": "월 마감 처리 시간", "baseline": "3", "target": "2", "unit": "시간",
-    "direction": "", "kind": "도달할 값", "due": "12월",
+    "quote": "2시간으로", "direction": "", "kind": "도달할 값", "due": "12월",
 }  # fmt: skip
 TRAINING = {
     "number": 2, "name": "신입 교육 참여", "baseline": "", "target": "40", "unit": "명",
-    "direction": "이상", "kind": "도달할 값", "due": "",
+    "quote": "40명 이상", "direction": "이상", "kind": "도달할 값", "due": "",
 }  # fmt: skip
 
 
@@ -59,6 +59,13 @@ def test_answers_are_matched_by_number():
         "3", "2", "이하", True, "12월",
     )  # fmt: skip
     assert (training.name, training.target, training.guessed) == ("신입 교육 참여", "40", False)
+
+
+def test_value_the_app_cannot_read_is_kept_and_asked():
+    closing = {**CLOSING, "baseline": "", "target": "1.5", "quote": "한 시간 반 이하", "direction": "이하"}
+    ai, _ = client({"goals": [closing], "reject": False})
+    [g] = ai.read_goals(["월 마감 처리 시간 한 시간 반 이하"])
+    assert (g.target, g.unit, g.direction, g.guessed) == ("1.5", "시간", "이하", True)
 
 
 def test_missing_line_is_read_with_the_rules():
