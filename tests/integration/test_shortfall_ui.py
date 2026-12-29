@@ -112,7 +112,8 @@ def test_web_hides_the_rate_of_a_lower_is_better_goal():
     # 달성률 칸이 빠져도 남은 칸이 너비를 나눠 가집니다.
     assert "grid-auto-flow: column" in block(STYLE_CSS, ".achievementMetrics {", "}")
     fact = block(MAIN_TSX, "function classifyGoalActual", "function classifyFacts")
-    assert "목표 ${goal}${rateInfo.unit}${directionLabel(rateInfo)}" in fact
+    # goal 칸에 단위까지 적힌 목표('3영업일')에 단위를 또 붙이지 않게 서버가 읽은 수치를 씁니다.
+    assert "목표 ${formatGoal(rateInfo)} · 실적 ${formatQuantity(rateInfo.actual, rateInfo.unit)}" in fact
     aside = block(MAIN_TSX, "function ShortfallAside", "const OFF_GOAL")
     assert "`${formatGoal(rateInfo)} → ${formatQuantity(rateInfo.actual, rateInfo.unit)}`" in aside
 

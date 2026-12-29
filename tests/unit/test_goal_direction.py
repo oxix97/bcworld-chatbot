@@ -258,7 +258,7 @@ def test_other_work_corrected_in_the_first_answer_is_not_the_goal():
 
 def test_number_correction_with_an_unlisted_unit_keeps_the_direction():
     _, x = chat("마감 목표 3영업일 이내, 실적 5영업일입니다.", "목표는 6영업일로 정정합니다.")
-    assert (x.goal, x.direction) == ("6", "이하") and not questions.is_shortfall(x)
+    assert (x.goal, x.direction) == ("6영업일", "이하") and questions.outcome(x) == "이룸"
 
 
 def test_corrected_actual_of_another_unit_is_not_judged():
@@ -313,3 +313,86 @@ def test_edit_cannot_say_exceeded_after_the_direction_is_turned_back():
     assert questions.is_shortfall(work(s))
     with pytest.raises(ValueError, match="과장"):
         s.run(P[0], "edit", f"{s.r.entries[P[0]].body} 목표를 넘겼습니다.")
+
+
+# 읽지 못한 실적 단위에 목표의 단위를 붙이지 않기
+
+
+@pytest.mark.parametrize("line", [
+    "목표 1억원 이하, 실적 8천만원", "목표 2주 이내, 실적 10영업일", "목표 3개월 이내, 실적 80 영업일",
+    "목표 2주 이내, 실적 10워킹데이", "목표 5시간 이하, 실적 90min", "목표 2건 이하, 실적 3로트",
+    "목표 2주 이내, 실적 10영업일이 걸림",
+])  # fmt: skip
+def test_unlisted_unit_of_the_actual_is_not_read_as_the_unit_of_the_goal(line):
+    s = ReviewService()
+    s.run(P[0], "import", f"구매: {line}. 제가 점검표를 만들었습니다.")
+    for x in (work(s), chat(f"구매 {line}. 제가 점검표를 만들었습니다.")[1]):
+        assert x.direction == "이하" and questions.outcome(x) == ""
+    assert "미치지" not in s.r.entries[P[0]].body
+
+
+@pytest.mark.parametrize("actual", ["3", "3입니다", "3이었습니다", "3으로 마침", "3을 기록"])
+def test_actual_without_a_unit_still_uses_the_unit_of_the_goal(actual):
+    s = ReviewService()
+    s.run(P[0], "import", f"마감: 목표 2시간 이하, 실적 {actual}. 제가 점검표를 만들었습니다.")
+    assert questions.is_shortfall(work(s))
+
+
+@pytest.mark.parametrize("actual", ["5영업일입니다", "5영업일이 걸림", "5영업일 만에 마침", "5영업일만에 마침"])
+def test_same_unlisted_unit_is_still_compared(actual):
+    s = ReviewService()
+    s.run(P[0], "import", f"마감: 목표 3영업일 이내, 실적 {actual}. 제가 점검표를 만들었습니다.")
+    assert questions.is_shortfall(work(s))
+
+
+@pytest.mark.parametrize("fix", [
+    "실적은 8천만원으로 정정합니다.", "실적은 10영업일로 정정합니다.", "목표는 9천만원으로 정정합니다.",
+])  # fmt: skip
+def test_correction_with_an_unlisted_unit_is_not_judged(fix):
+    _, x = chat("구매 목표 1억원 이하, 실적 2억원입니다.", fix)
+    assert questions.outcome(x) == ""
+
+
+def test_facts_do_not_compare_an_unlisted_unit_of_the_actual():
+    assert ai_grounding.goal_results("목표 2주 이내, 실적 10영업일") == []
+    assert [r.missed for r in ai_grounding.goal_results("목표 1억원 이하, 실적 8천만원")] == [False]
+
+
+# 이루지 못한 '이하' 목표를 사실대로 쓴 말
+
+MISSED_LIMIT = "월 마감 처리 목표 2시간 이하 대비 실적은 2.5시간으로 목표에 미치지 못했습니다."
+
+
+def written(text):
+    validate(f"{MISSED_LIMIT} {text}", "월 마감 처리 목표 2시간 이하, 실적 2.5시간",
+             shortfall=("2", "2.5", "이하"))  # fmt: skip
+
+
+@pytest.mark.parametrize("text", [
+    "목표 2시간을 넘겨 2.5시간이 걸렸습니다.", "목표 2시간을 넘긴 원인을 살폈습니다.",
+    "목표 2시간을 넘겼지만 점검표를 만들었습니다.", "목표 2시간을 달성하지 못했습니다.",
+    "목표를 넘겼지만 점검표를 만들었습니다.", "목표 2시간을 넘겨 목표를 달성하지 못했습니다.",
+    "목표를 넘겼습니다. 성과를 정리했습니다.",
+])  # fmt: skip
+def test_honest_words_about_a_missed_limit_pass(text):
+    written(text)
+
+
+@pytest.mark.parametrize("text", [
+    "목표 2시간을 넘는 성과를 냈습니다.", "목표 2시간을 넘겨 달성했습니다.",
+    "목표를 넘겼고 좋은 성과를 냈습니다.", "목표 2시간을 달성했습니다.",
+])  # fmt: skip
+def test_boast_about_a_missed_limit_is_blocked(text):
+    with pytest.raises(ValueError):
+        written(text)
+
+
+def test_goal_without_direction_still_blocks_exceeded():
+    for text in ("목표 40명을 넘겨 모집했습니다.", "목표 40명을 달성하지 못했습니다."):
+        with pytest.raises(FactError):
+            validate(f"모집 {text}", "모집 목표 40명, 실적 28명")
+
+
+def test_chat_fills_the_cause_that_says_the_limit_was_exceeded():
+    _, x = chat("마감 목표 2시간 이하, 실적 2.5시간입니다.", "담당자가 부족해서 목표 2시간을 넘겨 버렸어요.")
+    assert "부족" in x.cause

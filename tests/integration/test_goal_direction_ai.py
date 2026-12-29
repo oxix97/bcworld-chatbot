@@ -160,3 +160,37 @@ def test_exceeding_another_goal_is_still_blocked():
     s.run(P[0], text="교육 목표 3회, 실적 2회입니다. 불량 목표 3건 이하, 실적 1건입니다. 제가 점검표를 만들었습니다.")
     with pytest.raises(ValueError, match="과장"):
         s.run(P[0], "edit", f"{s.r.entries[P[0]].body} 교육 목표를 넘겼습니다.")
+
+
+@pytest.mark.parametrize("said, cause", [
+    ("담당자가 부족해서 목표 2시간을 넘겨 버렸어요.", "담당자가 부족해 목표 2시간을 넘겨 마쳤습니다."),
+    ("목표 2시간을 넘긴 까닭은 담당자 부족이에요.", "목표 2시간을 넘긴 원인은 담당자 부족입니다."),
+    ("담당자가 부족해 목표 2시간을 넘겼지만 마쳤어요.", "담당자가 부족해 목표 2시간을 넘겼지만 마쳤습니다."),
+    ("담당자가 부족해 목표 2시간을 달성하지 못했어요.", "담당자가 부족해 목표 2시간을 달성하지 못했습니다."),
+])  # fmt: skip
+def test_answer_that_says_the_limit_was_exceeded_fills_the_cause(said, cause):
+    s = live(told("2", "2.5", "시간"), told("2", "2.5", "시간", cause=cause))
+    s.run(P[0], text=CHAT)
+    s.run(P[0], text=said)
+    assert work(s).cause == cause
+    assert "초안에 반영하지 못했습니다" not in s.r.entries[P[0]].turns[-1].reply
+
+
+@pytest.mark.parametrize("goal, actual, unit", [("2", "10", "주"), ("2주", "10", ""), ("2주", "10영업일", "")])
+def test_ai_cannot_give_the_actual_the_unit_of_the_goal(goal, actual, unit):
+    s = live(told(goal, actual, unit), told(goal, actual, unit, situation="담당자가 부족했습니다."))
+    for text in ("마감 목표 2주 이내, 실적 10영업일입니다. 제가 점검표를 만들었습니다.", "담당자가 부족했습니다."):
+        s.run(P[0], text=text)
+        assert (work(s).actual, questions.outcome(work(s))) == ("10영업일", "")
+    assert "미치지" not in s.r.entries[P[0]].body
+
+
+def test_goal_work_cannot_give_the_actual_the_unit_of_the_goal():
+    item = {"number": 1, "action": "점검표를 만들었습니다.", "result": "", "team_action": "",
+            "achievement": "", "comment": "점검표를 만들었습니다.", "unfinished": False}  # fmt: skip
+    s = live({**FIELDS, "items": [item], "goal": "2", "actual": "10", "unit": "주", "short_number": 1})
+    quote = "마감 목표 2주 이내, 실적 10영업일"
+    x = s.ai.analyze_case(Experience(
+        goal_name="마감", memo_units=[MemoUnit(quote=quote)], said=[quote, ""],
+    ))  # fmt: skip
+    assert (x.actual, questions.outcome(x)) == ("10영업일", "")
