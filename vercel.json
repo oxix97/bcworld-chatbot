@@ -12,7 +12,7 @@
     {
       "source": "/api/review",
       "has": [{ "type": "host", "value": "bcworldchatbot.vercel.app" }],
-      "destination": "https://stockwellness.duckdns.org/bcworldchatbot-dev/api/review"
+      "destination": "https://34-64-187-124.sslip.io/api/review"
     },
     {
       "source": "/api/review",
