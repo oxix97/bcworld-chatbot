@@ -16,7 +16,7 @@ def test_vercel_json_deploys_only_main_branch():
         {
             "source": "/api/review",
             "has": [{"type": "host", "value": "bcworldchatbot.vercel.app"}],
-            "destination": "https://34-64-187-124.sslip.io/api/review",
+            "destination": "https://test.34-47-79-29.sslip.io/api/review",
         },
         {
             "source": "/api/review",
