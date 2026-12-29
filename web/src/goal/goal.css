@@ -1,0 +1,594 @@
+/* 목표를 먼저 적는 화면(#307). 색과 선은 style.css의 변수를 쓰고 클래스는 모두 goal-로 시작합니다. */
+.goal-app {
+  min-height: 100dvh;
+  background: var(--soft);
+}
+.goal-loading {
+  padding: 24px;
+}
+.goal-steps {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  background: white;
+}
+.goal-track {
+  display: flex;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+.goal-step {
+  flex: 1 1 auto;
+}
+.goal-step-button {
+  width: 100%;
+  min-height: 52px;
+  padding: 8px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: #475569;
+  white-space: nowrap;
+}
+.goal-step-button[aria-current] {
+  border-bottom-color: var(--blue);
+  color: #11182a;
+  font-weight: 600;
+}
+.goal-step-number {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--line);
+  font-size: 12px;
+}
+.goal-step-button[aria-current] .goal-step-number {
+  background: var(--blue);
+  color: white;
+}
+.goal-page {
+  display: block;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 32px 24px 48px;
+  overflow: visible;
+  background: none;
+  outline: none;
+}
+.goal-card {
+  padding: 32px;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+}
+.goal-title {
+  margin: 0 0 24px;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.goal-text {
+  margin: 0 0 4px;
+}
+.goal-alert,
+.goal-status {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+}
+.goal-alert {
+  border-color: #f3c98b;
+  background: #fffaf0;
+  color: #7a4300;
+}
+/* 긴 화면의 아래 버튼을 눌러도 보이도록 단계 표시줄 밑에 붙어 있습니다. */
+.goal-messages {
+  position: sticky;
+  top: 61px;
+  z-index: 1;
+  max-height: 40dvh;
+  overflow: auto;
+}
+.goal-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 24px;
+  padding: 0;
+  border: 0;
+}
+.goal-legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.goal-choice {
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.goal-choice:has(:checked) {
+  border-color: var(--blue);
+  background: #eff6ff;
+  font-weight: 600;
+}
+.goal-choice:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.goal-radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--blue);
+}
+.goal-hint {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+}
+.goal-notice {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.goal-summary {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.goal-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: #475569;
+  font-size: 13px;
+}
+.goal-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 24px;
+}
+.goal-primary {
+  display: flex;
+  justify-content: center;
+  min-width: 132px;
+  padding: 11px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--blue);
+  color: white;
+  font-weight: 600;
+  text-decoration: none;
+}
+.goal-plain {
+  padding: 11px 14px;
+  border: 0;
+  background: none;
+  color: #475569;
+}
+.goal-group,
+.goal-ask,
+.goal-field {
+  margin: 0 0 24px;
+}
+.goal-ask {
+  padding: 16px;
+  border: 1px solid #f3c98b;
+  border-radius: 8px;
+  background: #fffaf0;
+}
+.goal-group .goal-legend,
+.goal-ask .goal-legend {
+  margin: 0 0 8px;
+}
+.goal-goals,
+.goal-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.goal-goal {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.goal-goal-head,
+.goal-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.goal-goal-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.goal-goal-head .goal-plain {
+  padding: 2px 8px;
+}
+.goal-guess {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 0 32px;
+  color: #7a4300;
+}
+.goal-guess .goal-plain {
+  padding: 2px 8px;
+  color: var(--blue);
+}
+.goal-goal .goal-lines {
+  margin: 8px 0 0 32px;
+}
+.goal-line {
+  padding: 6px 0;
+}
+.goal-line-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.goal-line-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.goal-line .goal-plain {
+  padding: 4px 8px;
+}
+.goal-move {
+  width: 112px;
+  padding: 5px 8px;
+}
+.goal-line-form {
+  padding: 8px 0;
+}
+.goal-line-form .goal-field {
+  margin: 0;
+}
+.goal-add {
+  margin: 4px 0 0 32px;
+  padding: 4px 0;
+}
+.goal-goal .goal-line-form {
+  margin-left: 32px;
+}
+.goal-lines .goal-line-form {
+  margin-left: 0;
+}
+.goal-again {
+  padding-left: 0;
+}
+.goal-row .goal-plain {
+  padding: 4px 8px 4px 0;
+}
+.goal-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.goal-field {
+  display: block;
+}
+.goal-field .goal-legend {
+  display: block;
+  margin-bottom: 4px;
+}
+.goal-input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: white;
+  resize: vertical;
+}
+.goal-input:focus {
+  border-color: var(--blue);
+  outline: 1px solid var(--blue);
+}
+.goal-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 0 32px;
+}
+.goal-form .goal-field {
+  margin: 0;
+}
+.goal-form .goal-wide,
+.goal-form .goal-form-actions {
+  grid-column: 1 / -1;
+}
+.goal-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 8px;
+}
+.goal-second {
+  padding: 10px 14px;
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 600;
+}
+.goal-warning {
+  color: #9a3412;
+}
+.goal-review-note {
+  margin: 16px 0 -16px;
+  text-align: right;
+}
+.goal-guide {
+  margin: 16px 0 0;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #11182a;
+}
+.goal-copied {
+  color: #04754b;
+}
+.goal-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.goal-tabs,
+.goal-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.goal-tab,
+.goal-option {
+  padding: 6px 12px;
+  border-radius: 16px;
+  color: #475569;
+  font-size: 13px;
+}
+.goal-tab[aria-current],
+.goal-option[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: #eff6ff;
+  color: #11182a;
+  font-weight: 600;
+}
+.goal-target {
+  margin: 0 0 8px;
+}
+.goal-target-name {
+  margin-right: 8px;
+}
+.goal-actual {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+.goal-actual .goal-target-name {
+  margin: 0;
+}
+.goal-actual-ask {
+  padding: 16px;
+  border: 1px solid #f3c98b;
+  background: #fffaf0;
+}
+.goal-number {
+  width: 96px;
+  margin: 0;
+}
+.goal-line-break {
+  display: block;
+  flex-basis: 100%;
+}
+.goal-question {
+  margin-top: 24px;
+}
+.goal-question .goal-field {
+  margin: 8px 0;
+}
+.goal-answers {
+  margin: 8px 0 16px;
+}
+.goal-answer {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+.goal-draft {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.goal-written {
+  margin: 0 0 16px;
+  line-height: 1.7;
+  white-space: pre-line;
+}
+.goal-draft .goal-row {
+  margin-top: 16px;
+}
+.goal-grade {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.goal-grade .goal-move {
+  margin: 0;
+}
+.goal-draft .goal-row .goal-hint {
+  flex-basis: 100%;
+  text-align: right;
+}
+.goal-skills {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.goal-skill,
+.goal-entry {
+  margin: 0;
+  padding: 20px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  font-size: inherit;
+}
+.goal-skill-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+.goal-skill-head .goal-hint {
+  margin: 0;
+}
+.goal-skill-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.goal-state {
+  color: #475569;
+}
+.goal-state.goal-warning {
+  color: #9a3412;
+  font-weight: 600;
+}
+.goal-skill-act {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.goal-skill-act .goal-second,
+.goal-skill-act .goal-plain,
+.goal-skill-act.goal-plain {
+  padding: 5px 10px;
+}
+.goal-skill .goal-question {
+  margin: 12px 0;
+}
+.goal-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.goal-tools .goal-plain {
+  padding: 4px 8px 4px 0;
+}
+.goal-alert-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.goal-skill .goal-written,
+.goal-entry .goal-written {
+  margin-bottom: 8px;
+}
+.goal-title + .goal-alert,
+.goal-text + .goal-alert,
+.goal-hint + .goal-alert {
+  margin-top: 16px;
+}
+.goal-step-button:focus-visible,
+.goal-tab:focus-visible,
+.goal-option:focus-visible,
+.goal-primary:focus-visible,
+.goal-plain:focus-visible,
+.goal-second:focus-visible,
+.goal-move:focus-visible,
+.goal-summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .goal-steps {
+    padding: 0 8px;
+  }
+  /* 좁은 화면에서는 지금 단계의 이름만 보이고, 나머지 이름은 화면 읽기 프로그램에 남깁니다. */
+  .goal-step-button:not([aria-current]) .goal-step-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .goal-page {
+    padding: 16px 16px 0;
+  }
+  .goal-card {
+    padding: 24px 16px 0;
+  }
+  .goal-choice {
+    flex-basis: 100%;
+  }
+  .goal-actions {
+    position: sticky;
+    bottom: 0;
+    margin: 24px -16px 0;
+    padding: 12px 16px;
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 12px 12px;
+    background: white;
+  }
+  .goal-primary {
+    flex: 1;
+  }
+  .goal-line {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .goal-line-tools {
+    justify-content: flex-end;
+  }
+  .goal-goal .goal-line-form,
+  .goal-add,
+  .goal-goal .goal-lines,
+  .goal-form,
+  .goal-guess {
+    margin-left: 0;
+  }
+  .goal-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
