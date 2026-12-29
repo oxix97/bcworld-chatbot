@@ -645,10 +645,17 @@ hr {
   flex-wrap: wrap;
   gap: 4px 16px;
 }
+/* 이전 기록이 길어도 첫 줄이 모델 이름 옆에 남도록 두 줄을 안내 줄에 따로 놓습니다. */
 .responseTime {
-  margin-left: auto;
-  text-align: right;
+  display: contents;
   font-variant-numeric: tabular-nums;
+}
+.responseTime > :first-child {
+  margin-left: auto;
+}
+.responseTime > :nth-child(2) {
+  flex-basis: 100%;
+  text-align: right;
 }
 .tracker {
   margin: 16px 2px 0;
