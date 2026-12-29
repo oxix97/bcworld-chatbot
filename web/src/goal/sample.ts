@@ -172,3 +172,34 @@ export const samples = {
     role_change_allowed: false,
   },
 };
+
+export const withEntries = (data: Data, entries: Record<string, Entry>): Data => ({
+  ...data,
+  review: { ...data.review, entries: { ...data.review.entries, ...entries } },
+});
+// 확정한 성과에서 found의 근거를 찾은 응답입니다. linked는 이미 연결한 역량입니다.
+export const recommend = (
+  data: Data,
+  found: string[],
+  linked: string[] = [],
+): Data => ({
+  ...data,
+  competency_recommendations: {
+    counts: { ready: found.length, ask: 0, none: COMPETENCIES.length - found.length },
+    items: COMPETENCIES.map((competency) => ({
+      competency,
+      status: found.includes(competency) ? "ready" : "none",
+      label: "",
+      source: found.includes(competency) ? "성과 1" : null,
+      experience_id: null,
+      title: "",
+      evidence: "",
+      evidence_count: 0,
+      gap: null,
+      partial: false,
+      remaining_questions: 0,
+      linked: linked.includes(competency),
+      next_op: found.includes(competency) ? "link" : "new",
+    })),
+  },
+});

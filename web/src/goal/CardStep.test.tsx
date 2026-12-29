@@ -182,6 +182,13 @@ it("직접 고친 글이 있는 카드도 분석이 실패하면 다시 시도�
   expect(primaries(html)).toEqual(["확정하고 다음 목표"]);
 });
 
+it("다시 분석하는 동안에도 고치던 글과 제안을 지우지 않는다", () => {
+  const data = at({ ...asked, proposal: "바꾼 문안입니다." }, read, pending);
+  const html = render(data, { draft: { body: "고치던 글" } });
+  expect(html).toContain("고치던 글");
+  expect(html).toContain("바꾼 문안입니다.");
+});
+
 it("분석이 실패한 카드에서는 실적을 먼저 묻지 않는다", () => {
   const item = { ...asked, edited: true, turns: [] };
   const data = at(item, { ...read, actual: "", needs_actual: true }, pending);
