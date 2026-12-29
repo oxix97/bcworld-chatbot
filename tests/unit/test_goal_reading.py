@@ -94,6 +94,8 @@ def test_direction_and_kind(line, expected):
 @pytest.mark.parametrize("line, target, unit", [
     ("매출 30억원 달성", "30", "억원"), ("소모품비 5만 원 이하", "5", "만원"),
     ("점검 1,200건 이상", "1,200", "건"), ("매출 1억 2천만원 이상", "120,000,000", "원"),
+    # '달성'의 '달'은 개월이 아니다
+    ("매출 30억 달성", "30", "억"), ("만족도 90 달성", "90", ""), ("수습 교육 3달 이내", "3", "달"),
 ])  # fmt: skip
 def test_target_is_kept_as_written(line, target, unit):
     g = read_goal(line)
