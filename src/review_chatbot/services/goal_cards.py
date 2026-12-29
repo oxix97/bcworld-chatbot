@@ -8,7 +8,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, cast
 
 from ..ai.config import ProviderError
-from ..ai.goal_reading import goal_lines, parse_copied, read_goal
+from ..ai.goal_reading import goal_lines, parse_copied, read_cell, read_goal
 from ..ai.goal_sections import goal_key, memo_unit, work_parts
 from ..domain.models import (
     ASK_PLACE,
@@ -105,17 +105,19 @@ def read_goals(s: ReviewService, text: str) -> None:
     if not (goals or lines):
         raise ValueError("목표를 입력하세요.")
     _check_count(len(s.r.goals) + len(goals or lines))
-    if goals is None:
-        try:
-            goals = s.ai.read_goals(lines)
-        except ProviderError:
-            goals = [read_goal(line) for line in lines]
-            _notify(s, READ_WITHOUT_AI)
-    _replace_goals(s, [*s.r.goals, *goals])
+    _replace_goals(s, [*s.r.goals, *(goals or _read_lines(s, lines))])
+
+
+def _read_lines(s: ReviewService, lines: list[str]) -> list[Goal]:
+    try:
+        return s.ai.read_goals(lines)
+    except ProviderError:
+        _notify(s, READ_WITHOUT_AI)
+        return [read_goal(line) for line in lines]
 
 
 def set_goals(s: ReviewService, goals: list[Goal]) -> None:
-    """목록 전체를 바꿉니다. 바뀐 칸만 민감정보를 봅니다."""
+    """목록 전체를 바꿉니다. 바뀐 칸만 민감정보를 봅니다. 목표값과 기준값 칸에는 숫자만 둡니다."""
     _check_count(len(goals))
     before = {goal.id: goal for goal in s.r.goals}
     for goal in goals:
@@ -123,7 +125,26 @@ def set_goals(s: ReviewService, goals: list[Goal]) -> None:
             value = getattr(goal, cell)
             if value and value != getattr(before.get(goal.id), cell, ""):
                 setattr(goal, cell, _screened(s, value))
+        _split_cells(goal)
     _replace_goals(s, goals)
+
+
+def _split_cells(goal: Goal) -> None:
+    """'2시간'이라고 적은 칸을 숫자와 단위로 나눕니다."""
+    units: set[str] = set()
+    for cell, name, advice in (
+        ("target", "목표값", "수치가 없는 목표는 비워 두세요."),
+        ("baseline", "기준값", "모르면 비워 두세요."),
+    ):
+        if not (value := getattr(goal, cell)):
+            continue
+        read = read_cell(value, goal.unit)
+        # 단위 칸이 하나라 기준값의 단위는 목표값과 같아야 합니다.
+        if not read or len(units | {read[1]} - {""}) > 1:
+            raise ValueError(f"{name}에는 숫자만 적어 주세요. {advice}")
+        setattr(goal, cell, read[0])
+        units |= {read[1]} - {""}
+    goal.unit = next(iter(units), goal.unit)
 
 
 def _check_count(count: int) -> None:
@@ -177,24 +198,24 @@ def sort_work(s: ReviewService, text: str) -> None:
     if any(len(part.text) > LINE_TEXT_MAX for part in parts):
         raise ValueError(f"한 줄은 {LINE_TEXT_MAX:,}자까지 적을 수 있습니다. 줄을 나눠 적어 주세요.")
 
-    left_out = []
-    for part in parts:
-        key = goal_key(part.goal)
-        if not key or part.goal == OFF_GOAL or key in places:
-            continue
-        if len(goals) < MAX_GOALS:
-            # 이름표만 남은 '목표: (1)'은 읽을 줄이 없어 적은 그대로 둡니다.
-            goal = read_goal(next(iter(goal_lines(part.goal)), part.goal))
-            goals.append(goal)
-            places[key] = goal.id
-        else:
-            left_out.append(part.goal)
-            places[key] = ASK_PLACE
+    # 목록에 없는 목표를 적은 순서대로 모읍니다.
+    named = {
+        key: part.goal
+        for part in reversed(parts)
+        if part.goal != OFF_GOAL and (key := goal_key(part.goal)) and key not in places
+    }
+    new = [*reversed(named.items())]
+    added, left_out = new[: MAX_GOALS - len(goals)], new[MAX_GOALS - len(goals) :]
+    if added:
+        # 이름표만 남은 '목표: (1)'은 읽을 줄이 없어 적은 그대로 둡니다.
+        read = _read_lines(s, [next(iter(goal_lines(name)), name) for _, name in added])
+        goals += read
+        places |= {key: goal.id for (key, _), goal in zip(added, read, strict=True)}
     if left_out:
         _notify(
             s,
             f"목표는 {MAX_GOALS}개까지 적을 수 있어 {len(left_out)}개는 더하지 않았습니다:"
-            f" {goal_items.listed(left_out)}.",
+            f" {goal_items.listed([name for _, name in left_out])}.",
         )
 
     lines, asked = [], []

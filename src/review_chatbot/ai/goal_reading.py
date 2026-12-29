@@ -1,14 +1,18 @@
-"""목표 글을 기준값, 목표값, 방향으로 읽고 복사한 글을 그대로 되읽습니다(#306). AI를 부르지 않습니다."""
+"""목표 글을 기준값, 목표값, 방향으로 읽고 복사한 글을 그대로 되읽습니다(#306). AI를 부르지 않습니다.
+
+AI가 읽은 값은 읽은 표현을 앱의 규칙으로도 읽어 견줍니다. 앱이 확인하지 못한 값은 버리지 않고 사용자에게 묻습니다.
+새 표현을 만나면 읽는 규칙을 늘리지 않고 tests/unit/test_goal_phrasings.py에 더합니다."""
 
 import re
+from decimal import Decimal
 from itertools import pairwise
 from typing import Literal, get_args
 
 from ..domain.enums import Direction, GoalKind
 from ..domain.models import GOAL_NAME_MAX, GOAL_TEXT_MAX, Goal
-from ..policies.ai_grounding import Quantity, _cell, _goals, _plain, quantities
-from ..policies.grounding import token
-from ..policies.questions import read_limit
+from ..policies.ai_grounding import Quantity, _goals, _plain, quantities
+from ..policies.grounding import normalized, token
+from ..policies.questions import read_limit, read_unit
 from .schemas import GoalDraft
 
 # 글머리표, 번호, 표의 번호 칸, '목표:'입니다. '매출 목표:'처럼 뜻이 있는 이름표는 남깁니다.
@@ -27,11 +31,30 @@ _CHANGE_AMOUNT_RE = re.compile(rf"\s*(?:이상|초과)?[을를]?\s*(?:({_LESS})|
 _LOWER_IS_BETTER_RE = re.compile(rf"{_LESS}|이내|누락|오류|지연|사고|불량")
 _REACHED_VALUE_RE = re.compile(r"\s*(?:이하|이내|미만|(?:이상|초과)?\s*(?:으로|로|까지))")
 
-_NUMBER_UNIT_RE = re.compile(r"([\d,.]+)(\D*)")
+# 단위에는 'm2'처럼 글자 뒤에 붙은 숫자만 있을 수 있습니다.
+_NUMBER_UNIT_RE = re.compile(r"([\d,.]+)((?:\D|(?<=[A-Za-z])\d)*)")
+# '초과 근무', '이상 징후'는 방향 말이 아닙니다.
+_DIRECTION_WORD_RE = re.compile(
+    r"이상(?!\s?(?:징후|현상|유무|여부|없))|초과(?!\s?근[무로])|이하|이내|미만"
+)
+
+# 앱이 수의 일부만 읽은 자리를 찾습니다. 뜻은 읽지 않고, 못 읽은 것으로 봅니다.
+_NUMERAL = "[영공일이삼사오육칠팔구십백천만억조]"
+_TIME = "(?:시간|분|초|일|주|개월|달|년)"
+_HALF_AFTER_RE = re.compile(r"\s*반(?![품장영복려응기납송환드대입])")
+_NUMERAL_AFTER_RE = re.compile(rf"\s*(?:{_NUMERAL}?[십백천만억조]|여(?=\s?[건명개시일회]))")
+_NUMERAL_BEFORE_RE = re.compile(
+    rf"(?<![가-힣])(?:{_NUMERAL}*[십백천만억조]|열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)\s*$"
+)
+_TIME_AFTER_RE = re.compile(rf"\s*(?:\d[\d,.]*|{_NUMERAL}+)\s*{_TIME}")
+_TIME_BEFORE_RE = re.compile(rf"(?:\d|(?<![가-힣])(?:한|{_NUMERAL}+))\s*{_TIME}\s*$")
+# '2천 5백만'은 2천만이 아니라 2천으로 읽힙니다.
+_SPLIT_SCALE_RE = re.compile(r"[십백천]\s*\d.*[만억조]")
 
 _DIRECTIONS: dict[str, Direction] = {name: name for name in get_args(Direction)}
 _KINDS: dict[str, GoalKind] = {name: name for name in get_args(GoalKind)}
 COPY_HEAD = "[성과 목표]"
+ASK_CELL = "확인 필요"
 _CHANGE_WORDS: dict[GoalKind, str] = {"도달할 값": "", "줄인 양": " 줄이기", "늘린 양": " 늘리기"}
 _COPIED_TARGET_RE = re.compile(rf"(.+) ({'|'.join(_DIRECTIONS)})( 줄이기| 늘리기)?")
 
@@ -51,11 +74,96 @@ def _undated(text: str) -> list[Quantity]:
     return [q for q in quantities(text) if not (due and due.start() <= q.start < due.end())]
 
 
+def _is_whole(q: Quantity, text: str) -> bool:
+    """앱이 표현을 끝까지 읽었는지 봅니다. '두 시간 반', '1시간 30분', '1억 이천만원'은 일부만 읽습니다."""
+    before, after = text[: q.start], text[q.end :]
+    is_time = re.fullmatch(_TIME, q.unit)
+    return not (
+        _HALF_AFTER_RE.match(after)
+        or _NUMERAL_BEFORE_RE.search(before)
+        or (not q.unit and _NUMERAL_AFTER_RE.match(after))
+        or (is_time and (_TIME_AFTER_RE.match(after) or _TIME_BEFORE_RE.search(before)))
+        or _SPLIT_SCALE_RE.search(text[q.start : q.end])
+    )
+
+
 def _as_written(q: Quantity, text: str) -> tuple[str, str]:
     """적은 그대로의 수와 단위입니다. '1억 2천만원'처럼 둘로 나눌 수 없으면 풀어 쓴 수입니다."""
     if match := _NUMBER_UNIT_RE.fullmatch(text[q.start : q.end]):
         return match[1], "".join(match[2].split())
     return f"{q.value.normalize():,f}", q.unit
+
+
+def read_cell(value: str, unit: str) -> tuple[str, str] | None:
+    """칸 전체를 수 하나로 읽은 (수, 단위)입니다. '2시간'은 나누고, '두 시간 반'이나 '약 2'는 읽지 않습니다."""
+    text = _plain(value).strip()
+    unit = unit.strip()
+    found = quantities(text)
+    if len(found) != 1 or (found[0].start, found[0].end) != (0, len(text)) or unit[:1].isdigit():
+        return None
+    if not _is_whole(found[0], text):
+        return None
+    number, own = _as_written(found[0], text)
+    if not own or not unit:
+        return number, own or unit
+    if own[-1] in "십백천만억조":
+        # '30억'과 '원'은 '30억원'입니다.
+        return number, unit if unit.startswith(own) else own + unit
+    return (number, unit) if _amount(number, own) == _amount(number, unit) else None
+
+
+def _amount(number: str, unit: str) -> tuple[Decimal, str]:
+    q = quantities(number + unit)[0]
+    return q.value, q.unit
+
+
+def _places(quote: str, text: str) -> list[tuple[int, int]]:
+    """AI가 옮긴 표현이 원문에 있는 자리입니다. 띄어쓰기는 보지 않고, 자리는 _plain으로 읽은 글의 것입니다."""
+    raw = normalized(text)
+    letters = "".join(normalized(quote).split())
+    if not letters:
+        return []
+    end = len(_plain(raw))
+    return [
+        (len(_plain(raw[: m.start()])), end - len(_plain(raw[m.end() :])))
+        for m in re.finditer(r"\s*".join(map(re.escape, letters)), raw)
+    ]
+
+
+def _read_at(place: tuple[int, int], text: str) -> Quantity | None:
+    """그 자리에서 앱이 끝까지 읽은 수치 하나입니다. 일부만 읽었거나 여럿이면 없습니다."""
+    found = [q for q in _undated(text) if q.start < place[1] and place[0] < q.end]
+    return found[0] if len(found) == 1 and _is_whole(found[0], text) else None
+
+
+def _is_same(q: Quantity, cell: tuple[str, str], text: str) -> bool:
+    """앱이 읽은 수치가 AI의 답과 같은지 봅니다."""
+    number, unit = cell
+    value, known_unit = _amount(number, unit)
+    if q.value != value:
+        return False
+    if not unit:
+        # AI가 단위를 빠뜨렸으면 원문의 단위를 씁니다. 앱이 모르는 단위가 붙어 있으면 다르게 읽은 것입니다.
+        after = text[q.end :]
+        return bool(q.unit) or not (after[:1].isalpha() and read_unit(after))
+    if q.unit:
+        return q.unit == known_unit
+    # 앱이 모르는 단위는 원문의 글자와 견줍니다.
+    return token(text[q.start :]).startswith(token(number + unit))
+
+
+def confirmed(value: str, unit: str, quote: str, source: str) -> bool | None:
+    """AI가 읽은 값을 앱도 원문에서 같게 읽는지 봅니다. 목표값과 실적에 함께 씁니다.
+
+    None이면 표현이 원문에 없거나 값이 숫자가 아니므로 쓰지 않습니다. False이면 앱이 못 읽거나 다르게 읽었으므로
+    값을 남기고 사용자에게 묻습니다."""
+    text = _plain(source)
+    cell, places = read_cell(value, unit), _places(quote, source)
+    if not cell or not places:
+        return None
+    # 표현이 여러 번 나오면 어느 것인지 모르므로 모두 같아야 합니다.
+    read = [_read_at(place, text) for place in places]
+    return all(q is not None and _is_same(q, cell, text) for q in read)
 
 
 def _written_direction(target: Quantity, text: str) -> tuple[str, Direction | Literal[""]]:
@@ -90,28 +198,41 @@ def _goal(
     due: str,
     direction: str = "",
     kind: str = "",
+    unread: tuple[str, str] | None = None,
 ) -> Goal:
-    """고른 수치로 목표를 만듭니다. direction과 kind는 원문에서 확인하지 못한 AI의 답입니다."""
+    """고른 수치로 목표를 만듭니다. direction과 kind는 원문에서 확인하지 못한 AI의 답입니다.
+
+    unread는 앱이 원문에서 확인하지 못한 목표값의 (수, 단위)입니다."""
     text = _plain(line)
     goal = Goal(text=line, name=name[:GOAL_NAME_MAX], due=due)
     if baseline:
         goal.baseline, goal.unit = _as_written(baseline, text)
     if not target:
+        # 수치나 방향을 적었는데 목표값을 못 읽었으면 확인받습니다.
+        rest = _DUE_RE.sub(" ", text, count=1)
+        goal.guessed = bool(quantities(rest) or _DIRECTION_WORD_RE.search(rest))
         return goal
     baseline_unit = goal.unit
-    goal.target, goal.unit = _as_written(target, text)
+    goal.target, goal.unit = unread or _as_written(target, text)
     unit, written = _written_direction(target, text)
     goal.unit = goal.unit or unit
     if baseline_unit not in ("", goal.unit):
         # 단위 칸이 하나라 '5천만원에서 1억원'의 기준값은 적을 수 없습니다.
         goal.baseline = ""
+        goal.guessed = True
     if amount := _CHANGE_AMOUNT_RE.match(text, target.end):
         kind = "줄인 양" if amount[1] else "늘린 양"
     if not baseline and not _REACHED_VALUE_RE.match(text, target.end):
         goal.kind = _KINDS.get(kind, "도달할 값")
     goal.direction = written or _guessed_direction(goal.kind, baseline, target, direction, text)
-    # 다른 수치도 있으면 잘못 골랐을 수 있어 확인받습니다.
-    goal.guessed = not written or any(q not in (baseline, target) for q in _undated(text))
+    goal.guessed = bool(
+        goal.guessed
+        or unread
+        or not written
+        or _DIRECTIONS.get(direction, written) != written
+        # 다른 수치도 있으면 잘못 골랐을 수 있어 확인받습니다.
+        or any(q not in (baseline, target) for q in _undated(text))
+    )
     return goal
 
 
@@ -142,20 +263,9 @@ def read_goal(line: str) -> Goal:
     """규칙으로 읽습니다. 못 읽은 칸은 비우고, 틀린 칸은 사용자가 고칩니다."""
     text = _plain(line)
     due = _DUE_RE.search(text)
-    found = _undated(text)
+    found = [q for q in _undated(text) if _is_whole(q, text)]
     baseline, target = _from_to(found, text) or (None, _only_target(found, text))
     return _goal(line, line, baseline, target, due[1] if due else "")
-
-
-def _ai_quantity(value: str, unit: str, found: list[Quantity]) -> Quantity | None:
-    """AI가 답한 수와 단위가 원문에 있으면 원문의 수치입니다."""
-    cell = _cell(value, unit)
-    if len(cell) != 1:
-        return None
-    [answered] = cell
-    return next(
-        (q for q in found if q.value == answered.value and answered.unit in (q.unit, "")), None
-    )
 
 
 def _name_is_from(name: str, text: str) -> bool:
@@ -179,19 +289,50 @@ def _ai_due(value: str, text: str) -> str:
 
 
 def checked_goal(draft: GoalDraft, line: str) -> Goal:
-    """AI의 답에서 원문에 있는 것만 남깁니다. 수치와 단위는 원문에 적은 그대로 씁니다."""
+    """AI의 답을 원문과 대조합니다. 앱도 같게 읽은 수치는 원문에 적은 그대로 쓰고, 아니면 확인받습니다."""
     text = _plain(line)
-    found = quantities(text)
     name = " ".join(draft.name.split())
-    return _goal(
+    target, unread = _checked_target(draft, line, text)
+    baseline = None
+    if cell := read_cell(draft.baseline, draft.unit):
+        baseline = next(
+            (q for q in quantities(text) if _is_whole(q, text) and _is_same(q, cell, text)), None
+        )
+    goal = _goal(
         line,
         name if _name_is_from(name, text) else line,
-        _ai_quantity(draft.baseline, draft.unit, found),
-        _ai_quantity(draft.target, draft.unit, found),
+        baseline,
+        target,
         _ai_due(draft.due, text),
         draft.direction,
         draft.kind,
+        unread,
     )
+    if target and not goal.unit:
+        # 앱이 모르는 단위도 원문의 글자와 같은 것을 확인했습니다.
+        goal.unit = draft.unit.strip()
+    # AI가 읽은 값을 비웠으면 말없이 버리지 않고 확인받습니다.
+    if (draft.target.strip() and not target) or (draft.baseline.strip() and not baseline):
+        goal.guessed = True
+    return goal
+
+
+def _checked_target(
+    draft: GoalDraft, line: str, text: str
+) -> tuple[Quantity | None, tuple[str, str] | None]:
+    """AI가 읽은 목표값의 자리와, 앱이 확인하지 못한 (수, 단위)입니다."""
+    sure = confirmed(draft.target, draft.unit, draft.quote, line)
+    if sure is None:
+        return None, None
+    place = _places(draft.quote, line)[0]
+    if sure:
+        return _read_at(place, text), None
+    cell = read_cell(draft.target, draft.unit)
+    assert cell is not None
+    # 방향은 표현 안에서 마지막에 적은 말이나 표현 바로 뒤의 말입니다.
+    words = list(_DIRECTION_WORD_RE.finditer(text, *place))
+    end = words[-1].start() if words else place[1]
+    return Quantity(*_amount(*cell), place[0], end), cell
 
 
 def _target_text(goal: Goal) -> str:
@@ -219,36 +360,45 @@ def copied_text(goals: list[Goal]) -> str:
             cells.append(f"목표 {_target_text(goal)}")
         if goal.due:
             cells.append(f"기한 {goal.due}")
+        if goal.guessed:
+            cells.append(ASK_CELL)
         # 칸을 나누는 글자와 줄바꿈이 칸 안에 있으면 되읽을 수 없습니다.
         cells = [" ".join(cell.replace("|", "/").split()) for cell in cells]
         lines.append(f"{number}. {' | '.join(cells)}")
     return "\n".join(lines)
 
 
-def _split_unit(text: str) -> tuple[str, str]:
+def _split_unit(text: str) -> tuple[str, str] | None:
+    """복사한 글의 '2시간'이나 '5로트'입니다. 사용자가 고쳐 적은 '두 시간'도 수로 읽습니다."""
     match = _NUMBER_UNIT_RE.fullmatch(text)
-    return (match[1], match[2]) if match else (text, "")
+    if match and _is_whole(quantities(text)[0], _plain(text)):
+        return read_cell(match[1], match[2])
+    return read_cell(text, "")
 
 
 def _parse_line(line: str) -> Goal | None:
     if not (match := re.fullmatch(r"\d+\.\s*(.*)", line)):
         return None
     name, *rest = [" ".join(cell.split()) for cell in match[1].split("|")]
-    cells = dict(cell.partition(" ")[::2] for cell in rest)
+    guessed = ASK_CELL in rest
+    cells = dict(cell.partition(" ")[::2] for cell in rest if cell != ASK_CELL)
     too_long = len(name) > GOAL_NAME_MAX or any(len(cell) > GOAL_TEXT_MAX for cell in rest)
     if too_long or not cells.keys() <= {"기준", "목표", "기한"}:
         return None
-    goal = Goal(text=match[1][:GOAL_TEXT_MAX], name=name, due=cells.get("기한", ""))
-    baseline = cells.get("기준", "")
-    if "목표" not in cells:
-        goal.baseline, goal.unit = _split_unit(baseline)
-        return goal
-    if not (target := _COPIED_TARGET_RE.fullmatch(cells["목표"])):
-        return None
-    goal.target, goal.unit = _split_unit(target[1])
-    goal.baseline = baseline.removesuffix(goal.unit)
-    goal.direction = _DIRECTIONS[target[2]]
-    goal.kind = next(kind for kind, word in _CHANGE_WORDS.items() if word == (target[3] or ""))
+    text = match[1][:GOAL_TEXT_MAX]
+    goal = Goal(text=text, name=name, due=cells.get("기한", ""), guessed=guessed)
+    if "기준" in cells:
+        if not (baseline := _split_unit(cells["기준"])):
+            return None
+        goal.baseline, goal.unit = baseline
+    if "목표" in cells:
+        words = _COPIED_TARGET_RE.fullmatch(cells["목표"])
+        target = _split_unit(words[1]) if words else None
+        if not words or not target or (goal.baseline and goal.unit != target[1]):
+            return None
+        goal.target, goal.unit = target
+        goal.direction = _DIRECTIONS[words[2]]
+        goal.kind = next(kind for kind, word in _CHANGE_WORDS.items() if word == (words[3] or ""))
     return goal
 
 

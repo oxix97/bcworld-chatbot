@@ -108,6 +108,7 @@ class GoalDraft(BaseModel):
     baseline: str
     target: str
     unit: str
+    quote: str  # target을 읽은 표현을 원문에서 그대로 옮긴 것입니다.
     direction: str
     kind: str
     due: str
