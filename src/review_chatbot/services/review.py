@@ -599,6 +599,7 @@ class ReviewService:
             goal=case.goal,
             actual=case.actual,
             unit=case.unit,
+            direction=questions.read_direction(case.source_quote, case.goal, case.unit),
             cause=case.cause,
             response=case.response,
             plan=case.plan,
@@ -1042,6 +1043,7 @@ class ReviewService:
             target.goal = other.goal
             target.actual = other.actual
             target.unit = other.unit
+            target.direction = other.direction
         # 목표가 서로 다르면 한쪽 목표의 성과로 번지지 않게 비우고 다시 고르게 합니다(#242).
         names = {target.goal_name, other.goal_name} - {""}
         any_off_goal = target.off_goal or other.off_goal
@@ -1682,6 +1684,7 @@ class ReviewService:
                 "goal",
                 "actual",
                 "unit",
+                "direction",
                 "cause",
                 "response",
                 "plan",
