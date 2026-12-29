@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from . import safety, shortfall
 from .grounding import _PERIOD, LIST_MARK, UNIT_PATTERN, normalized, token
-from .questions import reaches, read_limit
+from .questions import parse_quantity, reaches, read_limit, read_unit
 
 OTHERS_WORK = "다른 사람이 한 일의 수치입니다"
 
@@ -321,9 +321,9 @@ def _check_goals(text: str, source: str, reached: Collection[str]) -> None:
                     continue
                 rest = sentence[q.end + claim.end() :]
                 # '목표 2시간 이하'를 넘겼다는 말은 이루지 못했다는 말입니다.
-                exceeded = claim[0].endswith("넘") and re.match("[었겼]습니다", rest)
+                exceeded = claim[0].endswith("넘") and not safety.BOAST.search(rest)
                 is_limit = any(q.value == g.value and q.unit in (g.unit, "") for g in limits)
-                not_done = claim["bound"] and rest.startswith("하지")
+                not_done = (claim["bound"] or is_limit) and rest.startswith("하지")
                 if not (not_done or (is_limit and exceeded)):
                     raise ValueError(f"목표를 모두 이루지 않았습니다: {q}")
 
@@ -383,6 +383,11 @@ def goal_results(source: str) -> list[GoalResult]:
             others = [q for q in found if q not in goals and q.unit in (goal.unit, "")]
             others += [q for q in found if q not in goals and not unit]
             if direction:
+                others = [
+                    q
+                    for q in others
+                    if q.unit or not unit or read_unit(sentence[q.end :]) in ("", unit)
+                ]
                 actual = _limit_actual(sentence, goal, goals, others)
             else:
                 after = [q for q in others if q.start > goal.start]
@@ -646,6 +651,21 @@ def check_goal_fields(goal: str, actual: str, unit: str, source: str) -> None:
             raise FactError("목표와 실적 칸에는 입력한 수치만 적을 수 있습니다.", value)
     if unit.strip() and token(unit) not in token(normalized(source)):
         raise FactError("입력하지 않은 단위가 있습니다.", unit)
+
+
+def written_actual(x, text: str) -> str:
+    """AI가 '10영업일'에서 숫자만 옮긴 실적에 원문의 단위를 붙입니다. 목표의 단위로 읽지 않기 위해서입니다(#305)."""
+    goal, actual = parse_quantity(x.goal), parse_quantity(x.actual)
+    if not (x.direction and goal and actual) or actual[1]:
+        return x.actual
+    units = {
+        q.unit or read_unit(sentence[q.end :])
+        for sentence in _sentences(text)
+        for q in quantities(sentence)
+        if q.value == Decimal(str(actual[0]))
+    }
+    unit = units.pop() if len(units) == 1 else ""
+    return x.actual if unit in ("", token(x.unit) or goal[1]) else x.actual + unit
 
 
 def user_text(x) -> str:

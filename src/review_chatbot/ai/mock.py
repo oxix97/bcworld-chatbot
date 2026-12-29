@@ -18,6 +18,7 @@ from ..policies.questions import (
     has_multiple_tasks,
     is_shortfall,
     read_limit,
+    read_unit,
     updated_direction,
 )
 from ..policies.writing import (
@@ -172,7 +173,7 @@ def _keep_activity(x, sentence: str) -> None:
 
 def _correct_value(x, field: str, match: re.Match[str], is_limit: bool) -> None:
     """낮을수록 좋은 목표에서 다른 단위로 고친 값은 단위를 붙여 두어 서로 견주지 않게 합니다(#305)."""
-    number, unit = match[1], token(match[2] or "")
+    number, unit = match[1], token(match[2] or read_unit(match.string[match.end(1) :]))
     x.unit = x.unit or match[2] or ""
     other_unit = unit not in ("", token(x.unit))
     setattr(x, field, number + unit if is_limit and other_unit else number)
@@ -184,8 +185,9 @@ def _apply_shortfall_correction(x, raw: str) -> bool:
     updated = False
     if match := _SHORTFALL_CORRECT_GOAL_RE.search(raw):
         before = x.model_copy()
-        is_limit = bool(read_limit(raw[match.end() :], match[2] or x.unit)[1])
-        _correct_value(x, "goal", match, is_limit)
+        limit = read_limit(raw[match.end() :], match[2] or x.unit)[1]
+        keeps_limit = x.direction and not match[2]
+        _correct_value(x, "goal", match, bool(limit or keeps_limit))
         x.direction = updated_direction(before, x, raw)
         x.conflict = False
         updated = True

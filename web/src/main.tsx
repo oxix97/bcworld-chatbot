@@ -1207,8 +1207,6 @@ const classifyFactRows: Record<
     { label: "개선 계획", fields: ["plan"], gap: "계획" },
   ],
 };
-const directionLabel = ({ direction }: AchievementRate) =>
-  direction ? ` ${direction}` : "";
 // 목표·실적 표시: 성과 슬롯에 배정돼 있고 서버 achievement_rates가 있으면 단위를 붙이고,
 // 아니면 숫자만 보여 줍니다. 비율 계산은 이 화면에서 하지 않습니다.
 function classifyGoalActual(
@@ -1220,7 +1218,7 @@ function classifyGoalActual(
   const rateInfo =
     item.slot !== UNUSED_IMPORT_SLOT ? (rates?.[item.slot] ?? null) : null;
   return rateInfo
-    ? `목표 ${goal}${rateInfo.unit}${directionLabel(rateInfo)} · 실적 ${actual}${rateInfo.unit}`
+    ? `목표 ${formatGoal(rateInfo)} · 실적 ${formatQuantity(rateInfo.actual, rateInfo.unit)}`
     : `목표 ${goal} · 실적 ${actual}`;
 }
 function classifyFacts(
@@ -1532,8 +1530,8 @@ function nextShortfallGap(x: Experience | undefined): ShortfallGap | "" {
     if (!isShortfallStepDone(x, step.key)) return step.gap;
   return "";
 }
-const formatGoal = (rateInfo: AchievementRate) =>
-  formatQuantity(rateInfo.goal, rateInfo.unit) + directionLabel(rateInfo);
+const formatGoal = ({ goal, unit, direction }: AchievementRate) =>
+  formatQuantity(goal, unit) + (direction ? ` ${direction}` : "");
 function AchievementCard({ rateInfo }: { rateInfo: AchievementRate }) {
   // 낮을수록 좋은 목표의 달성률은 사람마다 계산이 달라 보여 주지 않습니다(#305).
   const limit = rateInfo.direction === "이하" || rateInfo.direction === "미만";

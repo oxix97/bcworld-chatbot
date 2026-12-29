@@ -470,6 +470,9 @@ _OVERSTATEMENT = re.compile(
 )
 
 
+# '2시간 이하' 목표를 '넘는 성과'처럼 넘은 것을 이룬 일로 적은 말입니다(#305).
+BOAST = re.compile(r"성과|달성(?!하지)")
+
 UNGROUNDED_MESSAGE = "근거를 먼저 확인하세요."
 # 아직 일어나지 않은 일을 가리는 뒷말은 같은 줄에서만 봅니다. 다음 줄은 다른 말입니다(#287).
 OBSERVED_REDUCTION = re.compile(
@@ -523,7 +526,8 @@ def require_shortfall_sentence(text, facts, shortfall, claims=None):
     text, facts = claims or (text, facts)
     for m in _OVERSTATEMENT.finditer(text):
         # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다(#305).
-        exceeded = "넘" in m[0] and text[m.end() :].startswith("습니다")
+        rest = re.split(r"(?<=[.!?])\s|\n", text[m.end() :])[0]
+        exceeded = "넘" in m[0] and not BOAST.search(rest)
         if exceeded and direction and direction[0] in LIMITS:
             continue
         if m.group() not in facts:

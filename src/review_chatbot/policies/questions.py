@@ -114,6 +114,19 @@ def read_limit(rest: str, unit: str) -> tuple[str, Limit]:
     return unit or match[1] or "", "미만" if match[2] == "미만" else "이하"
 
 
+# '3입니다', '3으로'의 끝말은 단위가 아닙니다. '3로트'의 '로'처럼 뒤에 글자가 이어지면 단위입니다.
+_ENDING = r"(?:(?:입니|이에|이었|였|이고|이며)[가-힣]*|이|으?로|에|을|를|만에)(?![가-힣])"
+_WRITTEN_UNIT = re.compile(rf"\s*(?!{_ENDING})([가-힣A-Za-z]+?)(?={_ENDING}|[^가-힣A-Za-z]|$)")
+
+
+def read_unit(rest: str) -> str:
+    """수치 바로 뒤에 적은, 목록에 없는 단위입니다('10영업일', '8천만원'). 없으면 ''입니다.
+
+    '3 달성'처럼 단위가 아닌 말도 읽지만, 모르는 말이면 견주지 않는 편이 맞습니다(#305)."""
+    match = _WRITTEN_UNIT.match(rest)
+    return match[1] if match else ""
+
+
 # ai_grounding._GOAL처럼 '목표' 바로 뒤의 수치만 목표로 봅니다. '목표 대비 2시간'은 목표가 아닙니다.
 _GOAL_HEAD = r"목표(?:(?!대비|실적|실제|보다|중)[^\d.\n]){0,8}"
 _FIXED = r"(?:(?:으로|로)\s*(?:정정|수정|변경|바꿔|고쳐)|(?:이|가)?\s*맞)"
