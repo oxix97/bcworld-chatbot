@@ -15,6 +15,7 @@ const render = (data: Data, over: object = {}) =>
       onDraft={() => {}}
       send={async () => undefined}
       onWrite={() => {}}
+      onReview={() => {}}
       {...over}
     />,
   );

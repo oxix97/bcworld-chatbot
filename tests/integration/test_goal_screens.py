@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from review_chatbot.services.review import KEPT_REPLY
+
 WEB = Path(__file__).resolve().parents[2] / "web" / "src"
 SCREENS = [
     path
@@ -56,3 +58,16 @@ def test_goal_styles_do_not_touch_current_screens():
     for selector in selectors:
         if not selector.startswith("@"):
             assert all(part.strip().startswith(".goal-") for part in selector.split(","))
+
+
+def test_goal_screens_know_the_kept_answer_reply():
+    # 화면은 이 말로 시작하는 답을 보고 반영하지 못한 답을 알립니다.
+    model = (WEB / "goal" / "model.ts").read_text(encoding="utf-8")
+    assert f'"{KEPT_REPLY}"' in model
+
+
+def test_goal_messages_stay_on_screen():
+    # 긴 화면의 맨 아래 버튼을 눌러도 안내와 처리 중 표시가 보여야 합니다.
+    css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
+    rule = css.split(".goal-messages {", 1)[1].split("}", 1)[0]
+    assert "position: sticky" in rule

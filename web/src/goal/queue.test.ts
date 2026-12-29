@@ -44,9 +44,13 @@ it("한 요청이 실패해도 다음 요청을 보낸다", async () => {
   queue.push(analyze("2"));
   await finish(Error("분석 실패"));
   expect(sent).toEqual(["1", "2"]);
-  expect(queue.busy()).toBe(true);
+  // 보내는 중이면 기다리고, 끝났으면 바로 보냅니다.
+  queue.push(analyze("3"));
+  expect(sent).toEqual(["1", "2"]);
   await finish();
-  expect(queue.busy()).toBe(false);
+  await finish();
+  queue.push(analyze("4"));
+  expect(sent).toEqual(["1", "2", "3", "4"]);
 });
 
 it("줄을 바꾸면 기다리던 분석을 버리고 응답의 pending_analysis로 다시 채운다", async () => {
@@ -60,7 +64,6 @@ it("줄을 바꾸면 기다리던 분석을 버리고 응답의 pending_analysis
   });
   for (let i = 0; i < 3; i++) await finish();
   expect(sent).toEqual(["성과 1", "성과 3", "성과 1"]);
-  expect(queue.busy()).toBe(false);
 });
 
 it("분석을 버려도 사용자의 요청은 남긴다", async () => {
@@ -81,8 +84,7 @@ it("보내는 함수가 바로 오류를 던져도 멈추지 않는다", async (
   const queue = createQueue(run);
   queue.push(user("1"));
   queue.push(user("2"));
-  await vi.waitFor(() => expect(queue.busy()).toBe(false));
-  expect(run).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
 });
 
 it("앞의 것만 성공하면 성공한 것만 알리고 멈춘다", async () => {
