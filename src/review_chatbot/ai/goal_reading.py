@@ -8,7 +8,7 @@ from ..domain.enums import Direction, GoalKind
 from ..domain.models import GOAL_NAME_MAX, GOAL_TEXT_MAX, Goal
 from ..policies.ai_grounding import Quantity, _cell, _goals, _plain, quantities
 from ..policies.grounding import token
-from ..policies.questions import limit_word
+from ..policies.questions import read_limit
 from .schemas import GoalDraft
 
 # 글머리표, 번호, 표의 번호 칸, '목표:'입니다. '매출 목표:'처럼 뜻이 있는 이름표는 남깁니다.
@@ -58,12 +58,12 @@ def _as_written(q: Quantity, text: str) -> tuple[str, str]:
     return f"{q.value.normalize():,f}", q.unit
 
 
-def _written_direction(target: Quantity, text: str) -> Direction | Literal[""]:
-    """목표값 바로 뒤에 적은 방향입니다."""
+def _written_direction(target: Quantity, text: str) -> tuple[str, Direction | Literal[""]]:
+    """목표값 바로 뒤에 적은 (단위, 방향)입니다. '3영업일 이내'처럼 목록에 없는 단위도 읽습니다."""
     after = text[target.end :]
     if match := re.match(r"\s*(이상|초과)", after):
-        return "이상" if match[1] == "이상" else "초과"
-    return limit_word(after)
+        return target.unit, "이상" if match[1] == "이상" else "초과"
+    return read_limit(after, target.unit)
 
 
 def _guessed_direction(
@@ -100,10 +100,11 @@ def _goal(
         return goal
     baseline_unit = goal.unit
     goal.target, goal.unit = _as_written(target, text)
+    unit, written = _written_direction(target, text)
+    goal.unit = goal.unit or unit
     if baseline_unit not in ("", goal.unit):
         # 단위 칸이 하나라 '5천만원에서 1억원'의 기준값은 적을 수 없습니다.
         goal.baseline = ""
-    written = _written_direction(target, text)
     if amount := _CHANGE_AMOUNT_RE.match(text, target.end):
         kind = "줄인 양" if amount[1] else "늘린 양"
     if not baseline and not _REACHED_VALUE_RE.match(text, target.end):
@@ -126,7 +127,7 @@ def _only_target(found: list[Quantity], text: str) -> Quantity | None:
     """방향을 적은 수, '목표'라고 한 수, 단위가 있는 수, 모든 수의 순서로 찾습니다."""
     goals = {q.start for q in _goals(text)}
     for candidates in (
-        [q for q in found if _written_direction(q, text)],
+        [q for q in found if _written_direction(q, text)[1]],
         [q for q in found if q.start in goals],
         [q for q in found if q.unit],
         found,
