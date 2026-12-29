@@ -1,7 +1,10 @@
 import re
 import unicodedata
 from decimal import ROUND_HALF_UP, Decimal
-from typing import TypedDict
+from typing import Literal, NotRequired, TypedDict
+
+from ..domain.enums import Direction, Outcome
+from .grounding import UNIT_PATTERN
 
 SHORTFALL_GAPS = ("원인", "대응", "계획")
 
@@ -40,26 +43,109 @@ def parse_quantity(value: str) -> tuple[float, str] | None:
     return float(match[1].replace(",", "")), _normalize_unit(match[2])
 
 
-def shortfall_values(x) -> tuple[float, float, str] | None:
-    if not x.goal or not x.actual:
+def _values(goal: str, actual: str, unit: str, direction: str) -> tuple[float, float, str] | None:
+    if not goal or not actual:
         return None
-    g = parse_quantity(x.goal)
-    a = parse_quantity(x.actual)
+    g = parse_quantity(goal)
+    a = parse_quantity(actual)
     if g is None or a is None:
         return None
     goal_num, goal_unit = g
     actual_num, actual_unit = a
-    if goal_num <= 0 or actual_num < 0:
+    # 목표 0은 방향을 적었을 때만 견줍니다('누락 0건 이하').
+    if goal_num < 0 or actual_num < 0 or (goal_num == 0 and not direction):
         return None
-    units = {u for u in (goal_unit, actual_unit, _normalize_unit(x.unit)) if u}
+    units = {u for u in (goal_unit, actual_unit, _normalize_unit(unit)) if u}
     if len(units) > 1:
         return None
     return goal_num, actual_num, next(iter(units), "")
 
 
+def _direction(x) -> str:
+    # 메모를 나눈 SplitCase에는 방향 칸이 없습니다.
+    return getattr(x, "direction", "")
+
+
+def shortfall_values(x) -> tuple[float, float, str] | None:
+    return _values(x.goal, x.actual, x.unit, _direction(x))
+
+
+def reaches(goal: float | Decimal, actual: float | Decimal, direction: str) -> bool:
+    """실적이 목표를 이뤘는지 봅니다. 방향이 비어 있으면 높을수록 좋은 목표입니다."""
+    if direction == "이하":
+        return actual <= goal
+    if direction == "미만":
+        return actual < goal
+    if direction == "초과":
+        return actual > goal
+    return actual >= goal
+
+
+def compare(goal: str, actual: str, unit: str, direction: str = "") -> Outcome:
+    """단위가 다르거나 수치가 아니면 판정하지 않습니다."""
+    parsed = _values(goal, actual, unit, direction)
+    if parsed is None:
+        return ""
+    return "이룸" if reaches(parsed[0], parsed[1], direction) else "미달"
+
+
+def outcome(x) -> Outcome:
+    return compare(x.goal, x.actual, x.unit, _direction(x))
+
+
 def is_shortfall(x) -> bool:
-    parsed = shortfall_values(x)
-    return parsed is not None and parsed[1] < parsed[0]
+    return outcome(x) == "미달"
+
+
+def limit_word(text: str) -> Literal["이하", "미만", ""]:
+    """수치 바로 뒤의 글이 낮을수록 좋은 목표라는 말로 시작하면 그 방향입니다."""
+    match = re.match(r"\s*(이하|이내|미만)", text)
+    if not match:
+        return ""
+    return "미만" if match[1] == "미만" else "이하"
+
+
+# ai_grounding._GOAL처럼 '목표' 바로 뒤의 수치만 목표로 봅니다. '목표 대비 2시간'은 목표가 아닙니다.
+_GOAL_HEAD = r"목표(?:(?!대비|실적|실제|보다|중)[^\d.\n]){0,8}"
+
+
+def _after_goal(text: str, goal: str, unit: str) -> list[str]:
+    """목표로 적은 수치와 단위가 나올 때마다 그 뒤에 이어진 글입니다."""
+    parsed = parse_quantity(goal)
+    if parsed is None:
+        return []
+    text = _normalize_unit(text)
+    name = parsed[1] or _normalize_unit(unit)
+    units = r"\s*".join(map(re.escape, name.replace(" ", ""))) if name else UNIT_PATTERN
+    return [
+        text[m.end() :]
+        for m in re.finditer(
+            rf"({_GOAL_HEAD})?(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(?:{units})?", text
+        )
+        if float(m[2].replace(",", "")) == parsed[0]
+        # '2시간 이하 목표', '2시간 이내를 목표로'처럼 뒤에 적기도 합니다.
+        and (m[1] or re.match(r"\s*(?:이하|이내|미만)[을를]?\s*목표", text[m.end() :]))
+    ]
+
+
+def read_direction(text: str, goal: str, unit: str) -> Literal["이하", "미만", ""]:
+    """목표 수치 바로 뒤에 적은 말만 읽습니다. 고쳐 적었으면 나중에 적은 말을 씁니다(#305)."""
+    words = [word for rest in _after_goal(text, goal, unit) if (word := limit_word(rest))]
+    return words[-1] if words else ""
+
+
+def updated_direction(before, x, answer: str, earlier: str = "") -> Direction | Literal[""]:
+    """목표 칸을 새로 채운 업무의 방향입니다. 이번 답, 앞서 읽은 방향, 앞의 글 순서로 봅니다.
+
+    '목표는 3시간으로 정정합니다'처럼 수치만 고치면 앞의 방향을 남깁니다."""
+    if word := read_direction(answer, x.goal, x.unit):
+        return word
+    if any(re.match(r"\s*이상", rest) for rest in _after_goal(answer, x.goal, x.unit)):
+        return ""
+    same_unit = not (before.unit and x.unit) or before.unit == x.unit
+    if x.goal and before.direction and same_unit:
+        return before.direction
+    return read_direction(earlier, x.goal, x.unit)
 
 
 class AchievementRate(TypedDict):
@@ -68,6 +154,7 @@ class AchievementRate(TypedDict):
     unit: str
     rate: float
     shortfall: bool
+    direction: NotRequired[str]  # 방향을 읽은 목표에만 있습니다.
 
 
 def achievement_rate(x) -> AchievementRate | None:
@@ -75,15 +162,18 @@ def achievement_rate(x) -> AchievementRate | None:
     if parsed is None:
         return None
     goal_num, actual_num, unit = parsed
-    raw = (Decimal(str(actual_num)) / Decimal(str(goal_num))) * Decimal(100)
+    raw = Decimal(str(actual_num)) / Decimal(str(goal_num)) * 100 if goal_num else Decimal(0)
     rate = float(raw.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
-    return {
+    result: AchievementRate = {
         "goal": goal_num,
         "actual": actual_num,
         "unit": unit,
         "rate": rate,
-        "shortfall": actual_num < goal_num,
+        "shortfall": is_shortfall(x),
     }
+    if direction := _direction(x):
+        result["direction"] = direction
+    return result
 
 
 def missing(x, skill, recs):

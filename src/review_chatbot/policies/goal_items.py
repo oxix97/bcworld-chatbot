@@ -16,12 +16,12 @@ from .ai_grounding import (
     SHORT_WORDS,
     FactError,
     Quantity,
-    _achievement_rates,
     _cell,
     _goals,
     _plain,
     _sentences,
     _words,
+    all_missed,
     check_facts,
     quantities,
     user_text,
@@ -116,8 +116,7 @@ def _short_numbers(x: Experience) -> set[int]:
     """목표에 못 미친 수치를 적은 원문 번호입니다. AI가 목표·실적 칸을 비워도 원문에서 찾습니다."""
     numbers = {x.short_number} if is_shortfall(x) else set()
     for n in range(1, len(x.memo_units) + 1):
-        rates = _achievement_rates(x.said[n - 1])
-        if rates and max(rates) < 100:
+        if all_missed(x.said[n - 1]):
             numbers.add(n)
     return numbers - {0}
 
@@ -127,8 +126,7 @@ def _missed(x: Experience) -> list[str]:
     if x.memo_units:
         return [x.said[n - 1] for n in _short_numbers(x)]
     source = user_text(x)
-    rates = _achievement_rates(source)
-    return [source] if is_shortfall(x) or (rates and max(rates) < 100) else []
+    return [source] if is_shortfall(x) or all_missed(source) else []
 
 
 def reached(
@@ -191,20 +189,21 @@ def reached(
 
 
 def _calculated(x: Experience, q: Quantity, text: str) -> bool:
-    """목표와 실적으로 맞게 계산한 달성률이나 모자란 양이면 참입니다."""
+    """목표와 실적으로 맞게 계산한 달성률이나 모자란 양(이하·미만이면 넘은 양)이면 참입니다."""
     if not (is_shortfall(x) and (values := shortfall_values(x))):
         return False
     goal, actual = (Decimal(str(value)) for value in values[:2])
     before, after = text[: q.start], text[q.end :]
-    if q.unit == "%" and (re.search(r"달성[률율]?\D{0,6}$", before) or re.match(r"\s*달성", after)):
+    if goal and q.unit == "%" and (re.search(r"달성[률율]?\D{0,6}$", before) or re.match(r"\s*달성", after)):
         rate = actual / goal * 100
         return any(q.value == rate.quantize(Decimal(d), ROUND_HALF_UP) for d in ("1", "0.1", "0.01"))
+    gap = "부족|미달|차이" + ("|초과|넘" if x.direction in ("이하", "미만") else "")
     return (
-        q.value == goal - actual
+        q.value == abs(goal - actual)
         and q.unit.replace("%p", "%") in ("", quantities(f"1{values[2]}")[0].unit)
         and bool(
-            re.match(r"\S{0,2}\s*(?:부족|미달|모자|차이)", after)
-            or re.search(r"(?:부족|미달|차이)\D{0,4}$", before)
+            re.match(rf"\S{{0,2}}\s*(?:{gap}|모자)", after)
+            or re.search(rf"(?:{gap})\D{{0,4}}$", before)
         )
     )
 

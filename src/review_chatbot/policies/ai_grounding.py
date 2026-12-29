@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from . import safety, shortfall
 from .grounding import _PERIOD, LIST_MARK, UNIT_PATTERN, normalized, token
+from .questions import limit_word, reaches
 
 OTHERS_WORK = "다른 사람이 한 일의 수치입니다"
 
@@ -299,14 +300,18 @@ def _check_goals(text: str, source: str, reached: Collection[str]) -> None:
     for q in (q for s in _sentences(text) for q in _goals(s)):
         if q.unit != "%" and known and q.value not in {k.value for k in known}:
             raise ValueError(f"입력한 목표가 아닙니다: {q}")
-    rates = _achievement_rates(source)
-    if rates and max(rates) < 100:
+    if all_missed(source):
+        limits = {
+            q.value for s in _sentences(source) for q in _goals(s) if limit_word(s[q.end :])
+        }
         for sentence in _sentences(text):
             if sentence in reached:
                 continue
             for q in _goals(sentence):
+                # '목표 2시간 이하'를 넘겼다는 말은 이루지 못했다는 말입니다.
+                done = "완료|달성|채웠" + ("" if q.value in limits else "|넘")
                 if re.match(
-                    r"\s*[을를]\s*(?:모두\s*|전부\s*|초과\s*)?(?:완료|달성|채웠|넘)",
+                    rf"\s*[을를]\s*(?:모두\s*|전부\s*|초과\s*)?(?:{done})",
                     sentence[q.end :],
                 ):
                     raise ValueError(f"목표를 모두 이루지 않았습니다: {q}")
@@ -317,7 +322,8 @@ def _derived(q: Quantity, sentence: str, source: str) -> bool:
     if q.unit == "%" and "달성" in sentence:
         return any(
             q.value == rate.quantize(Decimal(step), ROUND_HALF_UP)
-            for rate in _achievement_rates(source)
+            for rate, _ in goal_results(source)
+            if rate is not None
             for step in ("1", "0.1", "0.01")
         )
     if q.unit == "배":
@@ -333,9 +339,14 @@ def _derived(q: Quantity, sentence: str, source: str) -> bool:
 SHORT_WORDS = re.compile(r"(?:미달|못\s*미[치침쳤쳐]|미치지(?:\s*못)?|그[치침쳤쳐])[가-힣]*")
 
 
-def _achievement_rates(source: str) -> list[Decimal]:
+class GoalResult(NamedTuple):
+    rate: Decimal | None  # 목표가 0이면 없습니다.
+    missed: bool
+
+
+def goal_results(source: str) -> list[GoalResult]:
     """목표마다 바로 뒤(없으면 바로 앞)에 적은 같은 단위의 실적으로 계산합니다."""
-    rates = []
+    results = []
     for sentence in _sentences(source):
         found, goals = quantities(sentence), _goals(sentence)
         for goal in goals:
@@ -343,9 +354,19 @@ def _achievement_rates(source: str) -> list[Decimal]:
             others += [q for q in found if q not in goals and not goal.unit]
             after = [q for q in others if q.start > goal.start]
             actual = after[0] if after else others[-1] if others else None
-            if actual and goal.value:
-                rates.append(actual.value / goal.value * 100)
-    return rates
+            direction = limit_word(sentence[goal.end :])
+            if actual and (goal.value or direction):
+                rate = actual.value / goal.value * 100 if goal.value else None
+                results.append(
+                    GoalResult(rate, not reaches(goal.value, actual.value, direction))
+                )
+    return results
+
+
+def all_missed(source: str) -> bool:
+    """목표와 실적을 적었고 이룬 목표가 하나도 없으면 참입니다."""
+    results = goal_results(source)
+    return bool(results) and all(result.missed for result in results)
 
 
 def _check_periods(text: str, source: str) -> None:

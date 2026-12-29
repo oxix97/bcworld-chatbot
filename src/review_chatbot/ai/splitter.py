@@ -10,7 +10,7 @@ from ..policies.grounding import (
     token,
 )
 from ..policies.grounding import unit as grounding_unit
-from ..policies.questions import is_shortfall
+from ..policies.questions import compare, read_direction
 from ..policies.safety import _TITLE, OBSERVED_REDUCTION, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
 from ..policies.writing import formal, polite_sentence
@@ -659,12 +659,12 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
     clauses = split_actor_clauses(content)
     # 하향 평가에서 평가자 지원 절의 목표·실적은 피평가자의 목표·실적이 아닙니다(#139).
     evaluee_clauses = [c for c in clauses if not (downward and evaluator_support(c))]
-    goal, actual, unit = extract_goal_actual(
-        content if len(evaluee_clauses) == len(clauses) else " ".join(evaluee_clauses)
-    )
+    evaluee_text = content if len(evaluee_clauses) == len(clauses) else " ".join(evaluee_clauses)
+    goal, actual, unit = extract_goal_actual(evaluee_text)
     # 목표 미달 사례의 목표·실적 절은 goal·actual로만 두고 본인 행동·결과에 넣지 않습니다(#151·#152).
     # 초안은 목표·실적을 정형 문장(goal_actual_sentence)으로 쓰고, 역량 추천은 본인 행동만 봅니다.
-    shortfall = is_shortfall(SplitCase(goal=goal, actual=actual, unit=unit))
+    direction = read_direction(evaluee_text, goal, unit)
+    shortfall = compare(goal, actual, unit, direction) == "미달"
     task_parts: list[str] = []
     team_parts: list[str] = []
     action_parts: list[str] = []
@@ -759,7 +759,7 @@ def _parse_case(raw_block: str, downward: bool = False) -> SplitCase:
         unit=unit,
         source_quote=source_quote,
     )
-    if is_shortfall(case):
+    if shortfall:
         for text in shortfall_texts:
             for field, value in zip(
                 ("cause", "response", "plan"), _shortfall_fields(text), strict=True

@@ -21,7 +21,7 @@ from ..domain.models import (
 )
 from ..policies import ai_grounding, goal_items
 from ..policies import shortfall as shortfall_policy
-from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall
+from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall, updated_direction
 from ..policies.safety import guard
 from ..policies.writing import closed, observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
@@ -428,8 +428,11 @@ class LLMClient:
             for note in a.competencies.values()
         ):
             raise ProviderError(NO_COMPETENCY_COMMENT)
+        before = x.model_copy()
+        earlier = ai_grounding.user_text(x)
         for attr in FACTS:
             setattr(x, attr, getattr(a, attr))
+        x.direction = updated_direction(before, x, text, earlier)
         # 칸에 적은 기여는 이번 답변에 없어도 남깁니다. 지우기는 칸에서만 합니다.
         x.contribution = a.contribution or x.contribution
         x.analysis = a
@@ -489,8 +492,11 @@ class LLMClient:
             achievement="",
             comment="",
         )
+        before = x.model_copy()
         for attr in FACTS:
             setattr(x, attr, getattr(x.analysis, attr))
+        source = goal_items.source_of(x, number) if number else ""
+        x.direction = updated_direction(before, x, text, source)
         x.contribution = a.contribution or x.contribution
         if not x.goal_name:
             x.title = a.title

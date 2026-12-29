@@ -198,6 +198,15 @@ def own_case(x):
     )
 
 
+def _with_josa(value: str) -> str:
+    """'2.5시간으로', '3%로'처럼 받침에 맞는 조사를 붙입니다."""
+    last = value[-1]
+    coda = (ord(last) - ord("가")) % 28 if "가" <= last <= "힣" else 0
+    # 받침이 없거나 ㄹ(8)이면 '로'입니다. 숫자는 영·삼·육만 '으로'입니다.
+    josa = "으로" if last in "036" or coda not in (0, 8) else "로"
+    return value + josa
+
+
 def goal_actual_sentence(x) -> str:
     """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
     x = own_case(x)
@@ -209,6 +218,11 @@ def goal_actual_sentence(x) -> str:
     if head.endswith("니다"):
         head += "."
     prefix = f"{head} " if head else ""
+    if x.direction:
+        return (
+            f"{prefix}목표 {_number(x.goal)}{unit} {x.direction} 대비 실적은"
+            f" {_with_josa(_number(x.actual) + unit)} 목표에 미치지 못했습니다."
+        )
     return (
         f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
         " 목표에 미치지 못했습니다."

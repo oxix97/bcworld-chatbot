@@ -181,8 +181,8 @@ def _next_periods(old: set[str], line: str) -> set[str]:
 def _is_short(work: _Work) -> bool:
     """목표에 못 미친 업무이면 참입니다. 수치로 알 수 없으면 미달을 말하는 표현을 봅니다."""
     text = " ".join(work.lines)
-    if rates := ai_grounding._achievement_rates(text):
-        return min(rates) < 100
+    if results := ai_grounding.goal_results(text):
+        return any(result.missed for result in results)
     return bool(ai_grounding.SHORT_WORDS.search(text) and _OUT_OF_RE.search(text))
 
 

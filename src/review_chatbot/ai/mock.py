@@ -17,6 +17,7 @@ from ..policies.questions import (
     SHORTFALL_GAPS,
     has_multiple_tasks,
     is_shortfall,
+    updated_direction,
 )
 from ..policies.writing import (
     formal,
@@ -176,6 +177,7 @@ def _apply_shortfall_correction(x, raw: str) -> bool:
         x.goal = match[1]
         if match[2] and not x.unit:
             x.unit = match[2]
+        x.direction = updated_direction(x, x, raw)
         x.conflict = False
         updated = True
     if match := _SHORTFALL_CORRECT_ACTUAL_RE.search(raw):
@@ -991,7 +993,9 @@ class MockAIClient:
             return x
         goal, actual, unit = extract_goal_actual(raw)
         if goal and actual:
+            before = x.model_copy()
             x.goal, x.actual, x.unit = goal, actual, unit
+            x.direction = updated_direction(before, x, raw)
             x.conflict = False
             _keep_shortfall_subject(x)
             if not x.situation:

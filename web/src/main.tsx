@@ -1530,7 +1530,11 @@ function nextShortfallGap(x: Experience | undefined): ShortfallGap | "" {
     if (!isShortfallStepDone(x, step.key)) return step.gap;
   return "";
 }
+const formatGoal = ({ goal, unit, direction }: AchievementRate) =>
+  formatQuantity(goal, unit) + (direction ? ` ${direction}` : "");
 function AchievementCard({ rateInfo }: { rateInfo: AchievementRate }) {
+  // 낮을수록 좋은 목표의 달성률은 사람마다 계산이 달라 보여 주지 않습니다(#305).
+  const limit = rateInfo.direction === "이하" || rateInfo.direction === "미만";
   const barWidth = Math.min(100, Math.max(0, rateInfo.rate));
   return (
     <div className="achievementCard" role="region" aria-label="목표 대비 실적">
@@ -1544,30 +1548,36 @@ function AchievementCard({ rateInfo }: { rateInfo: AchievementRate }) {
       <dl className="achievementMetrics">
         <div>
           <dt>목표</dt>
-          <dd>{formatQuantity(rateInfo.goal, rateInfo.unit)}</dd>
+          <dd>{formatGoal(rateInfo)}</dd>
         </div>
         <div>
           <dt>실제</dt>
           <dd>{formatQuantity(rateInfo.actual, rateInfo.unit)}</dd>
         </div>
-        <div className="metricRate">
-          <dt>달성률</dt>
-          <dd>{formatNumber(rateInfo.rate)}%</dd>
-        </div>
+        {!limit && (
+          <div className="metricRate">
+            <dt>달성률</dt>
+            <dd>{formatNumber(rateInfo.rate)}%</dd>
+          </div>
+        )}
       </dl>
-      <div
-        className="achievementBar"
-        role="progressbar"
-        aria-label="목표 대비 달성률"
-        aria-valuenow={rateInfo.rate}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <span style={{ width: `${barWidth}%` }} />
-      </div>
-      <small className="achievementNote">
-        달성률은 화면 참고용이며 생성 문안에는 포함하지 않습니다.
-      </small>
+      {!limit && (
+        <>
+          <div
+            className="achievementBar"
+            role="progressbar"
+            aria-label="목표 대비 달성률"
+            aria-valuenow={rateInfo.rate}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <span style={{ width: `${barWidth}%` }} />
+          </div>
+          <small className="achievementNote">
+            달성률은 화면 참고용이며 생성 문안에는 포함하지 않습니다.
+          </small>
+        </>
+      )}
     </div>
   );
 }
@@ -1624,7 +1634,7 @@ function ShortfallAside({
     {
       label: "목표·실적",
       checked: true,
-      value: `${formatQuantity(rateInfo.goal, rateInfo.unit)} → ${formatQuantity(rateInfo.actual, rateInfo.unit)}`,
+      value: `${formatGoal(rateInfo)} → ${formatQuantity(rateInfo.actual, rateInfo.unit)}`,
       source: sources.goal ?? sources.actual ?? "answer",
     },
     {
