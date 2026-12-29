@@ -186,3 +186,9 @@ it("새 리뷰로 누적값이 0이 돼도 첫 작업의 값이 맞는다", asyn
   await reply({ op: "import", key: "성과 1" }, 4000, usage(3800, 1));
   expect(rows()).toEqual([["메모 정리", "4.0초", "3.8초", "1회"]]);
 });
+
+it("다른 탭의 새 리뷰로 누적값이 줄면 음수 대신 비운다", async () => {
+  await reply(undefined, 100, usage(20000, 5));
+  await reply({ op: "chat", key: "성과 1" }, 3000, usage(2900, 1));
+  expect(rows()).toEqual([["질문 답변 · 성과 1", "3.0초", "—", "—"]]);
+});
