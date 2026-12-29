@@ -44,6 +44,7 @@ export type Experience = {
 };
 export type Entry = {
   source: string;
+  // EDITING, CONFIRMED, NEEDS_REVIEW, SKIPPED(적지 않음)
   status: string;
   quality: string;
   body: string;
@@ -104,6 +105,43 @@ export type ImportItem = {
   // 목표 단위 성과에만 있습니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
   items?: ImportLine[];
 };
+// 목표를 먼저 적는 화면(#307)이 서버와 함께 쓰는 형식입니다.
+export type Direction = "이상" | "초과" | "이하" | "미만";
+export type Goal = {
+  id: string;
+  text: string;
+  name: string;
+  baseline: string;
+  target: string;
+  unit: string;
+  direction: Direction;
+  // 원문에 방향이 없어 짐작했습니다.
+  guessed: boolean;
+  kind: "도달할 값" | "줄인 양" | "늘린 양";
+  due: string;
+};
+export type WorkLine = {
+  id: string;
+  text: string;
+  // 목표 id, "목표 외 업무", "사용 안 함", "확인" 가운데 하나입니다.
+  place: string;
+  periods: string;
+};
+export type Card = {
+  // 목표 id 또는 "목표 외 업무"입니다.
+  goal_id: string;
+  goal_text: string;
+  outcome: "이룸" | "미달" | "";
+  gap_text: string;
+  rate_text: string;
+  actual: string;
+  unit: string;
+  needs_actual: boolean;
+  actual_hint: string;
+  choices: { value: string; label: string }[];
+  notes: string[];
+  lines: ImportLine[];
+};
 // 종합평가 반영 범위(#40): 종합 생성 전에는 null입니다.
 export type OverallScope = {
   items: string[];
@@ -118,7 +156,13 @@ export type Data = {
     entries: Record<string, Entry>;
     experiences: Record<string, Experience>;
     reference?: string;
+    // 목표와 한 일 줄입니다. 운영 API가 아직 주지 않으면 필드가 없을 수 있습니다.
+    goals?: Goal[];
+    lines?: WorkLine[];
   };
+  // 복사해 두었다가 그대로 다시 붙여넣을 목표 글과 성과별 카드입니다.
+  goals_text?: string;
+  cards?: Record<string, Card>;
   provider: string;
   provider_name?: string;
   model: string;

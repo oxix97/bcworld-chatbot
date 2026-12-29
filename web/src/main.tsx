@@ -3955,4 +3955,9 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+// 목표를 먼저 적는 화면(#307)은 완성될 때까지 ?ui=goal에서만 엽니다.
+import { GoalApp } from "./goal/GoalApp";
+import { showsGoalScreens } from "./goal/model";
+createRoot(document.getElementById("root")!).render(
+  showsGoalScreens(window.location.search) ? <GoalApp /> : <App />,
+);
