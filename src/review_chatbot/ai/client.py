@@ -2,7 +2,7 @@ from typing import Any, Protocol
 
 from ..domain.models import SELF_STAGE, Experience, Feedback, Goal
 from ..policies.ai_grounding import FactError
-from .schemas import Draft, SplitResult
+from .schemas import Draft, LinePlace, SplitResult
 
 
 class AIClient(Protocol):
@@ -15,6 +15,9 @@ class AIClient(Protocol):
     def retry(self, error: FactError) -> bool: ...
     def split_memo(self, text: str, *, stage: str = SELF_STAGE) -> SplitResult: ...
     def read_goals(self, lines: list[str]) -> list[Goal]: ...
+    def sort_lines(
+        self, goals: list[Goal], lines: list[str], *, stage: str = SELF_STAGE
+    ) -> list[LinePlace]: ...
     def extract_evidence(
         self, x: Experience, text: str, *, stage: str = SELF_STAGE
     ) -> Experience: ...

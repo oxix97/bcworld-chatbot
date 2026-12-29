@@ -118,6 +118,18 @@ class GoalDrafts(BaseModel):
     reject: bool
 
 
+class LinePlace(BaseModel):
+    number: int
+    # 1부터 목표 번호, 0은 목표 외 업무, -1은 모르겠음입니다.
+    goal: int
+
+
+class LinePlaces(BaseModel):
+    """한 일을 줄마다 어느 목표의 일인지 고른 AI의 답입니다(#306)."""
+
+    places: list[LinePlace]
+
+
 class MemoUnit(BaseModel):
     """메모에서 한 목표 아래에 적은 실적 하나입니다(#289)."""
 

@@ -41,6 +41,7 @@ from .prompts import (
     RETRY,
     REVISE,
     SELF_SPLIT,
+    SORT_LINES,
     SPLIT,
     SYSTEM,
 )
@@ -52,6 +53,7 @@ from .schemas import (
     Draft,
     GoalAnalysis,
     GoalDrafts,
+    LinePlaces,
     Message,
     Revision,
     SplitResult,
@@ -398,6 +400,18 @@ class LLMClient:
             checked_goal(drafts[n], line) if n in drafts else read_goal(line)
             for n, line in enumerate(lines, 1)
         ]
+
+    def sort_lines(self, goals, lines, *, stage=SELF_STAGE):
+        return self.ask(
+            SORT_LINES,
+            {
+                "goals": [{"number": n, "name": goal.name} for n, goal in enumerate(goals, 1)],
+                "lines": [{"number": n, "text": line} for n, line in enumerate(lines, 1)],
+            },
+            LinePlaces,
+            purpose="sort",
+            stage=stage,
+        ).places
 
     def needs_analysis(self, x):
         return x.analysis is None

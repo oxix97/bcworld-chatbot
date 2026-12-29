@@ -96,6 +96,8 @@ class Command(BaseModel):
         "contribution",
         "goals_read",
         "goals",
+        "sort",
+        "lines",
         "leave",
         "reopen",
         "confirm_all",
@@ -197,7 +199,7 @@ async def update(c: Command, req: Request, res: Response):
         valid_key = k in IMPORT_SLOTS
     elif op in ("link_all", "confirm_all"):
         valid_key = k == ALL_COMPETENCIES
-    elif op in ("goals_read", "goals"):
+    elif op in ("goals_read", "goals", "sort", "lines"):
         # 리뷰 전체를 바꾸는 명령은 첫 성과로 보냅니다.
         valid_key = k == slots[0]
     else:
@@ -221,11 +223,12 @@ async def update(c: Command, req: Request, res: Response):
                 "contribution",
                 "revise",
                 "goals_read",
+                "sort",
                 "confirm_all",
             )
         )
         or (c.goals is not None) != (op == "goals")
-        or c.lines is not None
+        or (c.lines is not None) != (op == "lines")
         or (c.source and op not in ("link", "assign", "merge", "goal", "group", "analyze"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)
@@ -242,7 +245,9 @@ async def update(c: Command, req: Request, res: Response):
     sid = req.cookies["bc_review"]
     pending.add(sid)
     try:
-        code = await run_in_threadpool(s.run, k, op, c.text, c.source, goals=c.goals)
+        code = await run_in_threadpool(
+            s.run, k, op, c.text, c.source, goals=c.goals, lines=c.lines
+        )
     except RoleChangeLocked as e:
         raise HTTPException(409, str(e)) from None
     except ValidationError:

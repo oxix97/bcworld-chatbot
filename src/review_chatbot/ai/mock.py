@@ -1,7 +1,7 @@
 import re
 
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Experience, Feedback
-from ..policies import safety
+from ..policies import ai_grounding, safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import (
     LIST_MARK,
@@ -27,7 +27,7 @@ from ..policies.writing import (
     unique_sentences,
 )
 from .goal_reading import read_goal
-from .schemas import Draft, SplitResult
+from .schemas import Draft, LinePlace, SplitResult
 from .splitter import (
     CONCRETE_VERB_RE,
     NOT_MODIFYING,
@@ -929,6 +929,17 @@ class MockAIClient:
 
     def read_goals(self, lines):
         return [read_goal(line) for line in lines]
+
+    def sort_lines(self, goals, lines, *, stage=SELF_STAGE):
+        """목표 이름과 겹치는 낱말이 가장 많은 목표를 고릅니다. 없거나 여럿이면 -1입니다."""
+        names = [ai_grounding._words(goal.name) for goal in goals]
+        places = []
+        for number, line in enumerate(lines, 1):
+            shared = [len(name & ai_grounding._words(line)) for name in names]
+            best = max(shared)
+            sure = best and shared.count(best) == 1
+            places.append(LinePlace(number=number, goal=shared.index(best) + 1 if sure else -1))
+        return places
 
     def needs_analysis(self, x):
         return False

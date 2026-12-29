@@ -85,8 +85,6 @@ PASTE_MESSAGE = "목표를 적은 리뷰에서는 쓸 수 없는 기능입니다
 WRITING_OPS = ("chat", "link", "new", "skip", "edit", "apply", "revise")
 # 사용자가 글을 적어 보내는 요청입니다.
 SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution", "revise")
-# 붙여넣기 안내에 이름과 줄을 몇 개까지 적을지입니다.
-NOTICE_NAMES = 3
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
 TITLE_GUIDE = (
     "피평가자가 한 일이면 ‘피평가자가’로 적어 주세요."
@@ -112,12 +110,6 @@ def chat_intent(e: Entry, text: str) -> str:
     ):
         return "revise"
     return "chat"
-
-
-def _listed(names: list[str]) -> str:
-    shown = ", ".join(goal_items.clipped(name).rstrip(".") for name in names[:NOTICE_NAMES])
-    more = len(names) - NOTICE_NAMES
-    return f"{shown} 외 {more}건" if more > 0 else shown
 
 
 def activity_only(text):
@@ -413,11 +405,11 @@ class ReviewService:
             if k in chosen:
                 self.change(k, "link", "", rows[k]["source"])
 
-    def run(self, k, op="chat", text="", source="", *, goals=None):
+    def run(self, k, op="chat", text="", source="", *, goals=None, lines=None):
         self.notice = ""
         if op in goal_cards.OPS:
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
-            goal_cards.run(work, k, op, text, goals)
+            goal_cards.run(work, k, op, text, goals, lines)
             self.notice, self.r = work.notice, work.r
             return
         if op in PASTE_OPS and self.r.uses_goals:
@@ -459,10 +451,7 @@ class ReviewService:
             and safety.trait_claim(text)
         ):
             raise ValueError(safety.TRAIT_MESSAGE)
-        # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
-        if self.downward and new_work and safety.enters_reference(text, self.r.reference):
-            raise ValueError(safety.REFERENCE_MESSAGE)
-        guide = TITLE_GUIDE if self.downward and new_work and names_by_title(text) else ""
+        guide = self.work_guide(text) if new_work else ""
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         try:
             result = work.change(k, op, text.strip(), source)
@@ -483,6 +472,15 @@ class ReviewService:
         self.notice = " ".join(filter(None, (self.notice, work.notice, guide)))
         self.r = work.r
         return result
+
+    def work_guide(self, text: str) -> str:
+        """하향 평가에 새로 적은 업무 글에 1차 의견이 있으면 막고, 직급으로 적은 주어가 있으면 안내합니다."""
+        if not self.downward:
+            return ""
+        # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
+        if safety.enters_reference(text, self.r.reference):
+            raise ValueError(safety.REFERENCE_MESSAGE)
+        return TITLE_GUIDE if names_by_title(text) else ""
 
     def _keep_answer(self, k: str, text: str, reason: str) -> str:
         e = self.r.entries[k]
@@ -735,10 +733,10 @@ class ReviewService:
             full = all(self.works(p) for p in self.r.slots)
             reason = f"성과는 {len(self.r.slots)}개까지 쓸 수 있어 " if full else ""
             notices.append(
-                f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {_listed(unused)}."
+                f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {goal_items.listed(unused)}."
             )
         if lines := unused_lines(sent, quotes):
-            notices.append(f"업무로 정리하지 못한 줄 {len(lines)}건: {_listed(lines)}.")
+            notices.append(f"업무로 정리하지 못한 줄 {len(lines)}건: {goal_items.listed(lines)}.")
         return " ".join(notices)
 
     def pending_analysis(self) -> list[str]:
@@ -752,8 +750,14 @@ class ReviewService:
             x.id
             for p in self.r.slots
             for x in self.works(p)
-            if x.id in self.r.import_ids and self.ai.needs_analysis(x)
+            if self._is_pasted(x)
+            and self.r.entries[p].status != "SKIPPED"
+            and self.ai.needs_analysis(x)
         ]
+
+    def _is_pasted(self, x: Experience) -> bool:
+        """붙여넣은 글로 만든 업무인지 봅니다. 목표 카드는 한 일이 있어야 합니다(#306)."""
+        return x.id in self.r.import_ids or bool(x.goal_id and x.memo_units)
 
     def _basis(self, x: Experience, facts: str) -> str:
         """초안과 대조할 근거입니다. AI가 쓴 글은 사용자가 적은 글과 대조합니다(#231)."""
@@ -821,6 +825,10 @@ class ReviewService:
         """글을 근거와 대조합니다. x가 없으면 종합평가입니다.
 
         목표 단위면 다른 원문에서 이룬 목표는 미달과 견주지 않습니다(#289)."""
+        if not self.ai.uses_user_text:
+            # Mock은 원문 번호를 읽지 않습니다. 줄이 있는 목표 카드도 업무 전체와 대조합니다(#306).
+            self.ai.validate(text, facts, **checks)
+            return
         works = [x] if x else self._overall_works()
         if reached := {
             sentence
@@ -932,7 +940,7 @@ class ReviewService:
 
     def _analyze_import(self, k: str, exp_id: str = "") -> None:
         waiting = [x.id for x in self.works(k) if x.id in self.pending_works()]
-        if exp_id and exp_id not in self.r.import_ids:
+        if exp_id and not any(x.id == exp_id and self._is_pasted(x) for x in self.r.experiences.values()):
             raise ValueError("분류된 업무를 찾을 수 없습니다.")
         if not waiting or (exp_id and exp_id not in waiting):
             return

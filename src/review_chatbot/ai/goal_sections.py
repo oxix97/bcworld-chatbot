@@ -1,8 +1,10 @@
 """메모를 목표별 구간과 원문 단위로 나눕니다(#289). AI를 부르지 않습니다."""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from ..domain.models import GOAL_NAME_MAX, LINE_TEXT_MAX, OFF_GOAL
 from ..policies import ai_grounding
 from ..policies.writing import _HADA_STEM
 from .schemas import MemoUnit
@@ -35,6 +37,7 @@ _PERIOD_LINE_RE = re.compile(
 _PERIOD_KIND_RE = re.compile(r"분기|반기|월")
 # splitter._BULLET_RE는 목표 없는 메모도 함께 쓰므로, 목표로 나눌 때만 더 읽는 글머리표입니다.
 _MORE_BULLETS_RE = re.compile(r"^[–▪○■□]\s+")
+_CIRCLED_BULLET_RE = re.compile(r"^[①-⑳]\s*")
 # 미달한 업무 다음 줄에 이어 적은 원인, 대응, 계획입니다.
 _REASON_LINE_RE = re.compile(r"(?:원인|대응|대책|조치|(?:(?:향후|개선)\s*)?계획)\s*:")
 # 수치를 가린 '목표 [N]명 중 [N]명'이나 '40명 중 28명'입니다.
@@ -186,8 +189,7 @@ def _is_short(work: _Work) -> bool:
     return bool(ai_grounding.SHORT_WORDS.search(text) and _OUT_OF_RE.search(text))
 
 
-def _unit(work: _Work) -> MemoUnit:
-    quote = "\n".join(work.lines)
+def memo_unit(quote: str) -> MemoUnit:
     colon = _COLON_RE.match(quote)
     return MemoUnit(name=colon[1].strip() if colon else memo_title(quote), quote=quote)
 
@@ -363,7 +365,7 @@ def _merge(same: list[_Section]) -> GoalSection:
             if own := s.periods - shared - ai_grounding.periods(work.lines[0]):
                 work.lines[0] = f"{' '.join(sorted(own))} {work.lines[0]}"
     return GoalSection(
-        same[0].name, [_unit(w) for s in same for w in s.works], " ".join(sorted(shared))
+        same[0].name, [memo_unit("\n".join(w.lines)) for s in same for w in s.works], " ".join(sorted(shared))
     )
 
 
@@ -389,3 +391,185 @@ def unused_lines(text: str, quotes: list[str]) -> list[str]:
             continue
         found.append(plain)
     return found
+
+
+# 목표 목록이 있는 리뷰에 붙여넣은 한 일(#306)
+
+
+@dataclass
+class WorkPart:
+    goal: str  # 바로 위 목표 줄의 이름입니다. 목표 외 업무 제목 아래면 OFF_GOAL이고, 모르면 비어 있습니다.
+    text: str  # 아래에 줄이 없는 목표면 비어 있습니다.
+    periods: str  # 머리말과 목표 줄 이름표에 적은 기간 가운데 text에 없는 것입니다.
+    is_work: bool  # 머리말, 인사말, 업무 외 줄은 거짓입니다.
+
+
+@dataclass
+class _Span:
+    """기간 소제목과, 그 아래 줄에 적용하는 기간입니다."""
+
+    name: str
+    periods: set[str]
+    indent: int
+    part: WorkPart
+    nested: bool | None = None  # 아래 줄을 들여 썼는지입니다. 아래 줄을 보기 전에는 모릅니다.
+
+
+def goal_key(text: str) -> str:
+    """메모의 목표 줄과 목록의 목표를 견줄 때 쓰는 이름입니다."""
+    return _collapse_ws(_split_line(text.strip())[0] or text).strip("*.:[] ")
+
+
+def _whole_goal_line(line: str) -> tuple[str | None, str]:
+    """목표 줄을 (이름, 뒤에 이어 쓴 업무)로 나눕니다. 너무 긴 이름은 자르지 않고 줄 전체를 씁니다."""
+    name, body = _split_line(line)
+    if name and len(name) >= GOAL_NAME_MAX:
+        plain = _BULLET_RE.sub("", line)
+        match = _GOAL_LINE_RE.match(plain) or _TITLE_LINE_RE.match(plain)
+        return (match[match.lastindex or 0] if match else plain).strip(), ""
+    return name, body
+
+
+def _only_letters(text: str) -> str:
+    return re.sub(r"\W", "", text)
+
+
+def work_parts(text: str, known: Collection[str] = ()) -> list[WorkPart]:
+    """한 일을 적은 순서대로 한 줄씩 나눕니다. goal_sections와 달리 어떤 줄도 버리지 않습니다.
+
+    known은 목록에 있는 목표의 goal_key입니다."""
+    rows = [(raw, bool(re.search(r"\w", raw))) for raw in text.splitlines()]
+    raws = [raw for raw, has_text in rows if has_text]
+    after_blank = [
+        i > 0 and not rows[i - 1][1] for i, (_, has_text) in enumerate(rows) if has_text
+    ]
+    lines = [_CIRCLED_BULLET_RE.sub("- ", _plain_line(raw)) for raw in raws]
+    bulleted = _is_bulleted(lines)
+    headings = [_PERIOD_LINE_RE.fullmatch(_BULLET_RE.sub("", line)) for line in lines]
+    parts: list[WorkPart] = []
+    joined_headings: list[WorkPart] = []  # 아래 줄에 붙여 따로 남기지 않을 기간 소제목
+    goal = ""
+    above_goals = True
+    above: set[str] = set()  # 머리말에 적은 기간
+    own: set[str] = set()  # 목표 줄에 적은 기간
+    group: set[str] = set()  # '올해 목표:'처럼 아래 목표를 묶는 줄의 기간
+    span: _Span | None = None
+    outer: _Span | None = None  # 목표가 바뀌어도 이어지는 기간 소제목
+    work: WorkPart | None = None  # 바로 위 업무
+    work_indent, work_bulleted = 0, False
+    after_target = False  # 바로 위가 업무에 이어 적은 '목표: 50명'
+
+    def add(text: str, *, is_work: bool) -> WorkPart:
+        applied = above | own | (span.periods if span else set())
+        periods = " ".join(sorted(applied - ai_grounding.periods(text)))
+        parts.append(WorkPart(goal, text, periods, is_work))
+        return parts[-1]
+
+    for i, (raw, line) in enumerate(zip(raws, lines, strict=True)):
+        indent = len(raw) - len(raw.lstrip())
+        plain = _BULLET_RE.sub("", line)
+        below = lines[i + 1] if i + 1 < len(lines) else ""
+        inside = bool(work and indent > work_indent)
+        if _GREETING_RE.fullmatch(plain):
+            add(plain, is_work=False)
+            continue
+        if span:
+            if span.nested is None:
+                span.nested = indent > span.indent
+            elif span.nested and indent <= span.indent:
+                span = outer = None
+
+        name, body = _whole_goal_line(line)
+        is_known = goal_key(name or plain) in known
+        if (
+            name is None
+            and is_known
+            and not _BULLET_RE.match(line)
+            and (_BULLET_RE.match(below) or line.endswith((":", "]")))
+        ):
+            # 이름표 없이 목표 이름만 적은 소제목입니다.
+            name, body = plain, ""
+        is_target = bool(name and not is_known) and (
+            _is_number_goal(line, name or "", below)
+            or bool(work)
+            and _is_inline_goal(line, below, bulleted or bool(re.search(r"\d", name or "")))
+        )
+        if is_target:
+            # '목표: 50명'은 새 목표가 아니라 바로 위 업무의 내용입니다.
+            name, body = None, line
+
+        if name is not None:
+            if name:
+                # 아래에 줄이 없는 목표도 남깁니다. 줄이 있으면 마지막에 뺍니다.
+                parts.append(WorkPart(name, "", "", False))
+            if name and inside and not body and work:
+                # 업무 아래 들여 쓴 목표는 그 업무에만 적용합니다.
+                work.goal = name
+                continue
+            above_goals = False
+            work, span = None, outer
+            goal, own = name, _goal_periods(line) | group
+            if not name:
+                group = own = _goal_periods(line)
+                add(plain, is_work=False)
+            if not body:
+                continue
+            plain = body
+        elif _OFF_GOAL_HEAD_RE.fullmatch(plain):
+            work, span, own = None, outer, set()
+            goal = OFF_GOAL if "목표" in plain or not above_goals else ""
+            add(plain, is_work=False)
+            continue
+        elif not inside and (heading := headings[i]):
+            part = add(plain, is_work=False)
+            work = None
+            is_bare = _only_letters(plain) == _only_letters(heading[1])
+            if i == 0 and not is_bare and sum(map(bool, headings)) == 1:
+                # '2026년 상반기 실적' 하나뿐이면 메모 전체의 제목입니다.
+                above = _next_periods(above, plain)
+                continue
+            before = outer.periods if outer else set()
+            span = _Span(heading[1], _next_periods(before, heading[1]), indent, part)
+            kind = _PERIOD_KIND_RE.search(heading[1])
+            if (
+                not goal
+                or _split_line(below)[0] is not None
+                or (kind and any(kind[0] in p for p in before))
+            ):
+                outer = span
+            continue
+        elif (
+            above_goals
+            and not inside
+            and len(lines) > 1
+            and (after_blank[i] or not (work and work_bulleted))
+            and _is_heading(line, len(lines), bulleted, first=i == 0)
+        ):
+            add(plain, is_work=False)
+            above = _next_periods(above, plain)
+            work = None
+            continue
+
+        joins = (
+            inside
+            or is_target
+            or _REASON_LINE_RE.match(plain)
+            or (after_target and _ACTUAL_LINE_RE.search(plain))
+            or (work_bulleted and not _BULLET_RE.match(body))
+        )
+        after_target = is_target
+        if work and joins and len(work.text) + len(body) < LINE_TEXT_MAX:
+            work.text += f"\n{body}"
+            continue
+        if span:
+            named = ai_grounding.periods(span.name)
+            if not named or not named <= ai_grounding.periods(plain):
+                plain = f"{span.name} {plain}"
+            if _only_letters(span.part.text) == _only_letters(span.name):
+                joined_headings.append(span.part)
+        work = add(plain, is_work=not _is_non_work(body))
+        work_indent, work_bulleted = indent, bool(_BULLET_RE.match(body))
+
+    parts = [part for part in parts if not any(part is heading for heading in joined_headings)]
+    with_lines = {part.goal for part in parts if part.text}
+    return [part for part in parts if part.text or part.goal not in with_lines]

@@ -31,6 +31,8 @@ from .questions import is_shortfall, shortfall_values
 from .writing import closed, formal, sentence_key, unique_sentences
 
 QUOTE_MAX = 40
+# 안내에 이름과 줄을 몇 개까지 적을지입니다.
+NOTICE_NAMES = 3
 _BRACKET = re.compile(r"\[[^\[\]\n]{1,12}\]")
 _GOAL_LABEL = re.compile(r"\[\s*(?:목표|성과)\s*(?:[A-Za-z]|\d{1,2})?\s*\]")
 _MONTH_DAY = r"\d{1,2}\.\s?\d{1,2}\.(?!\d)"
@@ -449,6 +451,13 @@ def clipped(text: str) -> str:
     """화면 안내에 쓰도록 한 줄로 줄인 글입니다."""
     text = " ".join(text.split())
     return text if len(text) <= QUOTE_MAX else f"{text[: QUOTE_MAX - 1]}…"
+
+
+def listed(names: list[str]) -> str:
+    """화면 안내에 늘어놓은 이름이나 줄입니다."""
+    shown = ", ".join(clipped(name).rstrip(".") for name in names[:NOTICE_NAMES])
+    more = len(names) - NOTICE_NAMES
+    return f"{shown} 외 {more}건" if more > 0 else shown
 
 
 def _left_out(x: Experience, texts: Texts, text: str) -> set[int]:
