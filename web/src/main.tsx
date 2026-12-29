@@ -48,6 +48,7 @@ import {
   type ImportSlot,
   type OverallScope,
 } from "./api";
+import { ResponseTime } from "./responseTime";
 import grades from "../../data/grades.json";
 import "./style.css";
 const overall = "종합평가";
@@ -3133,7 +3134,7 @@ function App() {
         {data.provider !== "mock" && (
           <div className="provider">
             {data.model} · {data.level} · {data.provider_name || data.provider}에
-            전송됩니다. 가상 사례만 입력하세요.
+            전송됩니다. 가상 사례만 입력하세요. <ResponseTime />
           </div>
         )}
         {busy && (
