@@ -27,6 +27,7 @@ import {
   editGoal,
   gradeNote,
   isConflicted,
+  isUnconfirmed,
   keptTurn,
   LIST_KEY,
   MAX_LINE,
@@ -145,10 +146,7 @@ export function CardStep({
 
   const showsRead = hasContent && !analyzing;
   const actualGuess = actualGuessText(card);
-  // 목표나 실적을 확인하기 전에는 견주지 않습니다.
-  const unconfirmed = Boolean(
-    goal?.target && card.actual && (goal.guessed || actualGuess),
-  );
+  const unconfirmed = isUnconfirmed(data, cardKey);
   const showActualInput =
     typing ||
     draft.actual !== undefined ||
@@ -251,6 +249,7 @@ export function CardStep({
                 aria-label="실적 고치기"
                 autoFocus={typing}
                 inputMode="decimal"
+                readOnly={paused}
                 maxLength={20}
                 value={actual}
                 onChange={(event) =>
@@ -302,6 +301,7 @@ export function CardStep({
               <button
                 type="button"
                 className="goal-plain"
+                aria-label={`맞습니다: 실적 ${card.actual}${card.unit}`}
                 disabled={paused}
                 onClick={() =>
                   void tools.command({ op: "actual", text: card.actual })
@@ -328,7 +328,7 @@ export function CardStep({
           )}
         </form>
       )}
-      {showsRead && unconfirmed && (
+      {showsRead && unconfirmed && !card.actual_hint && (
         <p className="goal-hint">
           확인하면 목표와 견준 문장이 초안에 들어갑니다.
         </p>

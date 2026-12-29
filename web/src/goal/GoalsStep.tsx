@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { Data, Goal, WorkLine } from "../api";
 import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
@@ -29,7 +29,8 @@ import {
   UNUSED,
 } from "./model";
 
-type Refuse = (reason: string) => void;
+// 보낸 자리가 이미 닫혀 보여 주지 못했으면 false를 돌려줍니다.
+export type Refuse = (reason: string) => boolean;
 // 목록을 바꾸는 명령은 보내는 순간의 마지막 응답으로 만듭니다.
 export type Body = object | ((data: Data) => object);
 export type Send = <T extends Body>(
@@ -122,20 +123,30 @@ export function GoalGuess({
 }) {
   const text = guessText(goal);
   if (!text) return null;
+  const confirmed = goal.target ? "맞습니다" : "수치 없는 목표입니다";
   return (
     <p className="goal-guess">
       {text}
       {onFix && (
-        <button className="goal-plain" disabled={paused} onClick={onFix}>
+        <button
+          className="goal-plain"
+          aria-label={`고치기: ${goal.name}`}
+          disabled={paused}
+          onClick={onFix}
+        >
           고치기
         </button>
       )}
       <button
         className="goal-plain"
+        aria-label={`${confirmed}: ${goal.name}`}
         disabled={paused}
-        onClick={() => onConfirm(editGoal(goal.id, { guessed: false }))}
+        // 기다리는 동안 목표가 바뀌어도 화면에서 본 값을 확인합니다.
+        onClick={() =>
+          onConfirm(editGoal(goal.id, { ...goal, guessed: false }))
+        }
       >
-        {goal.target ? "맞습니다" : "수치 없는 목표입니다"}
+        {confirmed}
       </button>
     </p>
   );
@@ -162,9 +173,17 @@ export function GoalForm({
   onClose: () => void;
 }) {
   const now = { ...goal, ...changed };
-  const [refused, refuse] = useState("");
+  const [refused, setRefused] = useState("");
+  const form = useRef<HTMLDivElement>(null);
+  function refuse(reason: string) {
+    if (!form.current) return false;
+    setRefused(reason);
+    return true;
+  }
+  // 읽지 못한 목표값이 아직 비어 있으면 계속 묻습니다.
+  const guessed = goal.guessed && !goal.target && !now.target.trim();
   return (
-    <div className="goal-form">
+    <div className="goal-form" ref={form}>
       {TEXT_FIELDS.map(({ field, label, max }) => (
         <label
           className={field === "name" ? "goal-field goal-wide" : "goal-field"}
@@ -175,7 +194,7 @@ export function GoalForm({
             className="goal-input"
             value={now[field]}
             maxLength={max}
-            autoFocus={field === "name"}
+            autoFocus={field === (goal.guessed ? "target" : "name")}
             readOnly={paused}
             onChange={(event) =>
               onChange({ ...changed, [field]: event.target.value })
@@ -223,8 +242,8 @@ export function GoalForm({
           className="goal-second"
           disabled={paused || !now.name.trim()}
           onClick={() => {
-            refuse("");
-            onSubmit({ ...changed, guessed: false }, refuse);
+            setRefused("");
+            onSubmit({ ...changed, guessed }, refuse);
           }}
         >
           고친 내용 반영

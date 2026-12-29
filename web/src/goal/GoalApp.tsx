@@ -14,7 +14,7 @@ import {
   type EntryDraft,
 } from "./EntryParts";
 import { FinishStep } from "./FinishStep";
-import { GoalsStep, type Body, type Drafts } from "./GoalsStep";
+import { GoalsStep, type Body, type Drafts, type Refuse } from "./GoalsStep";
 import { useKeepFocus } from "./keepFocus";
 import {
   addNotice,
@@ -98,10 +98,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
   const page = useRef<HTMLElement>(null);
   useKeepFocus(page, busy);
   const answers = useRef(
-    new Map<
-      Job,
-      { done: (data?: Data) => void; refuse?: (reason: string) => void }
-    >(),
+    new Map<Job, { done: (data?: Data) => void; refuse?: Refuse }>(),
   );
   const [queue] = useState(() => createQueue(run));
 
@@ -191,7 +188,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
         return;
       }
       const refuse = err instanceof SessionExpired ? undefined : answer?.refuse;
-      (refuse ?? tell)((err as Error).message);
+      const reason = (err as Error).message;
+      if (!refuse?.(reason)) tell(reason);
       answer?.done();
     }
   }
@@ -200,7 +198,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     bodies: T[],
     sent?: (body: T) => void,
     key?: string,
-    refuse?: (reason: string) => void,
+    refuse?: Refuse,
   ): Promise<Data | undefined> {
     msg("");
     return deliver(bodies, sent, key, refuse);
@@ -209,7 +207,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     bodies: T[],
     sent?: (body: T) => void,
     key = LIST_KEY,
-    refuse?: (reason: string) => void,
+    refuse?: Refuse,
   ): Promise<Data | undefined> {
     lock(true);
     const last = await sendInOrder(

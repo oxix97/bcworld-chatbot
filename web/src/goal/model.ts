@@ -200,6 +200,14 @@ export function guessText(goal: Goal): string {
 }
 export const actualGuessText = ({ actual, unit, actual_guessed }: Card): string =>
   actual_guessed && actual ? askRead(actual + unit) : "";
+// 목표나 실적을 확인하기 전에는 견주지 않습니다. 미달일 수도 있습니다.
+export function isUnconfirmed(data: Data, key: string): boolean {
+  const card = data.cards?.[key];
+  const goal = data.review.goals?.find(({ id }) => id === card?.goal_id);
+  return Boolean(
+    goal?.target && card?.actual && (goal.guessed || card.actual_guessed),
+  );
+}
 // 받침이 있으면 '으로'이고, 받침이 ㄹ이면 '로'입니다. 숫자는 0, 3, 6(영, 삼, 육)이 '으로'입니다.
 function askRead(value: string): string {
   const last = value.at(-1)!;

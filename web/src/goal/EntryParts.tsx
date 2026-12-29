@@ -8,6 +8,7 @@ import {
   askedTopic,
   competencies,
   isConflicted,
+  isUnconfirmed,
   keptTurn,
   MAX_TEXT,
   sourceOf,
@@ -308,7 +309,11 @@ export function DraftText({
             ({ needsResult }) =>
               !needsResult ||
               (work &&
-                resultCanLead([work], card?.outcome === "미달", card?.lines)),
+                resultCanLead(
+                  [work],
+                  card?.outcome === "미달" || isUnconfirmed(data, entryKey),
+                  card?.lines,
+                )),
           )}
           unsaved={unsaved}
           typed={draft.revise ?? ""}
