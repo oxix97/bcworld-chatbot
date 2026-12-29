@@ -19,6 +19,7 @@ import {
   primaryAction,
   removeGoal,
   removeLine,
+  resortText,
   SELF_STAGE,
   sortReplacesText,
   stageOf,
@@ -30,6 +31,7 @@ export type Body = object | ((data: Data) => object);
 export type Send = <T extends Body>(
   bodies: T[],
   sent?: (body: T) => void,
+  key?: string,
 ) => Promise<Data | undefined>;
 export type Drafts = { goals: string; work: string };
 
@@ -47,7 +49,7 @@ const CHOICE_FIELDS = [
   { field: "kind", label: "목표값의 종류", options: KINDS },
 ] as const;
 
-function PasteField({
+export function PasteField({
   label,
   hint,
   value,
@@ -403,9 +405,11 @@ export function GoalsStep({
   const work = downward ? "확인한 일" : "한 일";
 
   async function organize() {
+    // 목표 없이 먼저 정리한 한 일은 목표를 적은 뒤 저절로 한 번 더 나눕니다.
+    const sorted = drafts.goals.trim() ? resortText(data) : "";
     const commands = organizeCommands(
       drafts.goals,
-      goalsOnly ? "" : drafts.work,
+      goalsOnly ? "" : drafts.work.trim() ? drafts.work : sorted,
     );
     if (
       commands.some(({ op }) => op === "sort") &&

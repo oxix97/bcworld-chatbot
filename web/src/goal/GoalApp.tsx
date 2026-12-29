@@ -6,18 +6,23 @@ import {
   SessionExpired,
   type Data,
 } from "../api";
+import { CardStep, type CardDraft, type Chips } from "./CardStep";
 import { GoalsStep, type Body, type Drafts } from "./GoalsStep";
 import {
+  cardKeys,
   defaultChoice,
   isGoalsOnly,
+  isSettled,
+  nextCard,
   reachable,
   startCommands,
   STEPS,
   stepOf,
+  toAnalyze,
   type StartChoice,
   type Step,
 } from "./model";
-import { createQueue, sendInOrder, type Job } from "./queue";
+import { createQueue, refillAnalyses, sendInOrder, type Job } from "./queue";
 import { StartStep } from "./StartStep";
 import "./goal.css";
 
@@ -42,7 +47,13 @@ function keptGoalsOnly() {
   }
 }
 
-export function GoalApp() {
+// 카드를 쓰는 단계부터 남은 분석을 보냅니다. 줄을 나누는 동안에는 보내지 않습니다.
+const analyzes = (step: Step) => step !== "start" && step !== "goals";
+// 열어 둔 카드입니다. 목표 순서가 바뀌어도 따라가도록 목표 id로 찾습니다.
+const keyOfGoal = (data: Data, goalId?: string) =>
+  cardKeys(data).find((key) => data.cards![key].goal_id === goalId);
+
+export function GoalApp({ chips }: { chips: Chips }) {
   const [data, set] = useState<Data>();
   const [step, show] = useState<Step>("start");
   const [choice, choose] = useState<StartChoice>();
@@ -51,7 +62,13 @@ export function GoalApp() {
   const [expired, expire] = useState(false);
   // 정리하기 전의 글입니다. 다른 단계에 다녀와도 남도록 여기에 둡니다.
   const [drafts, draft] = useState(NO_DRAFTS);
+  // 카드마다 보내지 않은 글입니다. 목표 순서가 바뀌어도 따라가도록 목표 id로 둡니다.
+  const [writing, write] = useState<Record<string, CardDraft>>({});
+  const [opened, setOpened] = useState<string>();
+  const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   const latest = useRef<Data>(undefined);
+  // 기다리는 동안 바뀔 수 있는 값입니다. 큐는 처음 만든 run을 계속 써서 상태를 보지 못합니다.
+  const now = useRef({ step: "start" as Step, failed, opened });
   const page = useRef<HTMLElement>(null);
   const answers = useRef(new Map<Job, (data?: Data) => void>());
   const [queue] = useState(() => createQueue(run));
@@ -60,27 +77,58 @@ export function GoalApp() {
     latest.current = next;
     set(next);
   }
+  function fail(change: (failed: Map<string, string>) => void) {
+    const next = new Map(now.current.failed);
+    change(next);
+    now.current.failed = next;
+    setFailed(next);
+  }
+  // 줄, 목표, 실적이 바뀌면 기다리던 분석은 옛 내용의 것이라 마지막 응답으로 다시 채웁니다.
+  function refill() {
+    const data = latest.current;
+    if (!data || !analyzes(now.current.step)) return queue.dropAnalyses();
+    refillAnalyses(queue, {
+      ...data,
+      pending_analysis: toAnalyze(data, now.current.failed),
+    });
+  }
   const tell = (text?: string) => msg((now) => joinNotice(now, text));
   async function run(job: Job) {
     const answer = answers.current.get(job);
     answers.current.delete(job);
+    const { key } = job;
+    const waits = () => toAnalyze(latest.current!, now.current.failed).includes(key);
+    // 앞의 분석이 이미 끝낸 카드입니다.
+    if (job.kind === "analyze" && !waits()) return;
     try {
       // 기다리는 동안 응답이 바뀌었을 수 있어 보내기 직전에 만듭니다.
       const body =
         typeof job.body === "function" ? job.body(latest.current) : job.body;
       const next = await request(job.body === RESET ? "DELETE" : "POST", {
-        key: job.key,
+        key,
         text: "",
         source: "",
         ...body,
       });
       store(next);
       tell(next.notice);
+      if (job.kind === "analyze") {
+        if (waits())
+          fail((map) => map.set(key, "한 일을 끝까지 정리하지 못했습니다."));
+      } else {
+        // 실적을 고쳤으면 실패했던 카드도 다시 분석합니다.
+        if ("op" in body && body.op === "actual") fail((map) => map.delete(key));
+        refill();
+      }
       answer?.(next);
     } catch (err) {
       if (err instanceof SessionExpired) {
         expire(true);
         queue.dropAnalyses();
+      } else if (job.kind === "analyze") {
+        // 다른 카드를 쓰는 중일 수 있어 실패한 카드에만 알립니다.
+        fail((map) => map.set(key, (err as Error).message));
+        return;
       }
       tell((err as Error).message);
       answer?.();
@@ -90,6 +138,7 @@ export function GoalApp() {
   async function send<T extends Body>(
     bodies: T[],
     sent?: (body: T) => void,
+    key = "성과 1",
   ): Promise<Data | undefined> {
     msg("");
     lock(true);
@@ -97,7 +146,7 @@ export function GoalApp() {
       bodies,
       (body) =>
         new Promise<Data | undefined>((answer) => {
-          const job: Job = { kind: "user", key: "성과 1", body };
+          const job: Job = { kind: "user", key, body };
           answers.current.set(job, answer);
           queue.push(job);
         }),
@@ -106,10 +155,33 @@ export function GoalApp() {
     lock(false);
     return last;
   }
-  function go(next: Step) {
-    show(next);
+  function top() {
     window.scrollTo(0, 0);
     page.current?.focus();
+  }
+  function go(next: Step) {
+    enter(next);
+    top();
+  }
+  function keepOpened(goalId?: string) {
+    now.current.opened = goalId;
+    setOpened(goalId);
+  }
+  function enter(next: Step) {
+    const data = latest.current!;
+    show(next);
+    now.current.step = next;
+    if (next === "cards") {
+      const keys = cardKeys(data);
+      const key =
+        keyOfGoal(data, now.current.opened) ??
+        keys.find((name) => !isSettled(data.review.entries[name])) ??
+        keys[0];
+      keepOpened(data.cards?.[key]?.goal_id);
+      // 다시 들어오면 실패했던 카드도 한 번 더 보냅니다.
+      fail((map) => map.clear());
+    }
+    if (!expired) refill();
   }
 
   useEffect(() => {
@@ -119,7 +191,7 @@ export function GoalApp() {
         .then((opened) => {
           msg("");
           store(opened);
-          show(stepOf(opened));
+          enter(stepOf(opened));
         })
         .catch((err) => {
           msg(err.message);
@@ -150,11 +222,24 @@ export function GoalApp() {
     keepGoalsOnly(false);
     choose(undefined);
     draft(NO_DRAFTS);
+    write({});
     go("start");
   }
 
+  const cardKey = keyOfGoal(data, opened) ?? cardKeys(data)[0];
+  const cardId = data.cards?.[cardKey]?.goal_id ?? "";
+  function openCard(key: string) {
+    keepOpened(latest.current!.cards![key].goal_id);
+    top();
+  }
+  function next() {
+    const key = nextCard(latest.current!, cardKey);
+    if (key) openCard(key);
+    else go("competencies");
+  }
+
   // 올해 목표 적기는 목표를 복사하면 끝납니다.
-  const open = reachable(data).filter(
+  const steps = reachable(data).filter(
     (name) => !goalsOnly || name === "start" || name === "goals",
   );
   return (
@@ -167,7 +252,7 @@ export function GoalApp() {
               <button
                 className="goal-step-button"
                 aria-current={name === step ? "step" : undefined}
-                disabled={busy || (name !== step && !open.includes(name))}
+                disabled={busy || (name !== step && !steps.includes(name))}
                 onClick={() => go(name)}
               >
                 <b className="goal-step-number">{index + 1}</b>
@@ -209,6 +294,33 @@ export function GoalApp() {
             onDraft={(changed) => draft((now) => ({ ...now, ...changed }))}
             send={send}
             onWrite={() => go("cards")}
+          />
+        ) : step === "cards" && cardKey ? (
+          <CardStep
+            key={cardId}
+            data={data}
+            cardKey={cardKey}
+            failed={failed}
+            draft={writing[cardId] ?? {}}
+            busy={busy}
+            expired={expired}
+            chips={chips}
+            onDraft={(change) =>
+              write((all) => ({ ...all, [cardId]: change(all[cardId] ?? {}) }))
+            }
+            onOpen={openCard}
+            onRetry={() => {
+              fail((map) => map.delete(cardKey));
+              refill();
+            }}
+            onSettle={async (body) => {
+              const done = await send([body], undefined, cardKey);
+              // 기다리는 동안 다른 카드로 옮겼으면 그대로 둡니다.
+              if (done && now.current.opened === cardId) next();
+            }}
+            onNext={next}
+            onLines={() => go("goals")}
+            send={send}
           />
         ) : (
           <section className="goal-card">

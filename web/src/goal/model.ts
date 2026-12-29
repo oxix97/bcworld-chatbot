@@ -92,16 +92,19 @@ export type CardState =
   | "recheck"
   | "done"
   | "skipped";
-export function cardState(
-  data: Data,
-  key: string,
-  failed: ReadonlySet<string>,
-): CardState {
+// 분석이 실패한 성과입니다.
+export type Failed = { has(key: string): boolean };
+export const isConflicted = (data: Data, key: string) =>
+  Boolean(data.review.experiences[data.review.entries[key].source]?.conflict);
+export function cardState(data: Data, key: string, failed: Failed): CardState {
   const item = data.review.entries[key];
   if (item.status === "SKIPPED") return "skipped";
   if (isSettled(item)) return "done";
-  if (data.pending_analysis?.includes(key))
-    return failed.has(key) ? "failed" : "analyzing";
+  // 수치가 충돌한 카드는 답을 기다리고, 실패한 카드에 직접 적은 글은 그대로 씁니다.
+  if (data.pending_analysis?.includes(key) && !isConflicted(data, key)) {
+    if (!failed.has(key)) return "analyzing";
+    if (!item.edited) return "failed";
+  }
   // 확정한 글에 남은 수정 제안도 사용자가 다시 봐야 합니다.
   if (item.status !== "EDITING") return "recheck";
   return isWritten(item) || data.cards?.[key]?.lines.length
@@ -254,3 +257,66 @@ export const hasText = (data: Data, goalId: string) =>
       data.review.entries[key] &&
       isWritten(data.review.entries[key]),
   );
+
+// 성과 카드입니다. 순서는 목표 순서와 같습니다.
+export const cardKeys = (data: Data) =>
+  performances(data).filter((key) => data.cards?.[key]);
+// 이 카드 다음에 쓸, 아직 끝나지 않은 카드입니다. 없으면 역량으로 갑니다.
+export function nextCard(data: Data, key: string): string | undefined {
+  const keys = cardKeys(data);
+  const at = keys.indexOf(key);
+  return [...keys.slice(at + 1), ...keys.slice(0, Math.max(at, 0))].find(
+    (other) => !isSettled(data.review.entries[other]),
+  );
+}
+// 저절로 분석할 성과입니다. 실패한 것은 사용자가 '다시 시도'를 눌러야 다시 보냅니다.
+export const toAnalyze = (data: Data, failed: Failed) =>
+  (data.pending_analysis ?? []).filter(
+    (key) => cardState(data, key, failed) === "analyzing",
+  );
+
+export const currentQuestion = ({ turns }: Entry): string => {
+  const last = turns.at(-1);
+  return last?.action === "ASK" ? last.reply : "";
+};
+// 사용자가 적은 말이 아니라 앱이 대화에 남기는 이름입니다.
+const NOT_ANSWERS = ["건너뛰기", "업무 분석"];
+export const answered = ({ turns }: Entry) =>
+  turns.flatMap(({ message }, index) => {
+    const before = turns[index - 1];
+    return before &&
+      ["ASK", "PARTIAL"].includes(before.action) &&
+      !NOT_ANSWERS.includes(message)
+      ? [{ question: before.reply, answer: message }]
+      : [];
+  });
+
+export function confirmButton(
+  data: Data,
+  key: string,
+  failed: Failed,
+): { label: string; op: "confirm" | "accept"; disabled: boolean } {
+  const item = data.review.entries[key];
+  const left = Boolean(data.remaining_questions[key]);
+  let label = "확정하고 역량으로";
+  if (left) label = "질문을 남기고 확정";
+  else if (nextCard(data, key)) label = "확정하고 다음 목표";
+  return {
+    label,
+    // 서버는 근거가 모두 찬 글만 confirm으로 받습니다.
+    op: item.quality === "SUFFICIENT" && !left ? "confirm" : "accept",
+    disabled:
+      !item.body ||
+      Boolean(item.proposal) ||
+      isConflicted(data, key) ||
+      ["analyzing", "failed"].includes(cardState(data, key, failed)),
+  };
+}
+
+// 목표 없이 정리해 둔 한 일입니다. 목표를 적으면 이 글로 한 번 더 나눕니다.
+export function resortText(data: Data): string {
+  const { goals, lines = [] } = data.review;
+  if (goals?.length || linesByPlace(data).ask.length < lines.length) return "";
+  const text = lines.map((line) => line.text).join("\n");
+  return text.length > MAX_TEXT ? "" : text;
+}
