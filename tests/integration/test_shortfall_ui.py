@@ -42,6 +42,7 @@ def test_web_api_types_and_preview_include_achievement_rates():
         "unit: string",
         "rate: number",
         "shortfall: boolean",
+        'direction?: "이상" | "초과" | "이하" | "미만"',
     ):
         assert field in rate
     assert "achievement_rates: Record<string, AchievementRate | null>" in API_TS
@@ -96,6 +97,31 @@ def test_web_shortfall_guide_uses_server_rate_and_excludes_rate_from_draft():
         ".shortfallPrinciples",
     ):
         assert selector in STYLE_CSS, selector
+
+
+def test_web_hides_the_rate_of_a_lower_is_better_goal():
+    """낮을수록 좋은 목표는 달성률 칸과 막대를 빼고 '2시간 이하 → 2.5시간'으로 씁니다(#305)."""
+    card = block(MAIN_TSX, "function AchievementCard", "function ShortfallStepper")
+    assert 'const limit = rateInfo.direction === "이하" || rateInfo.direction === "미만"' in card
+    # 달성률 칸, 그리고 막대와 안내문입니다.
+    assert card.count("{!limit && (") == 2
+    assert card.index("{!limit && (") < card.index("metricRate")
+    assert card.rindex("{!limit && (") < card.index("achievementBar") < card.index("achievementNote")
+    assert "formatGoal(rateInfo)" in card
+    aside = block(MAIN_TSX, "function ShortfallAside", "const OFF_GOAL")
+    assert "`${formatGoal(rateInfo)} → ${formatQuantity(rateInfo.actual, rateInfo.unit)}`" in aside
+
+    client = TestClient(app)
+    client.get(URL)
+    res = send(client, P[0], "import", "월 마감 처리: 목표 2시간 이하, 실적 2.5시간. 제가 점검표를 만들었습니다.")
+    assert res["achievement_rates"][P[0]] == {
+        "goal": 2.0,
+        "actual": 2.5,
+        "unit": "시간",
+        "rate": 125.0,
+        "shortfall": True,
+        "direction": "이하",
+    }
 
 
 def test_web_shortfall_chips_match_backend_prompts():
