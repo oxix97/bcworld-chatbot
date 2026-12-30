@@ -125,6 +125,9 @@
 .goal-messages .goal-close:focus-visible {
   outline-offset: -2px;
 }
+.goal-messages:has(.goal-extend) .goal-alert {
+  padding-right: 90px;
+}
 /* 안내 위에 겹쳐 두고, 긴 안내를 넘겨 보아도 붙어 있게 합니다. */
 .goal-messages [role="alert"],
 .goal-close {

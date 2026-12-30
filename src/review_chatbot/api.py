@@ -104,6 +104,7 @@ class Command(BaseModel):
         "reopen",
         "confirm_all",
         "actual",
+        "extend",
     ]
     text: str = Field(default="", max_length=3000)
     source: str = ""
@@ -248,6 +249,9 @@ async def update(c: Command, req: Request, res: Response):
         or (op == "grade" and c.text not in ["", *"SABCD"])
     ):
         raise HTTPException(400, "평가 항목을 확인하세요.")
+    if op == "extend":
+        # 시간은 current가 이미 늘렸습니다. 글은 바꾸지 않습니다.
+        return view(s)
     sid = req.cookies["bc_review"]
     pending.add(sid)
     try:
