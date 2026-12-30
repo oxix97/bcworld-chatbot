@@ -429,6 +429,7 @@ class ReviewService:
         if op in goal_cards.OPS:
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             goal_cards.run(work, k, op, text, goals, lines)
+            goal_cards.settle_results(work)
             self.notice, self.r = work.notice, work.r
             return
         if op in PASTE_OPS and self.r.uses_goals:
@@ -488,6 +489,7 @@ class ReviewService:
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             reason = f"{error}. {error.advice}" if error.advice else str(error)
             result = work._keep_answer(k, text.strip(), reason)
+        goal_cards.settle_results(work)
         self.notice = " ".join(filter(None, (self.notice, work.notice, guide)))
         self.r = work.r
         return result
@@ -1464,7 +1466,10 @@ class ReviewService:
             facts = goal_items.facts(x) or written_text(x)
         else:
             facts = "\n".join(self._confirmed_texts().values())
-        had_app = bool(app) and app in body
+        # 실적이 바뀌기 전에 넣은 앱 문장은 되돌리지 않고 지금 앱 문장으로 바꿉니다.
+        stale = [pair for pair in held if x and goal_items.is_card_result(pair[1])]
+        held = [pair for pair in held if pair not in stale]
+        had_app = bool(app) and (app in body or bool(stale))
 
         def revise() -> Draft:
             revision = Draft.model_validate(
@@ -1480,7 +1485,7 @@ class ReviewService:
             return Draft(body=f"{app} {text}" if had_app else text, reason=reason)
 
         revision = self._revised(x, revise, basis, check)
-        if held or had_app:
+        if held:
             revision.reason = " ".join(filter(None, (revision.reason, GOAL_TALK_KEPT)))
         return revision
 
@@ -1522,14 +1527,19 @@ class ReviewService:
             entry = self.r.entries[key]
             x = self.r.experiences[entry.source]
             if key in C and x.id in items:
-                if x.analysis:
-                    items[x.id] += f"\n{key} · {entry.body}"
+                body = self._beside_result(x, entry.body)
+                if x.analysis and body:
+                    items[x.id] += f"\n{key} · {body}"
             else:
-                items |= self._overall_items(key)
-            if x.goal_id:
-                app = shortfall_policy.goal_actual_sentence(x)
-                items[x.id] = goal_items.with_result(items[x.id], app, "").removesuffix(f"{key} ·")
+                texts = self._overall_items(key)
+                items |= {i: self._beside_result(x, text) for i, text in texts.items()}
         return {i: text for i, text in items.items() if text.strip() or not self.r.uses_goals}
+
+    def _beside_result(self, x: Experience, text: str) -> str:
+        """목표 카드면 지금과 앞서 넣은 앱 문장을 뺀, AI에 보낼 글입니다(#306)."""
+        if not x.goal_id:
+            return text
+        return goal_items.with_card_result(text, "")
 
     def _team_sources(self, k: str) -> list[tuple[str, str, str]]:
         """종합평가에 팀이 한 일이 빠졌는지 볼 (팀 행동, 결과, 주요 실적)입니다."""
@@ -1734,6 +1744,9 @@ class ReviewService:
                 return "REVISE"
             if op == "apply":
                 t = e.proposal
+            if op == "edit" and x and x.goal_id:
+                # 화면에 있던 옛 앱 문장을 그대로 두고 고친 글은 막지 않습니다.
+                t = goal_cards.settled(x, t, e.body)
             if not t or not facts:
                 raise ValueError("먼저 근거를 작성하세요.")
             check_accepted(t)
@@ -1940,10 +1953,7 @@ class ReviewService:
         elif op == "feedback":
             # 묶은 초안은 대표 업무의 문안만 봅니다.
             sections = self._sections(k, e.body)
-            body = sections[0][2] if sections else e.body
-            if x.goal_id:
-                app = shortfall_policy.goal_actual_sentence(x)
-                body = goal_items.with_result(body, app, "")
+            body = self._beside_result(x, sections[0][2] if sections else e.body)
 
             def reviewed() -> Feedback:
                 feedback = self.ai.review_feedback(x, body, k, **self.stage_kw())
