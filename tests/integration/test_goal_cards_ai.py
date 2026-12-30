@@ -51,6 +51,13 @@ def test_only_line_numbers_and_text_are_sent():
     assert READ_GOALS in sent.system
 
 
+def test_prompt_asks_for_the_direction_to_keep():
+    """'10시간 초과 금지'에 '초과'라고 답하면 화면이 거꾸로 묻는다."""
+    [rule] = [line for line in READ_GOALS.splitlines() if line.startswith("direction은")]
+    assert "금지하거나 막는 말" in rule and "지켜야 할 방향" in rule
+    assert "'10시간 초과 금지'는 '이하'" in rule and "'5일 이상 걸리지 않기'는 '미만'" in rule
+
+
 def test_answers_are_matched_by_number():
     ai, _ = client({"goals": [TRAINING, CLOSING], "reject": False})
     closing, training = ai.read_goals(LINES)
