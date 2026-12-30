@@ -4,16 +4,15 @@ said의 자리는 [*원문 단위, 기간, *답]입니다. 번호 n의 원문은
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..ai.goal_reading import Reading, confirmed, read_actual, unread
+from ..ai.goal_reading import Reading, confirmed, read_actual, result_name, unread
 from ..ai.schemas import ActualValue, Draft, WorkItem
 from ..domain.models import Experience
 from . import safety, shortfall
 from .ai_grounding import (
     _CORRECTING,
-    _GOAL,
     _MORE_PERIODS,
     SHORT_WORDS,
     FactError,
@@ -33,7 +32,14 @@ from .ai_grounding import (
 )
 from .grounding import _PERIOD, LIST_MARK
 from .questions import LIMITS, is_shortfall, outcome, shortfall_values
-from .writing import closed, formal, polite_sentence, sentence_key, unique_sentences
+from .writing import (
+    closed,
+    formal,
+    observed,
+    polite_sentence,
+    sentence_key,
+    unique_sentences,
+)
 
 QUOTE_MAX = 40
 # 안내에 이름과 줄을 몇 개까지 적을지입니다.
@@ -121,9 +127,10 @@ def _answers(x: Experience) -> list[str]:
 
 def short_source(x: Experience) -> str:
     """미달을 적은 원문과, 그 업무를 말한 답입니다. 다른 업무를 이뤘다는 답은 넣지 않습니다."""
-    if not x.short_number:
-        # 카드의 실적을 답에서 읽었거나 사용자가 직접 적었습니다(#306).
-        return "\n".join(filter(None, (_card_answers(x), typed_actual(x))))
+    if x.goal_id:
+        # 정중하게 바꾼 문장이 근거와 글자가 달라 막히지 않게 함께 넣습니다(#306).
+        line = x.said[x.short_number - 1] if x.short_number else ""
+        return "\n".join(filter(None, (line, _card_answers(x), typed_actual(x), own_sentences(x))))
     source = x.said[x.short_number - 1]
     return "\n".join((source, *(s for s in _answers(x) if _names(s) & _names(source))))
 
@@ -201,37 +208,33 @@ def reached(
     return {s for s in claiming if any(proved(s, n) for n in rest)}
 
 
-# 목표를 이뤘다는 말(#306)
+# 목표 이야기(#306)
 
 
-_GOAL_NAME_END = r"(?:치|량)?(?:[를을은는도]|까지)?\s*"
-_CLAIM = re.compile(
-    rf"목표(?:{_GOAL_NAME_END}(?:모두\s*|전부\s*)?완료|(?:[^.!?\n]|(?<=\d)\.(?=\d)){{0,20}}?(?P<verb>(?<!미)달성|충족|완수|도달"
-    r"|초과(?!\s*근[무로])|이[뤘뤄룬룸]|이루었|채(?:웠|워|운|움)|넘(?:겼|겨|긴|김|었|어|은|는|음|게)|웃[도돌돈돎]|상회))"
-    r"|초과\s*달성"
-)
-# 이루지 못했거나, 앞으로 이루려 하거나, 이뤘는지 살펴본 말입니다.
-_NOT_YET = re.compile(
-    r"\s*(?:하지|하려|하기|하고자|하도록|하겠|하면|하는\s*데|할(?!\s*수\s*있었)|해야|야\s|될|되지|되도록|못|안\s"
-    r"|여부|현황|률|율|예정|계획|가능|방안|전략|기준|목표|실패|지연|미달"
-    r"|[을를]\s*(?:위|지원|돕|확인|점검|목표|못)|에\s*(?:필요|실패)|[은이]\s*(?:어려|불가))"
-)
-_HELPED = re.compile(r"목표[^.!?\n]{0,20}달성에[^.!?\n]{0,12}(?:도움|기여|보탬|이바지)")
-_ALL_GOALS = re.compile(r"모두|모든|전부|전체")
-_EXCEEDED = re.compile("넘|초과|웃|상회")
 NOT_REACHED = "목표를 이뤘는지 확인되지 않았습니다. 목표를 이뤘다는 말을 빼고 확인한 내용만 적어 주세요."
-_BOUND = r"\s*(?:이상|이하|이내|초과|미만)?\s*"
-# 목표값을 실적과 견주거나 목표를 설명하는 말입니다. '목표 기준 40명이 참여'는 실적처럼 읽힙니다.
-_TARGET_TALK = re.compile(
-    rf"{_BOUND}(?:대비|보다|중(?![가-힣])|가운데|에\s*(?:못|미치|이르지|그)|,\s*(?:실적|실제)"
-    r"|[을를이가]?\s*(?:모두\s*|초과\s*)?(?:달성|넘|채[우웠워운]|충족|이루|이뤘|완수)"
-    r"|이었|였|입니|이고|이며|으?로\s*(?:정|잡|세|설정)|[을를이가]\s*목표)"
+TARGET_AS_ACTUAL = "목표값을 실적처럼 적었습니다. 목표값이면 앞에 '목표'를 적어 주세요"
+# 사용자가 목표를 이뤘다고 끝맺은 말입니다. 틀려도 사용자의 글이 남는 쪽이므로 새 표현을 더하지 않습니다.
+_REACHED = re.compile(
+    r"목표(?:[^.!?\n]|(?<=\d)\.(?=\d)){0,20}?"
+    r"(?:(?<!미)(?:달성|충족|완수)\s*(?:했|하였|함|됐|되었|됨|완료|(?=[.,)]|$))"
+    r"|이[뤘룸]|이루었|채[웠움]|(?P<over>넘(?:겼|김)))"
+    # '달성했는지 확인함', '달성했다고 봄', '달성함으로써'는 끝맺은 말이 아닙니다.
+    r"(?!는|던|다[가-힣]|으로)"
 )
+_UNCLEAR = re.compile("못|않|미달|부족|모자|어[려렵]|늦|아[니닙닌]|실패|그[쳤침]|%|절반|일부")
+# AI가 스스로 내리면 안 되는 판정입니다. 사용자의 글에 있는 말이면 쓸 수 있습니다.
+_VERDICTS = ("달성", "미달", "충족")
+# 이유 칸과 그 칸을 묻는 질문입니다.
+REASON_GAPS = {"cause": "원인", "response": "대응", "plan": "계획"}
 
 
-def claims_goal(sentence: str) -> bool:
-    """목표를 이뤘다고 말하는 문장인지 봅니다. '목표 40명 이상을 달성', '충족', '초과 달성'도 찾습니다."""
-    return any(not _NOT_YET.match(sentence, m.end()) for m in _CLAIM.finditer(sentence))
+def clearly_claims(sentence: str, direction: str) -> bool:
+    """사용자의 문장이 목표를 이뤘다고 분명히 말하는지 봅니다. AI가 쓴 글에는 쓰지 않습니다."""
+    claim = _REACHED.search(sentence)
+    if not claim or _UNCLEAR.search(sentence, claim.start()):
+        return False
+    # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다.
+    return not (claim["over"] and direction in LIMITS)
 
 
 def may_claim(x: Experience) -> bool:
@@ -244,134 +247,239 @@ def may_claim(x: Experience) -> bool:
 
 
 def _wrote_claim(x: Experience) -> bool:
-    return any(claims_goal(s) and not _HELPED.search(s) for s in _sentences(written_text(x)))
+    # Mock은 이유로 받은 답을 칸에만 남깁니다.
+    written = "\n".join((written_text(x), x.cause, x.response, x.plan))
+    return any(clearly_claims(s, x.direction) for s in _sentences(written))
 
 
-def _helped(x: Experience, sentence: str) -> bool:
-    """'팀 목표 달성에 도움이 됐다'고 사용자가 적은 말입니다. 이 목표를 이뤘다는 말이 아닙니다."""
-    return bool(_HELPED.search(sentence) and _HELPED.search(written_text(x)))
+def claim_dropped(x: Experience) -> bool:
+    """사용자가 적은 '목표 달성'을 초안에서 뺐는지 봅니다."""
+    return bool(x.analysis) and not may_claim(x) and _wrote_claim(x)
+
+
+def _filtered(text: str, keep: Callable[[str], bool]) -> str:
+    """keep이 참인 문장만 남긴 글입니다. 줄은 그대로 둡니다."""
+    return "\n".join(
+        " ".join(s for s in _SENTENCE.split(line) if keep(s)) for line in text.split("\n")
+    )
 
 
 def without_claims(x: Experience, text: str) -> str:
-    """이 업무에 쓸 수 없는 달성 표현이 든 문장을 뺍니다."""
-    if may_claim(x):
+    """미달이거나 확인 전인 카드에서 목표를 이뤘다고 적은 사용자의 문장을 뺍니다. 뺀 것은 카드에서 알립니다."""
+    if not x.goal_id or may_claim(x):
         return text
-    kept = [
-        " ".join(s for s in _SENTENCE.split(line) if not claims_goal(s) or _helped(x, s))
-        for line in text.split("\n")
-    ]
-    return "\n".join(kept)
-
-
-def contribution(x: Experience) -> str:
-    """초안에 쓸 기여입니다. 카드에서는 쓸 수 없는 달성 표현을 뺍니다."""
-    return without_claims(x, x.contribution) if x.goal_id else x.contribution
-
-
-def drop_claims(x: Experience) -> None:
-    """AI가 정리한 칸에서 쓸 수 없는 달성 표현을 뺍니다.
-
-    사용자가 이뤘다고 적은 줄의 문장은 두고 초안에서만 뺍니다. 목표나 실적을 확인하면 다시 쓸 수 있습니다."""
-    x.claim_dropped = not may_claim(x) and _wrote_claim(x)
-    for item in used(x):
-        if not any(map(claims_goal, _sentences(source_of(x, item.number)))):
-            for cell in LINE_CELLS:
-                setattr(item, cell, without_claims(x, getattr(item, cell)))
-    for cell in READ_CELLS:
-        setattr(x, cell, without_claims(x, getattr(x, cell)))
-    if not x.goal_name:
-        x.title = without_claims(x, x.title)
-    if a := x.analysis:
-        for cell in (*READ_CELLS, "title", "achievement", "comment", "feedback", "contribution"):
-            setattr(a, cell, without_claims(x, getattr(a, cell)))
-        for note in a.competencies.values():
-            note.comment = without_claims(x, note.comment)
-            note.reason = without_claims(x, note.reason) if note.comment else ""
-
-
-def _label_names(x: Experience) -> set[str]:
-    return _names(x.goal_name) or _names(written_text(x))
-
-
-def allows_claim(sentence: str, works: list[Experience]) -> bool:
-    """이 문장이 목표를 이뤘다고 말해도 되는지 봅니다.
-
-    이루지 못한 목표와 섞여 있으면 이룬 목표의 말인지 확인될 때만 참입니다."""
-    able = [x for x in works if may_claim(x)]
-    others = [x for x in works if not may_claim(x)]
-    if not able:
-        return False
-    names = _names(sentence)
-    able_names = set[str]().union(*(_label_names(x) | _names(written_text(x)) for x in able))
-    other_names = set[str]().union(*map(_label_names, others))
-    if names & (other_names - able_names):
-        return False
-    if not any(x.goal_id and not x.off_goal for x in others):
-        return True
-    if _ALL_GOALS.search(sentence):
-        return False
-    able_actuals = [q for x in able for q in _cell(x.actual, x.unit)]
-    other_actuals = [q for x in others for q in _cell(x.actual, x.unit)]
-    numbered = any(
-        _has(q, able_actuals) and not _has(q, other_actuals) for q in quantities(sentence)
-    )
-    return bool(names & (able_names - other_names)) or numbered
-
-
-def _is_target(sentence: str, q: Quantity) -> bool:
-    """사용자가 목표로 적은 수치인지 봅니다."""
-    before, after = sentence[: q.start], sentence[q.end :]
-    return bool(_GOAL.search(before) or re.match(r"[^\d.,\n]{0,10}목표", after))
-
-
-def _describes_target(sentence: str, q: Quantity) -> bool:
-    """이 수치를 실적이 아니라 목표값으로 설명하는 말인지 봅니다."""
-    before, after = sentence[: q.start], sentence[q.end :]
-    if _GOAL.search(before) and _TARGET_TALK.match(after):
-        return True
-    # '목표를 40명으로 높게 잡아', '40명 목표에는'도 목표를 설명하는 말입니다.
-    if re.search(r"목표(?:치|값)?[을를은는이가]\s*$", before) and re.match(r"\s*으?로\s", after):
-        return True
-    return bool(re.match(rf"{_BOUND}[을를이가]?\s*목표", after))
+    return _filtered(text, lambda s: not clearly_claims(s, x.direction))
 
 
 def _own_key(sentence: str) -> str:
     return re.sub(r"^(?:제가|저는|평가자는)\s*", "", sentence_key(polite_sentence(sentence)))
 
 
-def check_goal_talk(text: str, works: list[Experience]) -> None:
-    """목표값을 실적처럼 썼거나, 이루지 못한 목표를 이뤘다고 쓴 글을 막습니다. 목표 카드가 없으면 보지 않습니다."""
+def _own_keys(source: str) -> set[str]:
+    return set(map(_own_key, _sentences(source)))
+
+
+def _target_as_actual(sentence: str, source: str, works: list[Experience]) -> Quantity | None:
+    """문장에 든 목표값입니다. 실적이거나 사용자가 source에 '목표'라는 말 없이 적은 수는 아닙니다."""
+    known = [q for s in _sentences(source) if "목표" not in s for q in quantities(s)]
+    known += [q for x in works if not x.actual_guessed for q in _cell(x.actual, x.unit)]
+    targets = [q for x in works for q in _cell(x.goal, x.unit)]
+    return next((q for q in quantities(sentence) if _has(q, targets) and not _has(q, known)), None)
+
+
+def is_goal_talk(sentence: str, source: str, works: list[Experience]) -> bool:
+    """AI가 쓰면 안 되는 목표 이야기인지 봅니다. 목표를 이뤘는지는 앱만 말합니다.
+
+    source는 그 문장의 근거인 사용자의 글입니다. 사용자의 문장을 정중하게만 바꿨으면 아닙니다."""
+    if _own_key(sentence) in _own_keys(source):
+        return False
+    return (
+        "목표" in sentence
+        or any(word in sentence and word not in source for word in _VERDICTS)
+        or _target_as_actual(sentence, source, works) is not None
+    )
+
+
+def without_goal_talk(text: str, source: str, works: list[Experience]) -> str:
+    return _filtered(text, lambda s: not is_goal_talk(s, source, works)).strip()
+
+
+def _in_user_words(
+    x: Experience, text: str, sentences: list[str], *, least: int, common: Iterable[str] = ()
+) -> str:
+    """AI의 목표 이야기를 낱말이 가장 많이 겹치는 사용자의 문장으로 바꿉니다.
+
+    겹치는 낱말이 least개보다 적으면 뺍니다. common은 어느 문장인지 알려 주지 않는 낱말입니다."""
+    source, kept = written_text(x), []
+    for sentence in _SENTENCE.split(text):
+        if is_goal_talk(sentence, source, [x]):
+            words = _names(sentence) - set(common)
+            best = max(sentences, key=lambda s: len(_names(s) & words), default="")
+            sentence = best if len(_names(best) & words) >= least else ""
+        if sentence and sentence not in kept:
+            kept.append(sentence)
+    return " ".join(kept)
+
+
+def use_user_words(
+    before: Experience, x: Experience, told: dict[str, str], *, downward: bool = False
+) -> None:
+    """AI가 정리한 카드에서 목표 이야기를 사용자가 적은 문장으로 바꿉니다.
+
+    told는 {물은 칸: 그 질문의 답}입니다. 답에서 겹치는 문장을 찾지 못한 칸은 비우고 다시 묻게 합니다."""
+    # AI가 이번에 채운 기여는 사용자의 글이 아니므로 근거에서 뺍니다.
+    own = x.model_copy(update={"contribution": before.contribution})
+    talking = [
+        item.number
+        for item in used(x)
+        if any(
+            is_goal_talk(sentence, source_of(own, item.number), [x])
+            for cell in LINE_CELLS
+            for sentence in _SENTENCE.split(getattr(item, cell))
+        )
+    ]
+    use_own_words(x, talking, downward=downward)
+
+    source = written_text(own)
+    written = _sentences("\n".join((*x.said, *x.unread)))
+    for cell, gap in (REASON_GAPS | {"contribution": "기여", "situation": ""}).items():
+        text = getattr(x, cell)
+        if text == getattr(before, cell) or not text:
+            continue
+        answer = [s for s in _sentences(told.get(gap, "")) if s in written]
+        sentences = [polite_sentence(LIST_MARK.sub("", s)) for s in answer or written]
+        kept = _in_user_words(own, text, sentences, least=1, common=_names(x.goal_name))
+        if not kept and gap in x.asked:
+            x.asked = [item for item in x.asked if item != gap]
+        for target in filter(None, (x, x.analysis)):
+            setattr(target, cell, kept)
+
+    if not (a := x.analysis):
+        return
+    a.title = without_goal_talk(a.title, source, [x])
+    if not x.goal_name:
+        x.title = without_goal_talk(x.title, source, [x])
+    a.feedback = without_goal_talk(a.feedback, source, [x])
+    actions = _own_actions(x, downward=downward)
+    for note in a.competencies.values():
+        note.comment = _in_user_words(own, note.comment, actions, least=3)
+        reason = without_goal_talk(note.reason, source, [x])
+        note.reason = (reason or note.comment) if note.comment else ""
+
+
+def _own_actions(x: Experience, *, downward: bool) -> list[str]:
+    """본인(하향은 피평가자)이 한 일을 적은 줄의 정중한 문장입니다. 팀이 한 줄은 넣지 않습니다."""
+    found = []
+    for n, text in enumerate(x.said[: len(x.memo_units)], 1):
+        plain = _plain(text)
+        if _own(plain, len(plain), len(plain), downward):
+            sentence = own_sentence(x, n, downward=downward)
+            found.append(observed(sentence) if downward else sentence)
+    return found
+
+
+def drop_claims(x: Experience) -> None:
+    """역량 문안에서 쓸 수 없는 사용자의 달성 문장을 뺍니다. 줄, 이유, 기여의 문장은 초안을 쓸 때 뺍니다."""
+    for note in x.analysis.competencies.values() if x.analysis else ():
+        note.comment = without_claims(x, note.comment)
+        note.reason = without_claims(x, note.reason) if note.comment else ""
+
+
+def check_goal_talk(text: str, works: list[Experience], source: str) -> None:
+    """직접 고치거나 확정할 글에서 분명히 틀린 목표 이야기를 막습니다. 목표 카드가 없으면 보지 않습니다.
+
+    source는 사용자가 적은 글입니다."""
     cards = [x for x in works if x.goal_id]
     if not cards:
         return
-    judged = {s for x in cards for s in _sentences(shortfall.goal_actual_sentence(x))}
-    written = [s for x in works for s in _sentences(written_text(x))]
-    own = set(map(_own_key, written))
-    actuals = [q for s in written for q in quantities(s) if not _is_target(s, q)]
-    targets = [q for x in cards for q in _cell(x.goal, x.unit)]
-    missed_limits = {x.direction in LIMITS for x in cards if outcome(x) == "미달"}
+    reached = any(map(may_claim, cards))
+    own = _own_keys(source)
+    actuals = [q for x in cards for q in _cell(x.actual, x.unit)]
     for sentence in _sentences(text):
-        if sentence in judged:
-            continue
-        # '2시간 이하' 목표를 넘겼다는 말은 이루지 못했다는 말입니다.
-        over_limit = missed_limits == {True} and all(
-            _EXCEEDED.match(m["verb"] or m[0])
-            and not safety.BOAST.search(sentence[m.end() :])
-            and "달성" not in m[0]
-            for m in _CLAIM.finditer(sentence)
-        )
-        if (
-            claims_goal(sentence)
-            and not over_limit
-            and not any(_helped(x, sentence) for x in works)
-            and not allows_claim(sentence, works)
-        ):
+        if not reached and all(clearly_claims(sentence, x.direction) for x in cards):
             raise FactError(NOT_REACHED, sentence)
-        if _own_key(sentence) in own:
+        if (
+            _own_key(sentence) in own
+            or "목표" in sentence
+            or any(_has(q, actuals) for q in quantities(sentence))
+        ):
             continue
-        for q in quantities(sentence):
-            if _has(q, targets) and not _has(q, actuals) and not _describes_target(sentence, q):
-                raise FactError(f"목표값을 실적처럼 적었습니다. 실제 수치로 적어 주세요: {q}", sentence)
+        if target := _target_as_actual(sentence, source, cards):
+            raise FactError(f"{TARGET_AS_ACTUAL}: {target}", sentence)
+
+
+def goal_talk_notice(text: str, before: str, works: list[Experience], source: str, app: str) -> str:
+    """직접 고친 글에 새로 적은 목표 이야기가 있으면 맞는지 확인해 달라고 알립니다. 표현은 가리지 않습니다."""
+    cards = [x for x in works if x.goal_id]
+    known = _own_keys(source) | _own_keys(before)
+    made = {s for t in (app, *map(shortfall.goal_actual_sentence, cards)) for s in _sentences(t)}
+    if not cards or not any(
+        "목표" in s and s not in made and _own_key(s) not in known for s in _sentences(text)
+    ):
+        return ""
+    judged = Counter(filter(None, map(outcome, cards)))
+    if len(judged) > 1:
+        result = f" 수치로는 이룸 {judged['이룸']}건, 미달 {judged['미달']}건입니다."
+    else:
+        result = "".join(f" 수치로는 {word}입니다." for word in judged)
+    return f"고친 글에 목표 이야기가 있습니다.{result} 맞는지 확인해 주세요."
+
+
+def take_goal_talk(text: str, app: str) -> tuple[str, list[tuple[str, str]]]:
+    """'목표'가 든 문장을 뺀 글과, 뺀 (바로 뒤에 있던 다른 문장, 문장)입니다. 앱 문장(app)은 버립니다."""
+    text = text.replace(app, "")
+    sentences = [s for line in text.split("\n") for s in _SENTENCE.split(line.strip()) if s]
+    held = [
+        (next((other for other in sentences[n:] if "목표" not in other), ""), sentence)
+        for n, sentence in enumerate(sentences, 1)
+        if "목표" in sentence
+    ]
+    return _filtered(text, lambda s: "목표" not in s).strip(), held
+
+
+def put_back(text: str, held: list[tuple[str, str]]) -> str:
+    """빼 둔 문장을, 바로 뒤에 있던 문장과 낱말이 가장 많이 겹치는 문장 앞에 되돌립니다. 없으면 맨 뒤입니다."""
+    for after, sentence in held:
+        words = _words(after)
+        others = [
+            s for line in text.split("\n") for s in _SENTENCE.split(line) if "목표" not in s
+        ]
+        best = max(others, key=lambda s: len(_words(s) & words), default="")
+        if _words(best) & words:
+            text = text.replace(best, f"{sentence} {best}", 1)
+        else:
+            text = f"{text} {sentence}"
+    return text
+
+
+def with_result(text: str, old: str, new: str) -> str:
+    """글의 앱 문장을 새 문장으로 바꿉니다. 앱 문장이 없었으면 맨 앞에 넣습니다."""
+    text = text.replace(old, new) if old and old in text else f"{new} {text}"
+    return "\n".join(" ".join(line.split()) for line in text.split("\n")).strip()
+
+
+def overall_results(works: list[Experience], total: int) -> str:
+    """종합의 맨 앞에 두는 목표 대비 결과입니다. 판정한 카드만 셉니다. total은 목표값이 있는 목표의 수입니다."""
+    reached, missed = (
+        [_result(x) for x in works if x.goal_id and outcome(x) == judged]
+        for judged in ("이룸", "미달")
+    )
+    count = len(reached) + len(missed)
+    if reached and missed:
+        return (
+            f"수치 목표 {count}건 가운데 {len(reached)}건을 달성했습니다({', '.join(reached)})."
+            f" {len(missed)}건은 이루지 못했습니다({', '.join(missed)})."
+        )
+    if reached:
+        every = "모두 " if 1 < count == total else ""
+        return f"수치 목표 {count}건을 {every}달성했습니다({', '.join(reached)})."
+    return f"수치 목표 {count}건을 이루지 못했습니다({', '.join(missed)})." if missed else ""
+
+
+def _result(x: Experience) -> str:
+    """'신입 교육 참여 43명', '비용 25% 절감'입니다."""
+    name, change = result_name(x.goal_name, x.goal, x.unit, x.goal_kind)
+    return " ".join(filter(None, (name, shortfall.card_values(x)[1], change)))
 
 
 # 카드의 실적과 줄(#306)
@@ -414,22 +522,34 @@ def fill_actual(before: Experience, x: Experience, heard: str = "") -> None:
         return
     number, reading = single
     x.actual, x.short_number = reading.value, number
-    x.actual_guessed = unsure or not reading.sure or reading.is_goal or _left_unread(x)
+    x.actual_guessed = (
+        unsure or not reading.sure or reading.is_goal or _left_unread(x) or equals_target(x)
+    )
+
+
+def equals_target(x: Experience) -> bool:
+    """실적이 목표값과 같으면 목표나 정원을 실적으로 읽었을 수 있어 확인을 요청합니다."""
+    goal = _cell(x.goal, x.unit)
+    return any(_has(q, goal) for q in _cell(x.actual, x.unit))
 
 
 def _readings(x: Experience, answers: str) -> list[tuple[ActualValue, Reading | None]]:
     """원문에 있는 것을 확인한 실적입니다. 단위나 종류가 달라 목표와 견줄 수 없으면 Reading이 없습니다."""
     kept: list[tuple[ActualValue, Reading | None]] = []
+    unfinished = {item.number for item in x.items if item.unfinished}
     for actual in x.actuals:
         n = actual.number if 1 <= actual.number <= len(x.memo_units) else 0
         for number, source in ((n, x.said[n - 1] if n else answers), (0, answers)):
             if confirmed(actual.value, actual.unit, actual.quote, source) is not None:
                 reading = read_actual(actual, source, x.unit, x.goal_kind)
+                if reading and (actual.of != "이룬 값" or number in unfinished):
+                    reading = reading._replace(sure=False)
                 actual = actual.model_copy(update={"number": number})
                 kept.append((actual, reading if actual.kind == x.goal_kind else None))
                 break
-    if any(r and not r.is_goal for _, r in kept):
-        # 목표로 적은 수치를 함께 답했습니다.
+    if any(r and not r.is_goal and a.of == "이룬 값" for a, r in kept):
+        # 이룬 값이 있으면 목표, 정원, 다른 기간의 수는 실적 후보가 아닙니다.
+        kept = [(a, r if a.of == "이룬 값" else None) for a, r in kept]
         kept = [(a, r) for a, r in kept if not (r and r.is_goal)]
     return kept
 
@@ -471,7 +591,7 @@ def actual_hint(x: Experience) -> str:
     if any(a.kind != x.goal_kind for a in x.actuals):
         return "바뀐 양 말고 실제 값을 적어 주세요"
     written = {f"{a.value}{a.unit}" for a in x.actuals if a.unit}
-    if len(written) != 1:
+    if len(written) != 1 or not x.unit:
         return ""
     return (
         f"한 일에는 {shortfall.with_josa(written.pop())} 적혀 있습니다."
@@ -579,9 +699,12 @@ def add_to_item(item: WorkItem, other: WorkItem) -> None:
 
 
 def own_sentences(x: Experience, *, downward: bool = False) -> str:
-    """줄을 정중한 문장으로 바꾼 글입니다. 끝맺음만 바꾼 문장이 근거 대조에 막히지 않게 근거에 더합니다."""
+    """줄과 답을 정중한 문장으로 바꾼 글입니다. 끝맺음만 바꾼 문장이 근거 대조에 막히지 않게 근거에 더합니다."""
     numbers = range(1, len(x.memo_units) + 1)
-    return "\n".join(own_sentence(x, n, downward=downward) for n in numbers)
+    answers = [*_sentences(_card_answers(x)), *_sentences(x.contribution)]
+    return "\n".join(
+        (*(own_sentence(x, n, downward=downward) for n in numbers), *map(polite_sentence, answers))
+    )
 
 
 def own_sentence(x: Experience, number: int, *, downward: bool = False) -> str:
@@ -685,25 +808,16 @@ def _texts(x: Experience, *, downward: bool = False) -> Texts:
 
 def _card_line(x: Experience, number: int, achievement: str, comment: str) -> tuple[str, str]:
     """카드의 한 줄에서 앱 문장을 되풀이하거나 쓸 수 없는 달성 표현을 뺀 문장입니다(#306)."""
-    judged = shortfall.goal_actual_sentence(x)
-    allowed = may_claim(x)
-    lost = False
 
     def kept(text: str) -> str:
-        nonlocal lost
-        left = []
-        for sentence in _SENTENCE.split(text):
-            claim = not allowed and claims_goal(sentence) and not _helped(x, sentence)
-            if claim or (judged and _repeats_result(x, number, sentence)):
-                lost = lost or _tells_more(x, sentence)
-            else:
-                left.append(sentence)
-        return " ".join(left)
+        return _filtered(text, lambda s: not _repeats_result(x, number, s)) if judged else text
 
-    pair = (kept(achievement), kept(comment))
-    # 남은 문장이 없어도 뺀 내용이 앱 문장에 모두 있으면 빠진 줄이 아닙니다.
-    covered = judged and not any(pair) and (achievement or comment) and not lost
-    return (judged, "") if covered else pair
+    judged = shortfall.goal_actual_sentence(x)
+    pair = kept(achievement), kept(comment)
+    if (achievement or comment) and not any(pair):
+        # 뺀 내용이 앱 문장에 모두 있으므로 빠진 줄이 아닙니다.
+        return judged, ""
+    return without_claims(x, pair[0]), without_claims(x, pair[1])
 
 
 def _tells_more(x: Experience, sentence: str) -> bool:
@@ -716,10 +830,21 @@ def _repeats_result(x: Experience, number: int, sentence: str) -> bool:
     """실적을 읽은 줄에서 앱 문장과 같은 수치만 되풀이한 문장인지 봅니다."""
     if x.short_number not in (0, number) or _tells_more(x, sentence):
         return False
-    goal, actual = _cell(x.goal, x.unit), _cell(x.actual, x.unit)
-    found = quantities(sentence)
+    # 고치기 전의 목표값을 적은 문장도 앱 문장과 어긋나므로 뺍니다.
+    goals = [q for goal in (x.goal, *other_goals(x)) for q in _cell(goal, x.unit)]
+    actual, found = _cell(x.actual, x.unit), quantities(sentence)
     return any(_has(q, actual) for q in found) and all(
-        _has(q, goal + actual) or _calculated(x, q, _plain(sentence)) for q in found
+        _has(q, goals + actual) or _calculated(x, q, _plain(sentence)) for q in found
+    )
+
+
+def drops_old_goal(x: Experience) -> bool:
+    """고치기 전의 목표값과 실적만 되풀이한 문장을 초안에서 뺐는지 봅니다."""
+    old = [q for goal in other_goals(x) for q in _cell(goal, x.unit)]
+    return bool(shortfall.goal_actual_sentence(x)) and any(
+        _repeats_result(x, n, s) and any(_has(q, old) for q in quantities(s))
+        for n, text in enumerate(x.said[: len(x.memo_units)], 1)
+        for s in _sentences(text)
     )
 
 
@@ -734,9 +859,10 @@ def _compose(x: Experience, texts: Texts, *, downward: bool = False) -> tuple[st
         reasons = [text for _, text in shortfall.draft_parts(x, downward=downward)[1:]]
         # 이유를 줄에도 적었으면 한 번만 씁니다.
         comments = [judged, *comments, *(r for r in reasons if not _repeats(r, lines))]
+        comments = [without_claims(x, c) if c != judged else c for c in comments]
     achievement = "\n".join(filter(None, achievements))
     body = unique_sentences(" ".join(filter(None, comments)))
-    return achievement, body or closed(x.action) or x.facts
+    return achievement, body or closed(x.action) or without_claims(x, x.facts)
 
 
 def draft(x: Experience, *, downward: bool = False) -> Draft:
@@ -763,12 +889,18 @@ def facts(x: Experience) -> str:
     ]
     # 카드의 이유는 미달일 때만 초안에 있습니다(#306).
     reasons = (x.cause, x.response, x.plan) if not x.goal_id or is_shortfall(x) else ()
-    shared = (shortfall.goal_actual_sentence(x), *reasons, x.contribution)
-    text = "\n".join((*works, *filter(None, shared)))
-    return without_claims(x, text) if x.goal_id else text
+    judged = "" if x.goal_id else shortfall.goal_actual_sentence(x)
+    text = "\n".join((*works, *filter(None, (judged, *reasons, x.contribution))))
+    # 카드의 목표 이야기는 보내지 않습니다.
+    return take_goal_talk(text, "")[0] if x.goal_id else text
 
 
 # 빠진 것
+
+
+def clearly_dropped(x: Experience, number: int) -> bool:
+    """사용자가 적은 달성 표현을 빼면 남는 문장이 없는 줄인지 봅니다."""
+    return not without_claims(x, own_sentence(x, number)).strip()
 
 
 def _dropped(x: Experience, texts: Texts) -> list[int]:
@@ -819,6 +951,8 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
     """초안에 없는 수치와 가린 값을 {원문 번호: 값}으로 돌려줍니다. 번호 0은 사용자의 답입니다.
 
     기간, 끝나지 않은 일, 통째로 빠진 원문의 값은 넣지 않습니다."""
+    judged = shortfall.goal_actual_sentence(x) if x.goal_id else ""
+    judged = judged if judged in text else ""
     text = _plain(text)
     in_text, texts = quantities(_values(text)), _texts(x)
     units = len(x.memo_units)
@@ -832,6 +966,9 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
         own = " ".join(texts.get(n, ()))
         if n and not own.strip():
             continue
+        if n and judged:
+            # 앱 문장이 대신하는 문장의 수치는 빠진 것이 아닙니다.
+            source = "\n".join(s for s in _sentences(source) if not _repeats_result(x, n, s))
         # 글자를 지운 자리가 이어져 다른 수로 읽히지 않게 한 번 더 고릅니다.
         bare = _plain(_values(_BRACKET.sub(" ", LIST_MARK.sub("", source))))
         known = quantities(bare)
@@ -914,9 +1051,9 @@ def problems(x: Experience, *, downward: bool = False) -> list[str]:
     reasons = []
     for n in range(1, len(x.memo_units) + 1):
         if n in dropped or not count[n]:
-            reasons.append(f"원문 {n}번의 실적 문장과 코멘트 문장이 모두 비었습니다.")
-            if x.goal_id and count[n]:
-                reasons.append(f"원문 {n}번은 목표를 이뤘다는 말을 빼고 한 일만 적습니다.")
+            # 사용자가 적은 달성 표현뿐이라 뺀 줄은 다시 써도 같습니다.
+            if not (x.goal_id and count[n] and clearly_dropped(x, n)):
+                reasons.append(f"원문 {n}번의 실적 문장과 코멘트 문장이 모두 비었습니다.")
         elif count[n] > 1:
             reasons.append(f"원문 {n}번이 두 번 나왔습니다. 번호마다 하나만 씁니다.")
     # 이룬 카드의 초안에는 이유를 쓰지 않으므로 이유로 읽은 답은 빠진 것이 아닙니다(#306).

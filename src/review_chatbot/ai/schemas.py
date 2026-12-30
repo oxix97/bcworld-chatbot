@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -77,6 +79,8 @@ class ActualValue(BaseModel):
     value: str
     unit: str
     kind: str
+    # 무엇을 센 값인지입니다. 이룬 값이 아니면 실적이 맞는지 사용자에게 묻습니다.
+    of: Literal["이룬 값", "목표나 계획", "대상이나 정원", "다른 기간"]
     quote: str  # value를 읽은 표현을 그 줄에서 그대로 옮긴 것입니다.
 
 

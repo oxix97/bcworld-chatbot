@@ -28,6 +28,7 @@ from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
 from .goal_reading import checked_goal, name_without_values, read_goal
 from .mock import MockAIClient
 from .prompts import (
+    APP_RESULTS,
     DOWNWARD_EXTRACT,
     DOWNWARD_OVERALL,
     DOWNWARD_REVISE,
@@ -431,7 +432,10 @@ class LLMClient:
         return self.ask(
             SORT_LINES,
             {
-                "goals": [{"number": n, "name": goal.name} for n, goal in enumerate(goals, 1)],
+                "goals": [
+                    {"number": n, "name": name_without_values(goal.name, goal.target, goal.unit)}
+                    for n, goal in enumerate(goals, 1)
+                ],
                 "lines": [{"number": n, "text": line} for n, line in enumerate(lines, 1)],
             },
             LinePlaces,
@@ -630,16 +634,20 @@ class LLMClient:
         )
         return Feedback(evidence=x.action, suggestion=answer.body)
 
-    def generate_overall(self, items, *, stage=SELF_STAGE):
+    def generate_overall(self, items, *, stage=SELF_STAGE, goals=False):
         task = OVERALL + ("\n" + DOWNWARD_OVERALL if stage in DOWNWARD_STAGES else "")
+        if goals:
+            task += "\n" + APP_RESULTS
         return Draft(
             body=self.ask(task, items, Message, purpose="overall", stage=stage).body
         )
 
-    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE, goals=False):
         downward = stage in DOWNWARD_STAGES
         a = self.ask(
-            REVISE + ("\n" + DOWNWARD_REVISE if downward else ""),
+            REVISE
+            + ("\n" + DOWNWARD_REVISE if downward else "")
+            + ("\n" + APP_RESULTS if goals else ""),
             {"draft": body, "facts": facts, "request": instruction},
             Revision,
             purpose="revision",

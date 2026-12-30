@@ -964,7 +964,9 @@ class MockAIClient:
         # 답에서 읽은 실적은 줄 번호가 0입니다.
         sources = [*enumerate(lines, 1), *((0, answer) for answer in answers)]
         x.actuals = [
-            ActualValue(number=n, value=value, unit=unit, kind=kind, quote=quote)
+            ActualValue(
+                number=n, value=value, unit=unit, kind=kind, of="이룬 값", quote=quote
+            )
             for n, source in sources
             for value, unit, kind, quote in find_actuals(source, x.unit)
         ]
@@ -1293,7 +1295,7 @@ class MockAIClient:
             )
         )
 
-    def generate_overall(self, items, *, stage=SELF_STAGE):
+    def generate_overall(self, items, *, stage=SELF_STAGE, goals=False):
         return Draft(
             body=" ".join(dict.fromkeys(items)).replace(_OWN_INTRO, "")
         )
@@ -1323,7 +1325,7 @@ class MockAIClient:
             stage=stage,
         )
 
-    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE, goals=False):
         return Draft(
             body=body.replace(_OWN_INTRO, "", 1).replace("했습니다.", "하였습니다.")
         )

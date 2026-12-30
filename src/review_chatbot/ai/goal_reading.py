@@ -47,6 +47,9 @@ _DIRECTION_WORD_RE = re.compile(
     r"이상(?!\s?(?:징후|현상|유무|여부|없))|초과(?!\s?근[무로])|이하|이내|미만"
 )
 
+# 같은 마디에서 방향을 뒤집는 말입니다('2시간 초과하지 않기'). 뜻은 풀지 않고 확인받습니다.
+_TURNED_RE = re.compile(r"[^.,()\n]*?(?:않|못|없애|말(?:기|\s*것)|금지|방지)")
+
 # 앱이 수의 일부만 읽은 자리를 찾습니다. 뜻은 읽지 않고, 못 읽은 것으로 봅니다.
 _NUMERAL = "[영공일이삼사오육칠팔구십백천만억조]"
 _TIME = "(?:시간|분|초|일|주|개월|달|년)"
@@ -242,6 +245,8 @@ def read_actual(actual: ActualValue, source: str, goal_unit: str, kind: GoalKind
         and len(places) == 1
         and q is not None
         and _written_kind(q, text) == kind
+        # '43명 미만이 참여'는 실제 값이 아닙니다.
+        and not _written_direction(q, text)[1]
     )
     found = quantities(text)
     starts = [
@@ -316,8 +321,22 @@ def name_without_values(name: str, target: str, unit: str) -> str:
         stop = end.end() if end else q.end + len("" if q.unit else read_unit(whole[q.end :]))
         rest = re.sub(r"^(?:으로|로|까지|을|를|의)(?![가-힣])", "", text[stop:])
         text = f"{before} {rest}"
+    if unit and text == whole:
+        # 앱이 읽지 못해 목표값을 직접 적은 '삼십 건'도 뺍니다.
+        text = re.sub(rf"(?<![가-힣]){_NUMERAL}+\s*{re.escape(unit)}(?![가-힣])", " ", text)
     text = _DIRECTION_WORD_RE.sub(" ", text)
     return " ".join(re.sub(r"\(\s*\)", " ", text).split()).strip(" ,:·-")
+
+
+_CHANGE_WORD_RE = re.compile(rf"\s*(?:{_LESS}|{_MORE})[가-힣]*$")
+
+
+def result_name(name: str, target: str, unit: str, kind: GoalKind) -> tuple[str, str]:
+    """실적과 함께 쓸 (목표 이름, 바뀐 양의 말)입니다. '비용 20% 절감'은 ('비용', '절감')입니다."""
+    name = name_without_values(name, target, unit)
+    if kind == "도달할 값":
+        return name, ""
+    return _CHANGE_WORD_RE.sub("", name), "절감" if kind == "줄인 양" else "증가"
 
 
 def _written_direction(target: Quantity, text: str) -> tuple[str, Direction | Literal[""]]:
@@ -383,6 +402,7 @@ def _goal(
         goal.guessed
         or unread
         or not written
+        or _TURNED_RE.match(text, target.end)
         or _DIRECTIONS.get(direction, written) != written
         # 다른 수치도 있으면 잘못 골랐을 수 있어 확인받습니다.
         or any(q not in (baseline, target) for q in _undated(text))

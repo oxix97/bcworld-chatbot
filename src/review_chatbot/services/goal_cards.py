@@ -53,6 +53,8 @@ NOT_REPLACED = "실적은 고쳤지만 한 일에 적은 수치는 바꾸지 못
 CLAIM_NOTE = (
     "'목표 달성'이라고 적으셨는데 수치로는 미달입니다. 목표나 실적이 맞는지 확인해 주세요."
 )
+CLAIM_WAITS = "'목표 달성'이라고 적으신 말은 목표와 실적을 확인할 때까지 초안에서 뺍니다."
+CLAIM_OFF_GOAL = "'목표 달성'이라고 적으신 말은 목표 외 업무라 초안에서 뺍니다."
 # 카드 분석 때 외부로 보내는 글입니다. 메모(3,000자)를 붙여넣고 줄을 더 적기에 넉넉한 길이입니다.
 LINES_TEXT_MAX = 10_000
 GOAL_CELLS = ("text", "name", "baseline", "target", "unit", "due")
@@ -180,7 +182,7 @@ def _replace_goals(s: ReviewService, goals: list[Goal]) -> None:
     ids = {goal.id for goal in goals}
     if len(ids) < len(goals) or ids & {OFF_GOAL, UNUSED_SLOT, ASK_PLACE}:
         raise ValueError("목표 목록을 확인하세요.")
-    before = {goal.id: goal for goal in r.goals}
+    before, results = {goal.id: goal for goal in r.goals}, s._goal_results()
     r.goals = goals
     for line in r.lines:
         if line.place in before and line.place not in ids:
@@ -190,6 +192,12 @@ def _replace_goals(s: ReviewService, goals: list[Goal]) -> None:
         old = before.get(goal.id)
         if old and any(getattr(old, cell) != getattr(goal, cell) for cell in JUDGED_CELLS):
             _judge_again(s, goal)
+    # 목표의 이름이나 수가 바뀌면 종합의 앱 문장도 따라 바뀝니다.
+    overall = r.entries[O]
+    if results and results in overall.body:
+        overall.body = goal_items.with_result(overall.body, results, s._goal_results())
+    if results and results in overall.proposal:
+        overall.proposal = goal_items.with_result(overall.proposal, results, s._goal_results())
 
 
 def _judge_again(s: ReviewService, goal: Goal) -> None:
@@ -206,16 +214,24 @@ def _judge_again(s: ReviewService, goal: Goal) -> None:
     if changed and x.actual_by_user and x.actual:
         # 옛 단위로 적은 값이라 새 단위로도 맞는지 묻습니다.
         x.actual_guessed = True
+    if goal_items.equals_target(x) and not x.actual_by_user:
+        x.actual_guessed = True
     _write_judgement(s, x, before)
     s.ask_next(k)
 
 
 def _write_judgement(s: ReviewService, x: Experience, before: Experience) -> None:
-    """판정이 바뀐 성과의 문장을 다시 만듭니다. AI는 부르지 않습니다."""
-    if shortfall.goal_actual_sentence(before) == shortfall.goal_actual_sentence(x) and (
-        goal_items.may_claim(before) == goal_items.may_claim(x)
-    ):
+    """판정이 바뀐 성과의 문장을 다시 만듭니다. AI는 부르지 않습니다.
+
+    직접 고쳤거나 AI 수정을 적용한 글은 두고 앱 문장만 바꿉니다. 이룸과 미달이 뒤집혔으면 바꾼 글을 제안으로 줍니다."""
+    old, new = shortfall.goal_actual_sentence(before), shortfall.goal_actual_sentence(x)
+    if old == new and goal_items.may_claim(before) == goal_items.may_claim(x):
         return
+    written = {
+        k: (s.r.entries[k].body, s.r.entries[k].proposal)
+        for k in s._used_by(x)
+        if _is_rewritten(s, k, before)
+    }
     s._recheck(x)
     if x.analysis:
         goal_items.drop_claims(x)
@@ -229,6 +245,31 @@ def _write_judgement(s: ReviewService, x: Experience, before: Experience) -> Non
             # AI를 부르지 않는 길이므로 새 판정과 맞지 않는 AI 문장은 사용자의 문장으로 바꿉니다.
             goal_items.use_own_words(x, range(1, len(x.memo_units) + 1), downward=s.downward)
             _render_all(s, x)
+    flipped = {outcome(before), outcome(x)} == {"이룸", "미달"}
+    for k, (body, proposal) in written.items():
+        e = s.r.entries[k]
+        # 앞서 바뀐 글을 아직 고르지 않았으면 그 글을 고칩니다.
+        waiting = bool(old) and old not in body and old in proposal
+        text = proposal if waiting else body
+        if new and new in body:
+            text = body
+        elif k in s.r.slots:
+            # 역량에는 앱 문장을 넣지 않습니다.
+            text = goal_items.with_result(text, old, new)
+        if flipped or not e.edited:
+            text = goal_items.without_claims(x, text)
+        keep = (flipped or waiting) and text != body
+        e.body, e.proposal = (body, text) if keep else (text, "")
+
+
+def _is_rewritten(s: ReviewService, k: str, x: Experience) -> bool:
+    """직접 고쳤거나 AI 수정을 적용한 글인지 봅니다."""
+    e = s.r.entries[k]
+    if not e.body or e.edited or not x.analysis:
+        return bool(e.body)
+    if k in s.r.slots:
+        return e.body != s._performance_draft(x).body
+    return e.body != s.competency_draft(k, x).body
 
 
 def _render_all(s: ReviewService, x: Experience) -> None:
@@ -604,9 +645,14 @@ def _rate_text(x: Experience) -> str:
 def _notes(x: Experience) -> list[str]:
     notes = []
     if goals := goal_items.other_goals(x):
-        notes.append(f"메모에는 목표가 {shortfall.with_josa(', '.join(goals))} 적혀 있습니다")
-    if x.claim_dropped and is_shortfall(x):
-        notes.append(CLAIM_NOTE)
+        only_new = ". 초안에는 고친 목표만 썼습니다" if goal_items.drops_old_goal(x) else ""
+        written = shortfall.with_josa(", ".join(goals))
+        notes.append(f"메모에는 목표가 {written} 적혀 있습니다{only_new}")
+    if goal_items.claim_dropped(x):
+        if is_shortfall(x):
+            notes.append(CLAIM_NOTE)
+        else:
+            notes.append(CLAIM_OFF_GOAL if x.off_goal else CLAIM_WAITS)
     return notes
 
 
