@@ -429,6 +429,20 @@ def test_number_that_cannot_be_replaced_is_told():
     assert "한 일에 적은 수치는 바꾸지 못했습니다" in s.notice
 
 
+def test_doubtful_reading_never_rewrites_the_line():
+    """확인 요청이 붙은 값은 실적인지 모르므로, 다른 값을 적어도 한 일의 수치를 바꾸지 않는다."""
+    s, sent = analyzed(CONTRACT, HALVES, HALVES_ANSWER | {"actuals": HALVES_ANSWER["actuals"][1:]})
+    assert card(s)["actual_guessed"] and card(s)["actual"] == "20"
+    s.run(FIRST, "actual", "32")
+    assert [line.text for line in s.r.lines] == [*HALVES] and work(s, FIRST).said[:2] == [*HALVES]
+    assert judged(s)[:2] == ("32", "이룸") and "바꾸지 못했습니다" in s.notice
+    assert s.pending_analysis() == [] and len(sent) == 1
+    assert "12건" in written(s) and "20건" in written(s)
+    # 확인을 마친 값을 다시 고치는 것은 정정이 아니라 새로 적는 것이다
+    s.run(FIRST, "actual", "33")
+    assert [line.text for line in s.r.lines] == [*HALVES]
+
+
 def test_typed_actual_leaves_with_its_line():
     """고친 실적은 그 줄의 것이다. 줄을 다시 고치면 새 줄에서 읽는다."""
     s, _ = missed(REACHED_ANSWER)
