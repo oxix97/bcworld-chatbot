@@ -123,8 +123,11 @@ def test_goal_bars_let_go_on_short_screens():
 def test_goal_notice_can_be_closed_except_expiry():
     app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
     button = app.split("{told && !expired && ( <button", 1)[1].split("</button>", 1)[0]
-    assert "onClick={clear}" in button
-    assert 'aria-label="안내 닫기"' in button
+    # 만료 경고는 닫는 대신 시간을 늘립니다. 안내가 하나 더 붙으면 확대했을 때 글을 가립니다.
+    assert 'aria-label={warning ? undefined : "안내 닫기"}' in button
+    assert "onClick={warning ? keep : clear}" in button
+    # 경고가 떠 있을 때 누른 버튼이 실패해도 까닭이 가려지지 않습니다.
+    assert 'const told = [warning, notice, changes].filter(Boolean).join("\\n");' in app
 
 
 def test_goal_app_keeps_expiry_notice_and_rescued_text():
