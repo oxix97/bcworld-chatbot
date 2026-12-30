@@ -279,11 +279,17 @@ def _own_keys(source: str) -> set[str]:
     return set(map(_own_key, _sentences(source)))
 
 
+def _targets(x: Experience) -> list[Quantity]:
+    """목표값과, 목표값 칸만 고쳐 이름에 남은 옛 목표값입니다."""
+    goal = _cell(x.goal, x.unit)
+    return [*goal, *(q for q in quantities(x.goal_name) if goal and q.unit == goal[0].unit)]
+
+
 def _target_as_actual(sentence: str, source: str, works: list[Experience]) -> Quantity | None:
     """문장에 든 목표값입니다. 실적이거나 사용자가 source에 '목표'라는 말 없이 적은 수는 아닙니다."""
     known = [q for s in _sentences(source) if "목표" not in s for q in quantities(s)]
     known += [q for x in works if not x.actual_guessed for q in _cell(x.actual, x.unit)]
-    targets = [q for x in works for q in _cell(x.goal, x.unit)]
+    targets = [q for x in works for q in _targets(x)]
     return next((q for q in quantities(sentence) if _has(q, targets) and not _has(q, known)), None)
 
 
