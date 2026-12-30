@@ -1598,7 +1598,8 @@ class ReviewService:
     def invalidate(self, k):
         e = self.r.entries[k]
         if e.status == "CONFIRMED":
-            e.status = "NEEDS_REVIEW"
+            # NEEDS_REVIEW인 종합은 다시 만들어야 합니다. 종합의 글만 고쳤으면 근거는 그대로라 다시 확정하면 됩니다.
+            e.status = "EDITING" if k == O else "NEEDS_REVIEW"
         o = self.r.entries[O]
         if k != O and o.body:
             o.status = "NEEDS_REVIEW"

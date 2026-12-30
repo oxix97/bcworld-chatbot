@@ -7,6 +7,7 @@ import {
   FixButtons,
   GRADE_NOTE_ID,
   GradeSelect,
+  hasUnsent,
   isUnsaved,
   NOT_FAILED,
   ProposalHint,
@@ -21,6 +22,7 @@ import {
 import type { Send } from "./GoalsStep";
 import {
   ALL_COMPETENCIES,
+  answered,
   anyConfirmed,
   cardState,
   competencies,
@@ -41,17 +43,18 @@ import {
   settledAll,
   sourceOf,
   stageOf,
+  workName,
 } from "./model";
 
 function evidenceText(data: Data, key: string): string {
   const from = sourceOf(data, key);
-  if (from) return `근거: ${from}`;
+  if (from) return `근거: ${workName(data, from)}`;
   if (data.review.entries[key].source) return "근거: 따로 적은 경험";
   if (!data.competency_recommendations)
     return "성과를 모두 정하면 근거를 찾습니다";
   const found = evidenced(data).find(({ competency }) => competency === key);
   return found
-    ? `${found.source}에서 근거를 찾았습니다`
+    ? `${workName(data, found.source ?? "성과")}에서 근거를 찾았습니다`
     : "성과에서 근거를 찾지 못했습니다";
 }
 
@@ -84,6 +87,8 @@ function Competency({
   const settled = isSettled(item);
   const question = settled ? "" : questionText(data, name);
   const empty = !settled && !item.body && !question;
+  // 경험을 적었지만 질문을 건너뛰어 초안이 없습니다. 적은 글이 사라진 것처럼 보이지 않게 합니다.
+  const stuck = empty && answered(item).length > 0;
   const unsaved = isUnsaved(data, name, draft);
   const typed = Boolean(draft.answer?.trim());
   const box = {
@@ -110,6 +115,7 @@ function Competency({
       />
       <div className="goal-tools">
         <FixButtons
+          name={name}
           item={item}
           draft={draft}
           tools={tools}
@@ -120,6 +126,7 @@ function Competency({
         {!settled && (
           <button
             className="goal-plain"
+            aria-label={`이 역량만 확정: ${name}`}
             disabled={
               paused ||
               unsaved ||
@@ -154,6 +161,7 @@ function Competency({
         {state === "skipped" ? (
           <button
             className="goal-plain goal-skill-act"
+            aria-label={`다시 적기: ${name}`}
             disabled={paused}
             onClick={() => void tools.command({ op: "reopen" })}
           >
@@ -162,9 +170,10 @@ function Competency({
         ) : (
           !settled && (
             <span className="goal-skill-act">
-              {empty && (
+              {empty && !stuck && (
                 <button
                   className="goal-second"
+                  aria-label={`경험 적기: ${name}`}
                   aria-expanded={telling}
                   onClick={() => tell(!telling)}
                 >
@@ -173,6 +182,7 @@ function Competency({
               )}
               <button
                 className="goal-plain"
+                aria-label={`적지 않기: ${name}`}
                 disabled={paused || unsaved || typed}
                 onClick={() => void tools.command({ op: "leave" })}
               >
@@ -200,10 +210,16 @@ function Competency({
           }
         />
       )}
+      {stuck && (
+        <p className="goal-alert">
+          적은 내용만으로는 초안을 만들지 못했습니다. 더 적거나 적지 않을 수 있습니다.
+        </p>
+      )}
       {/* 질문이 사라져도 적던 답은 보여야 합니다. */}
-      {!settled && !question && ((empty && telling) || draft.answer) && (
+      {!settled && !question && ((empty && telling) || stuck || draft.answer) && (
         <QuestionBox
           {...box}
+          autoFocus={telling}
           label={
             downward
               ? "피평가자가 이 역량을 보여 준 일을 적어 주세요"
@@ -215,7 +231,9 @@ function Competency({
       {state !== "skipped" &&
         (settled && item.body ? (
           <details open={fixing || unsaved ? true : undefined}>
-            <summary className="goal-summary">확정한 글 보기</summary>
+            <summary className="goal-summary" aria-label={`확정한 글 보기: ${name}`}>
+              확정한 글 보기
+            </summary>
             {written}
           </details>
         ) : (
@@ -258,6 +276,15 @@ export function CompetencyStep({
   const recheck = names.filter(
     (key) => cardState(data, key, NOT_FAILED) === "recheck",
   ).length;
+  // 근거도 적은 글도 없는 역량입니다. 성과를 모두 정하기 전에는 근거를 찾지 않아 권하지 않습니다.
+  const bare = left
+    ? []
+    : names.filter(
+        (key) =>
+          cardState(data, key, NOT_FAILED) === "empty" &&
+          !waiting.includes(key) &&
+          !hasUnsent(drafts, key),
+      );
   const proposed = names.some((key) => data.review.entries[key].proposal);
   // 이대로 넘어가면 종합을 만들 수 없습니다.
   const noneReady =
@@ -345,8 +372,23 @@ export function CompetencyStep({
           />
         ))}
       </ul>
+      {bare.length > 1 && (
+        <button
+          className="goal-plain goal-again"
+          disabled={paused}
+          onClick={() =>
+            void send(
+              bare.map((key) => ({ op: "leave", key })),
+              undefined,
+              ALL_COMPETENCIES,
+            )
+          }
+        >
+          {`남은 역량 ${bare.length}개 모두 적지 않기`}
+        </button>
+      )}
       <div className="goal-actions">
-        {dirty && <UnsentHint />}
+        <UnsentHint show={dirty && !busy} />
         <ProposalHint show={proposed} />
         {noneReady && (
           <span className="goal-hint">

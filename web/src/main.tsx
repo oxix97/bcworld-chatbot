@@ -3831,7 +3831,7 @@ import { showsGoalScreens } from "./goal/model";
 createRoot(document.getElementById("root")!).render(
   import.meta.env.MODE !== "preview" &&
     showsGoalScreens(window.location.search) ? (
-    <GoalApp chips={{ self: answerChips, downward: downwardAnswerChips }} />
+    <GoalApp />
   ) : (
     <App />
   ),

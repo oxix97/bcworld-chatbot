@@ -3,7 +3,9 @@ import type { Data, Entry } from "../api";
 import {
   actualGuessText,
   addLine,
+  busyText,
   canWriteCards,
+  changeNotice,
   cardState,
   defaultChoice,
   editGoal,
@@ -18,6 +20,7 @@ import {
   organizeCommands,
   primaryAction,
   reachable,
+  refusedField,
   removeGoal,
   removeLine,
   showsGoalScreens,
@@ -27,7 +30,7 @@ import {
   stepOf,
   type CardState,
 } from "./model";
-import { card, entry, samples } from "./sample";
+import { card, entry, samples, withEntries } from "./sample";
 
 it.each([
   ["", true],
@@ -325,4 +328,75 @@ describe("목표와 한 일", () => {
     const chosen = { goalsOnly: true, role: "팀원", stage: "셀프 평가" } as const;
     expect(isGoalsOnly(toCheck, chosen)).toBe(false);
   });
+});
+
+it("기다리는 동안 무엇을 하는지 알린다", () => {
+  expect(busyText({ op: "goals_read" })).toBe("목표를 읽고 있습니다…");
+  expect(busyText({ op: "overall" })).toBe("종합을 쓰고 있습니다…");
+  // 목록을 바꾸는 명령은 보내기 직전에 만드는 함수입니다.
+  for (const body of [{ op: "grade" }, () => ({})])
+    expect(busyText(body)).toBe("요청을 처리하고 있습니다…");
+});
+
+describe("보내고 나서 다시 봐야 할 항목을 알린다", () => {
+  const done = (over: Partial<Entry> = {}) => entry({ source: "w", status: "CONFIRMED", body: "글", ...over });
+  const before = withEntries(samples.goalsOnly, { "성과 1": done(), 전문성: done(), 종합평가: done() });
+  const again = { status: "NEEDS_REVIEW" } as const;
+
+  it("확정한 글이 바뀌었거나 새 제안이 생긴 항목을 나눠 알린다", () => {
+    const after = withEntries(before, {
+      "성과 1": done({ ...again, proposal: "새 글" }),
+      종합평가: done(again),
+    });
+    expect(changeNotice(before, after)).toBe(
+      "새 글을 제안했습니다: 성과 1. 적용하거나 거절해 주세요. 종합은 다시 만들어 주세요.",
+    );
+    const linked = withEntries(before, { "성과 1": done(again), 전문성: done(again) });
+    expect(changeNotice(before, linked)).toBe("다시 확인할 항목이 있습니다: 성과 1, 전문성.");
+  });
+  it("이미 알렸거나 바뀌지 않았으면 알리지 않는다", () => {
+    const after = withEntries(before, { "성과 1": done({ ...again, proposal: "새 글" }) });
+    expect(changeNotice(after, after)).toBe("");
+    expect(changeNotice(before, before)).toBe("");
+    // 처음 만든 초안은 다시 볼 글이 아닙니다.
+    expect(changeNotice(samples.goalsOnly, before)).toBe("");
+  });
+  it("직접 고친 종합은 다시 만들지 않고 다시 확인하라고 한다", () => {
+    const after = withEntries(before, { 종합평가: done({ status: "EDITING", edited: true }) });
+    expect(changeNotice(before, after)).toBe("다시 확인할 항목이 있습니다: 종합평가.");
+    // 고친 뒤 확정하기 전에 근거가 바뀌면 다시 만들어야 합니다. 이미 알렸으면 거듭 알리지 않습니다.
+    const stale = withEntries(after, { 종합평가: done(again) });
+    expect(changeNotice(after, stale)).toBe("종합은 다시 만들어 주세요.");
+    expect(changeNotice(stale, stale)).toBe("");
+    // 새로 시작하면 종합의 글도 없습니다.
+    const empty = withEntries(before, { 종합평가: entry() });
+    expect(changeNotice(before, empty)).toBe("");
+  });
+  it("전부터 있던 제안은 글이 조금 바뀌어도 새 제안이라고 하지 않는다", () => {
+    const offered = (proposal: string) =>
+      withEntries(before, { "성과 1": done({ ...again, proposal }) });
+    // 목표의 이름이나 값을 고치면 서버가 남아 있는 제안의 문장도 고칩니다.
+    expect(changeNotice(offered("새 글"), offered("고친 새 글"))).toBe("");
+    // AI 수정을 다시 받았을 때는 바뀐 제안이 답입니다.
+    expect(changeNotice(offered("새 글"), offered("고친 새 글"), "성과 1")).toContain("성과 1");
+    expect(changeNotice(offered("새 글"), offered("새 글"), "성과 1")).toBe("");
+  });
+  it("목표를 지워 성과의 번호가 당겨져도 같은 목표끼리 견준다", () => {
+    const two = withEntries(samples.goalsOnly, { "성과 1": done(), "성과 2": done(again) });
+    const left = withEntries(samples.goalsOnly, { "성과 1": done(again) });
+    left.cards = { "성과 1": card({ goal_id: "g2" }) };
+    expect(changeNotice(two, left)).toBe("");
+  });
+});
+
+it.each([
+  ["목표값에는 숫자만 적어 주세요. 수치가 없는 목표는 비워 두세요.", "target"],
+  ["기준값에는 숫자만 적어 주세요. 모르면 비워 두세요.", "baseline"],
+  ["실적에는 숫자만 적어 주세요. 단위는 시간입니다.", "actual"],
+  // 어느 칸인지 말하지 않거나 값과 상관없는 까닭이면 칸이 틀렸다고 표시하지 않습니다.
+  ["민감정보를 제거하고 다시 입력하세요.", undefined],
+  ["현재 요청이 많습니다. 잠시 후 다시 시도하세요.", undefined],
+  ["서버 응답을 받지 못했습니다. 입력 내용을 복사하고 다시 시도하세요.", undefined],
+])("거절한 까닭에서 고칠 칸을 찾는다: %s", (reason, field) => {
+  expect(refusedField(reason)).toBe(field);
 });

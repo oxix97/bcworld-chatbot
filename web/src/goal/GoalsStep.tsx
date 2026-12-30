@@ -1,7 +1,9 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Data, Goal, WorkLine } from "../api";
 import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
+import { focusIn } from "./keepFocus";
+import { Live } from "./Live";
 import {
   addLine,
   ASK_BEFORE_DROP,
@@ -23,6 +25,7 @@ import {
   OFF_GOAL,
   organizeCommands,
   primaryAction,
+  refusedField,
   removeGoal,
   removeLine,
   resortText,
@@ -98,6 +101,7 @@ export function PasteField({
         value={value}
         placeholder={placeholder}
         readOnly={busy}
+        aria-invalid={over > 0 || undefined}
         autoFocus={autoFocus}
         onChange={(event) => onChange(event.target.value)}
       />
@@ -178,6 +182,12 @@ export function GoalForm({
   const now = { ...goal, ...changed };
   const [refused, setRefused] = useState("");
   const form = useRef<HTMLDivElement>(null);
+  const reasonId = useId();
+  const wrong = refusedField(refused);
+  // 까닭이 그려진 뒤에 옮겨야 화면 읽기 프로그램이 칸과 까닭을 함께 읽습니다.
+  useEffect(() => {
+    if (refused) focusIn(form.current, "[aria-invalid]");
+  }, [refused]);
   function refuse(reason: string) {
     if (!form.current) return false;
     setRefused(reason);
@@ -195,13 +205,16 @@ export function GoalForm({
           <small className="goal-hint">{label}</small>
           <input
             className="goal-input"
+            aria-invalid={field === wrong || undefined}
+            aria-describedby={field === wrong ? reasonId : undefined}
             value={now[field]}
             maxLength={max}
             autoFocus={field === (goal.guessed ? "target" : "name")}
             readOnly={paused}
-            onChange={(event) =>
-              onChange({ ...changed, [field]: event.target.value })
-            }
+            onChange={(event) => {
+              if (field === wrong) setRefused("");
+              onChange({ ...changed, [field]: event.target.value });
+            }}
           />
         </label>
       ))}
@@ -223,7 +236,7 @@ export function GoalForm({
         </label>
       ))}
       {refused && (
-        <p className="goal-alert goal-wide" role="alert">
+        <p className="goal-alert goal-wide" id={reasonId} role="alert">
           {refused}
         </p>
       )}
@@ -611,7 +624,9 @@ export function GoalsStep({
       </h1>
       {groups.ask.length > 0 && (
         <div className="goal-ask">
-          <h2 className="goal-legend">어느 목표인지 확인해 주세요</h2>
+          <h2 className="goal-legend">
+            {goals.length ? "어느 목표인지 확인해 주세요" : "먼저 목표를 적어 주세요"}
+          </h2>
           <Lines {...lineProps} lines={groups.ask} asking />
         </div>
       )}
@@ -679,6 +694,7 @@ export function GoalsStep({
                   ) : (
                     <button
                       className="goal-plain goal-add"
+                      aria-label={`${work} 더하기: ${goal.name}`}
                       disabled={paused || Boolean(editing)}
                       onClick={() => edit(`+${goal.id}`)}
                     >
@@ -720,16 +736,18 @@ export function GoalsStep({
       {goalField && (
         <PasteField
           label={goals.length ? "더 적을 목표" : goalsTitle}
-          hint={
-            goals.length
-              ? undefined
-              : `목표를 모르면 ${downward ? "피평가자가 " : ""}맡은 업무 이름을 적어도 됩니다.`
-          }
+          hint={[
+            goals.length < MAX_GOALS
+              ? `한 줄에 하나씩, ${MAX_GOALS - goals.length}개까지 적어 주세요.`
+              : `목표는 ${MAX_GOALS}개까지 적을 수 있습니다.`,
+            !goals.length &&
+              `목표를 모르면 ${downward ? "피평가자가 " : ""}맡은 업무 이름을 적어도 됩니다.`,
+          ]
+            .filter(Boolean)
+            .join(" ")}
           value={drafts.goals}
-          rows={4}
-          placeholder={
-            "한 줄에 하나씩, 5개까지 적어 주세요.\n예) 월 마감 처리 시간 3시간에서 2시간 이하로 줄이기"
-          }
+          rows={6}
+          placeholder="예) 월 마감 처리 시간 3시간에서 2시간 이하로 줄이기"
           busy={busy}
           autoFocus={adding}
           onChange={(text) => onDraft({ goals: text })}
@@ -738,17 +756,17 @@ export function GoalsStep({
       {workField ? (
         <PasteField
           label={downward ? "직접 보거나 확인한 일" : "한 일"}
-          hint={
+          hint={`한 줄에 하나씩 적어 주세요. ${
             lines.length
               ? "정리하면 지금 나눈 줄이 모두 새 글로 바뀝니다."
               : "없으면 비워 두고 나중에 하나씩 더해도 됩니다."
-          }
+          }`}
           value={drafts.work}
           rows={6}
           placeholder={
             downward
-              ? "한 줄에 하나씩 적어 주세요.\n예) 피평가자가 점검표를 만들어 월 마감을 2.5시간에 끝냄"
-              : "한 줄에 하나씩 적어 주세요.\n예) 점검표를 만들어 월 마감을 2.5시간에 끝냄"
+              ? "예) 피평가자가 점검표를 만들어 월 마감을 2.5시간에 끝냄"
+              : "예) 점검표를 만들어 월 마감을 2.5시간에 끝냄"
           }
           busy={busy}
           autoFocus={again}
@@ -806,16 +824,10 @@ export function GoalsStep({
         <CopyFallback text={goalsText} rows={goals.length + 1} />
       )}
       <div className="goal-actions">
-        {tried && copied.ok && (
-          <span className="goal-copied" role="status">
-            목표를 복사했습니다.
-          </span>
-        )}
-        {hint && (
-          <span className="goal-hint" role="status">
-            {hint}
-          </span>
-        )}
+        <Live className="goal-copied">
+          {tried && copied.ok && "목표를 복사했습니다."}
+        </Live>
+        <Live className="goal-hint">{hint}</Live>
         {canReview && (
           <button
             className="goal-plain"

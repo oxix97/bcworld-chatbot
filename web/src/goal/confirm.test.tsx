@@ -9,7 +9,7 @@ import { QuestionBox, unsentTexts } from "./EntryParts";
 import { FinishStep } from "./FinishStep";
 import { GoalForm, GoalsStep, type Refuse } from "./GoalsStep";
 import { OVERALL, refusedText } from "./model";
-import { card, COMPETENCIES, entry, samples, withEntries } from "./sample";
+import { card, COMPETENCIES, entry, recommend, samples, withEntries } from "./sample";
 
 const KEY = "성과 1";
 const NOTE = "확인하면 목표와 견준 문장이 초안에 들어갑니다.";
@@ -299,6 +299,7 @@ it("확인 버튼의 이름이 서로 다르다", () => {
     `고치기: ${goal}`,
     `맞습니다: ${goal}`,
     "맞습니다: 실적 2.5시간",
+    `고치기: ${KEY}`,
   ]);
   const all = names(renderGoals({ target: "", guessed: true }));
   expect(all).toContain(`수치 없는 목표입니다: ${goal}`);
@@ -422,15 +423,53 @@ describe("서버가 거절하면 까닭을 위에 보이고 내 글을 고치는
     opens(onDraft.mock.lastCall![1]);
   });
 
+  // 한 일은 2.5시간이고 목표는 3시간에서 2시간 이하입니다.
+  const refusedOf = (body: string, stage: Data["stage"] = "셀프 평가"): Data => ({
+    ...withEntries(samples.writing, {
+      [KEY]: entry({ ...mine, body }),
+      [first]: entry({ ...mine, body }),
+    }),
+    stage,
+  });
+  const told = (op: string | undefined, reason = NUMBERS, body = "2.5시간에 끝냈습니다.", key = KEY) =>
+    refusedText(refusedOf(body), key, { op }, reason);
+
   it("수치 때문에 거절됐을 때만 옛 수치를 확인하라고 한 줄 더한다", () => {
     const hint = "글에 고치기 전 수치가 남아 있는지 확인해 주세요.";
-    for (const op of ["confirm", "accept", "edit"])
-      expect(refusedText(op, NUMBERS)).toBe(`${NUMBERS}\n${hint}`);
-    expect(refusedText("confirm_all", `${first}: ${NUMBERS}`)).toBe(`${first}: ${NUMBERS}\n${hint}`);
-    expect(refusedText("accept", "근거를 먼저 추가하세요.")).toBe("근거를 먼저 추가하세요.");
+    for (const op of ["confirm", "accept"]) expect(told(op)).toBe(`${NUMBERS}\n${hint}`);
+    expect(told("confirm_all", `${first}: ${NUMBERS}`, undefined, "역량 전체")).toBe(
+      `${first}: ${NUMBERS}\n${hint}`,
+    );
+    expect(told("accept", "근거를 먼저 추가하세요.")).toBe("근거를 먼저 추가하세요.");
     // 답이나 한 일을 보낸 것이면 고칠 글이 아직 없습니다.
-    expect(refusedText("chat", NUMBERS)).toBe(NUMBERS);
-    expect(refusedText(undefined, NUMBERS)).toBe(NUMBERS);
+    expect(told("chat")).toBe(NUMBERS);
+    expect(told(undefined)).toBe(NUMBERS);
+  });
+
+  it("적은 한 일과 답에 없는 수치면 그 수치를 짚고 할 일을 알린다", () => {
+    const edit = (text: string, stage?: Data["stage"]) =>
+      refusedText(refusedOf("2.5시간에 끝냈습니다.", stage), KEY, { op: "edit", text }, NUMBERS);
+    expect(edit("월 마감을 2.5시간에서 1.5시간으로, 1,200건을 5명이 끝냈습니다.")).toBe(
+      "적은 한 일이나 답에 없는 수치가 있습니다: 1.5, 1,200, 5\n한 일이나 실적을 먼저 고치거나, 글에서 이 수치를 빼 주세요.",
+    );
+    expect(edit("1.5시간", "하향 1차")).toContain("적은 확인한 일이나 답에 없는 수치");
+    // 줄 앞의 번호와 연도 뒤의 쉼표는 수치가 아닙니다.
+    expect(edit("1. 점검표를 만들었습니다.\n2) 2024, 2025년에 끝냈습니다.")).toContain(
+      "있습니다: 2024, 2025\n",
+    );
+    // 서버의 목표 id는 무작위 문자열이라 그 안의 숫자는 적은 수치가 아닙니다.
+    const data = refusedOf("2.5시간에 끝냈습니다.");
+    const id = "a5b77c1f";
+    data.review.goals = [{ ...data.review.goals![0], id }];
+    data.cards = { ...data.cards, [KEY]: card({ goal_id: id }) };
+    expect(refusedText(data, KEY, { op: "edit", text: "5명이 77건을 끝냈습니다." }, NUMBERS)).toContain(
+      "있습니다: 5, 77\n",
+    );
+    // 확정할 때는 지금 글에서 찾고, 묶어 확정하면 거절된 역량의 글에서 찾습니다.
+    expect(told("confirm", NUMBERS, "1.5시간에 끝냈습니다.")).toContain("있습니다: 1.5\n");
+    expect(
+      told("confirm_all", `${first}: ${NUMBERS}`, "1.5시간에 끝냈습니다.", "역량 전체"),
+    ).toMatch(new RegExp(`^${first}: 적은 한 일이나 답에 없는 수치가 있습니다: 1\\.5\n`));
   });
 });
 
@@ -457,6 +496,91 @@ it("답을 적기 시작한 질문을 기억하고, 이어 적을 때는 바꾸�
   expect(type({ answer: "답", asked: "앞 질문" }, "답변")).toEqual({
     answer: "답변",
     asked: "앞 질문",
+  });
+});
+
+it("실제 AI는 수치를 짚어 거절하므로 할 일만 덧붙인다", () => {
+  const reason = "입력하지 않은 수치입니다: 1.2시간";
+  const todo = "한 일이나 실적을 먼저 고치거나, 글에서 이 수치를 빼 주세요.";
+  const told = (op: string, text = reason) => refusedText(samples.writing, KEY, { op }, text);
+  for (const op of ["edit", "confirm", "accept"]) expect(told(op)).toBe(`${reason}\n${todo}`);
+  expect(told("confirm_all", `전문성: ${reason}`)).toBe(`전문성: ${reason}\n${todo}`);
+  expect(told("chat")).toBe(reason);
+});
+
+it("종합에는 앱이 세어 적은 수가 있어 어느 수치인지 짚지 않는다", () => {
+  const reason = "수치의 항목과 기간을 입력한 근거 그대로 확인해 주세요.";
+  const text = "수치 목표 3건 가운데 2건을 달성했습니다. 1건은 이루지 못했습니다.";
+  const told = refusedText(samples.allDone, OVERALL, { op: "edit", text }, reason);
+  expect(told).toBe(`${reason}\n글에 고치기 전 수치가 남아 있는지 확인해 주세요.`);
+});
+
+it("답 예시의 빈칸이 남았으면 보내지 못하게 하고 까닭을 적는다", () => {
+  const box = (answer: string) =>
+    renderToStaticMarkup(
+      <QuestionBox
+        data={samples.writing}
+        entryKey="성과 2"
+        label="이유는 무엇인가요?"
+        chips={{ default: [{ label: "이유", text: "가장 큰 이유는 …입니다." }] }}
+        draft={{ answer }}
+        tools={{} as never}
+        paused={false}
+      />,
+    );
+  const sendButton = (html: string) => html.match(/<button[^>]*>보내기/)![0];
+  const reason = "&#x27;…&#x27;을 실제 내용으로 바꾸면 보낼 수 있습니다.";
+  expect(sendButton(box("가장 큰 이유는 …입니다."))).toContain("disabled");
+  expect(box("가장 큰 이유는 …입니다.")).toContain(reason);
+  expect(sendButton(box("가장 큰 이유는 전표 지연입니다."))).not.toContain("disabled");
+  expect(box("가장 큰 이유는 전표 지연입니다.")).not.toContain(reason);
+  expect(box("")).toContain("답 예시");
+});
+
+describe("근거도 적은 글도 없는 역량을 한 번에 적지 않는다", () => {
+  const [first, second, third, ...rest] = COMPETENCIES;
+  const step = (data: Data, over: object = {}) => (
+    <CompetencyStep
+      data={data}
+      drafts={{}}
+      busy={false}
+      expired={false}
+      chips={{ self: { default: [] }, downward: { default: [] } }}
+      onDraft={nothing}
+      onCards={nothing}
+      onFinish={nothing}
+      send={async () => undefined}
+      {...over}
+    />
+  );
+  const label = (html: string) => html.match(/남은 역량 \d개 모두 적지 않기/)?.[0];
+
+  it("쓰던 글, 초안, 찾은 근거가 있는 역량은 건드리지 않는다", () => {
+    const send = vi.fn(async () => undefined);
+    const data = withEntries(recommend(samples.performancesDone, [second]), {
+      [first]: entry({ source: "w", body: "초안" }),
+    });
+    const drafts = { [third]: { answer: "적던 경험" } };
+    const drawn = draw(step(data, { send, drafts }));
+    drawn
+      .find(({ type, props }) => type === "button" && [props.children].flat().join("").startsWith("남은 역량"))!
+      .props.onClick();
+    expect(send.mock.lastCall!.at(0)).toEqual(rest.map((key) => ({ op: "leave", key })));
+  });
+
+  it("성과를 모두 정했고 둘 이상 남았을 때만 보인다", () => {
+    expect(label(renderToStaticMarkup(step(samples.performancesDone)))).toBe(
+      "남은 역량 7개 모두 적지 않기",
+    );
+    // 성과가 남았으면 아직 근거를 찾지 않았습니다.
+    expect(label(renderToStaticMarkup(step(samples.writing)))).toBeUndefined();
+    expect(label(renderToStaticMarkup(step(samples.allDone)))).toBeUndefined();
+    const one = Object.fromEntries(
+      COMPETENCIES.slice(1).map((name) => [name, entry({ status: "SKIPPED" })]),
+    );
+    expect(
+      label(renderToStaticMarkup(step(withEntries(samples.performancesDone, one)))),
+    ).toBeUndefined();
   });
 });
 

@@ -1291,6 +1291,13 @@ def test_overall_partial_until_all_items_confirmed_and_regenerated():
     s.run(O, "accept")
     assert s.r.entries[O].status == "CONFIRMED"
 
+    # AI 수정 제안을 적용해도 근거는 그대로이므로 다시 확정할 수 있습니다.
+    s.r.entries[O].proposal = o.body
+    s.run(O, "apply")
+    assert s.r.entries[O].status == "EDITING"
+    s.run(O, "accept")
+    assert s.r.entries[O].status == "CONFIRMED"
+
     # 미확정이던 항목을 확정하면 종합은 재검토, 반영 범위는 다시 만들 때까지 그대로
     s.run(P[1], "confirm")
     assert s.r.entries[O].status == "NEEDS_REVIEW"

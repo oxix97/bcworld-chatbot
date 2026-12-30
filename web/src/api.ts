@@ -159,6 +159,7 @@ export type Data = {
   role_change_allowed?: boolean;
   stage?: EvaluationStage;
   review: {
+    id?: string;
     user?: { role: string; evaluation_type?: EvaluationStage };
     entries: Record<string, Entry>;
     experiences: Record<string, Experience>;
@@ -219,6 +220,36 @@ export const joinNotice = (...parts: (string | undefined)[]) =>
   parts.filter(Boolean).join(" ");
 export class SessionExpired extends Error {}
 export class RequestPending extends Error {}
+const EXPIRED =
+  "웹 세션이 만료됐습니다. 새로고침하거나 새 리뷰를 시작하기 전에 화면에 남은 작성 내용을 복사하세요.";
+
+let sentAt = Date.now();
+let triedAt = 0;
+let reviewId: string | undefined;
+// 마지막으로 성공한 요청을 보낸 때입니다. 서버는 이때부터 1시간을 셉니다.
+export const lastSent = () => sentAt;
+// 성공했는지와 상관없이 마지막으로 요청을 보낸 때입니다.
+export const lastTried = () => triedAt;
+// 시간만 늘립니다. 늦게 온 응답이 화면을 되돌리지 않게 내용은 돌려주지 않습니다.
+export async function extend(key: string): Promise<void> {
+  const before = sentAt;
+  const at = (triedAt = Date.now());
+  const res = await fetch("/api/review", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key, op: "extend" }),
+  });
+  const data = await res.json().catch(() => null);
+  // 그사이 다른 요청이 성공했으면 이 답은 옛것입니다. 새로 시작한 리뷰를 만료로 잠그지 않습니다.
+  if (sentAt !== before) return;
+  const id = res.ok && data?.review?.id;
+  // 다른 탭이 새 리뷰를 열었으면 여기서 쓰던 리뷰는 이미 없습니다.
+  if ((id && id !== reviewId) || res.headers.get("X-Review-Expired") === "1")
+    throw new SessionExpired(EXPIRED);
+  // 409는 처리 중인 다른 요청이 이미 시간을 늘렸다는 뜻입니다. 본문이 깨진 답은 믿지 않습니다.
+  if (!id && res.status !== 409) throw Error("시간을 늘리지 못했습니다.");
+  sentAt = at;
+}
 
 export async function request(method = "GET", body?: object): Promise<Data> {
   return timed(body, () => send(method, body));
@@ -235,6 +266,7 @@ async function send(method: string, body?: object): Promise<Data> {
       examples: demoExamplesFor(previewStage),
     } as unknown as Data;
   }
+  const at = (triedAt = Date.now());
   const res = await fetch("/api/review", {
     method,
     headers: { "Content-Type": "application/json" },
@@ -248,9 +280,7 @@ async function send(method: string, body?: object): Promise<Data> {
   });
   const data = await res.json().catch(() => null);
   if (res.headers.get("X-Review-Expired") === "1")
-    throw new SessionExpired(
-      "웹 세션이 만료됐습니다. 새로고침하거나 새 리뷰를 시작하기 전에 화면에 남은 작성 내용을 복사하세요.",
-    );
+    throw new SessionExpired(EXPIRED);
   if (res.status === 429)
     throw Error("현재 요청이 많습니다. 잠시 후 다시 시도하세요.");
   if (
@@ -269,6 +299,8 @@ async function send(method: string, body?: object): Promise<Data> {
         ? "리뷰를 불러오지 못했습니다. 잠시 후 새로고침하세요."
         : "서버 응답을 확인하지 못했습니다. 작성 내용을 복사하고 처리 여부를 확인한 뒤 다시 시도하세요.",
     );
+  sentAt = at;
+  reviewId = data.review.id;
   const stage: EvaluationStage | undefined =
     data.stage ?? data.review.user?.evaluation_type;
   return { ...data, examples: demoExamplesFor(stage) };

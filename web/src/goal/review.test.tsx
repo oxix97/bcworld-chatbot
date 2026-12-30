@@ -246,14 +246,14 @@ it("모두 적지 않음이어도 돌아가는 버튼이 있다", () => {
   const html = renderToStaticMarkup(
     <FinishStep {...shared} data={data} drafts={{}} onDraft={nothing} onGo={nothing} />,
   );
-  expect(html.match(/성과로 가기/g)).toHaveLength(2);
-  expect(html.match(/역량으로 가기/g)).toHaveLength(7);
+  expect(html.match(/>성과로 가기</g)).toHaveLength(2);
+  expect(html.match(/>역량으로 가기</g)).toHaveLength(7);
 });
 
 // 12번
 it("하향에서는 피평가자의 업무와 확인한 일로 적는다", () => {
   expect(renderGoals(at(samples.empty, "하향 1차"))).toContain("피평가자가 맡은 업무 이름");
-  expect(askBeforeRemove("월 마감", "확인한 일")).toContain("확인한 일은 '어느 목표인지");
+  expect(askBeforeRemove("월 마감", "확인한 일")).toContain("확인한 일은 목표를 다시 골라야 합니다");
   expect(askBeforeSort("확인한 일")).toContain("확인한 일이 새 글로");
 });
 

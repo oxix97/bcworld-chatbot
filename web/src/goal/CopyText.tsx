@@ -11,7 +11,7 @@ export async function copyText(text: string): Promise<boolean> {
 export function CopyFallback({ text, rows }: { text: string; rows: number }) {
   return (
     <label className="goal-field">
-      <span className="goal-warning">
+      <span className="goal-warning" role="alert">
         복사하지 못했습니다. 아래 글을 골라 직접 복사해 주세요.
       </span>
       <textarea
