@@ -95,7 +95,11 @@ export function FinishStep({
     Boolean(text) && copied.key === key && copied.text === text;
   const act = {
     make: () => void tools.command({ op: "overall" }),
-    confirm: () => void tools.command({ op: confirmOp(data, OVERALL) }),
+    confirm: () =>
+      void tools.command(
+        { op: confirmOp(data, OVERALL) },
+        tools.fixOnRefusal(overall.body),
+      ),
     copy: () => void copy("", all),
   }[primary.act];
 

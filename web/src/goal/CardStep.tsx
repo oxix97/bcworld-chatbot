@@ -16,7 +16,7 @@ import {
   type Chips,
   type EntryDraft,
 } from "./EntryParts";
-import { GoalForm, GoalGuess, PasteField, type Send } from "./GoalsStep";
+import { GoalForm, GoalGuess, PasteField, type Refuse, type Send } from "./GoalsStep";
 import {
   actualGuessText,
   addLine,
@@ -67,7 +67,7 @@ export function CardStep({
   onOpen: (key: string) => void;
   onRetry: () => void;
   // 이 카드를 끝내는 명령입니다. 성공하면 다음 카드로 갑니다.
-  onSettle: (body: object) => void;
+  onSettle: (body: object, refuse?: Refuse) => void;
   onNext: () => void;
   onLines: () => void;
   send: Send;
@@ -143,7 +143,7 @@ export function CardStep({
     return {
       label: button.label,
       disabled: button.disabled || dirty || noWork,
-      act: () => onSettle({ op: button.op }),
+      act: () => onSettle({ op: button.op }, tools.fixOnRefusal(item.body)),
     };
   }
   const primary = primaryButton();

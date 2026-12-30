@@ -78,6 +78,12 @@ export const goneNotice = (data: Data, had: boolean) =>
 // 같은 안내가 거듭 오면 한 번만 보여 줍니다.
 export const addNotice = (now: string, text?: string) =>
   text && now.includes(text) ? now : joinNotice(now, text);
+// 실적을 고친 뒤 내 글에 옛 수가 남으면 서버가 이 까닭으로 거절합니다.
+export const refusedText = (op: string | undefined, reason: string): string =>
+  ["confirm", "accept", "confirm_all", "edit"].includes(op ?? "") &&
+  reason.includes("수치의 항목과 기간을 입력한 근거 그대로")
+    ? `${reason}\n글에 고치기 전 수치가 남아 있는지 확인해 주세요.`
+    : reason;
 
 // 새로고침했을 때 돌아갈 단계입니다.
 export function stepOf(data: Data): Step {

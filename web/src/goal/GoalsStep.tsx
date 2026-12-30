@@ -470,6 +470,7 @@ export function GoalsStep({
   goalsOnly,
   drafts,
   unsent,
+  onSorted,
   busy,
   expired,
   onDraft,
@@ -482,6 +483,8 @@ export function GoalsStep({
   drafts: Drafts;
   // 이 목표의 카드에 보내지 않은 글이 있는지입니다.
   unsent: (goalId: string) => boolean;
+  // 지워진다고 안내한 카드들입니다. 거기에 적던 글을 비웁니다.
+  onSorted: (goalIds: string[]) => void;
   busy: boolean;
   expired: boolean;
   onDraft: (changed: Partial<Drafts>) => void;
@@ -549,13 +552,11 @@ export function GoalsStep({
       drafts.goals,
       goalsOnly ? "" : drafts.work.trim() ? drafts.work : sorted,
     );
-    if (
+    const places = [OFF_GOAL, ...goals.map(({ id }) => id)];
+    const drops =
       commands.some(({ op }) => op === "sort") &&
-      (sortReplacesText(data) ||
-        [OFF_GOAL, ...goals.map(({ id }) => id)].some(unsent)) &&
-      !confirm(askBeforeSort(work))
-    )
-      return;
+      (sortReplacesText(data) || places.some(unsent));
+    if (drops && !confirm(askBeforeSort(work))) return;
     // 성공한 칸만 비우고 접습니다. 실패한 칸의 글은 그대로 둡니다.
     await send(commands, ({ op }) => {
       if (op === "goals_read") {
@@ -564,6 +565,7 @@ export function GoalsStep({
       } else {
         onDraft({ work: "" });
         repeat(false);
+        if (drops) onSorted(places);
       }
     });
   }

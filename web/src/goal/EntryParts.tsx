@@ -2,7 +2,13 @@
 import { useState } from "react";
 import grades from "../../../data/grades.json";
 import { resultCanLead, type Data, type Goal } from "../api";
-import { PasteField, type Body, type Drafts, type Send } from "./GoalsStep";
+import {
+  PasteField,
+  type Body,
+  type Drafts,
+  type Refuse,
+  type Send,
+} from "./GoalsStep";
 import {
   answered,
   askedTopic,
@@ -134,6 +140,14 @@ export function losesText(
   );
 }
 
+// 서버가 거절하면 까닭은 화면 위에 두고, 바로 고치도록 지금 글로 고치는 칸을 엽니다.
+export const fixOnRefusal =
+  (body: string, onDraft: ChangeDraft): Refuse =>
+  () => {
+    onDraft((now) => ({ ...now, body: now.body ?? body }));
+    return false;
+  };
+
 // 고치던 글이 지금 글과 다릅니다.
 export const isUnsaved = (data: Data, key: string, draft: EntryDraft = {}) =>
   draft.body !== undefined && draft.body !== data.review.entries[key].body;
@@ -146,8 +160,9 @@ export function entryTools(
 ) {
   return {
     write: (changed: EntryDraft) => onDraft((now) => ({ ...now, ...changed })),
-    command: (body: object) => send([body], undefined, key),
-    keepEditing: (body: string) => onDraft((now) => ({ ...now, body: now.body ?? body })),
+    command: (body: object, refuse?: Refuse) =>
+      send([body], undefined, key, refuse),
+    fixOnRefusal: (body: string) => fixOnRefusal(body, onDraft),
     // 보낸 글만 비웁니다. 기다리는 동안 더 적었거나 실패했으면 그대로 둡니다.
     async submit(
       field: "answer" | "work" | "actual" | "body",
@@ -384,9 +399,10 @@ export function DraftText({
               return;
             }
             // 확정한 뒤 바뀐 글이면 서버가 keep을 받지 않습니다. 지금 글을 그대로 다시 씁니다.
-            // 근거에서 바뀐 수가 글에 남아 있으면 거절되므로 고칠 칸을 엽니다.
-            if (!(await tools.command({ op: "edit", text: item.body })))
-              tools.keepEditing(item.body);
+            await tools.command(
+              { op: "edit", text: item.body },
+              tools.fixOnRefusal(item.body),
+            );
           }}
         />
       )}

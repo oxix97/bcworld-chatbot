@@ -3,6 +3,7 @@ import type { Data } from "../api";
 import {
   DraftText,
   entryTools,
+  fixOnRefusal,
   FixButtons,
   GRADE_NOTE_ID,
   GradeSelect,
@@ -125,7 +126,12 @@ function Competency({
               typed ||
               !confirmable(data).includes(name)
             }
-            onClick={() => void tools.command({ op: confirmOp(data, name) })}
+            onClick={() =>
+              void tools.command(
+                { op: confirmOp(data, name) },
+                tools.fixOnRefusal(item.body),
+              )
+            }
           >
             이 역량만 확정
           </button>
@@ -269,6 +275,14 @@ export function CompetencyStep({
       [{ op: "confirm_all", text: drafted.join("\n") }],
       undefined,
       ALL_COMPETENCIES,
+      (reason) => {
+        // 서버는 거절한 역량의 이름을 까닭 앞에 붙입니다.
+        const key = drafted.find((name) => reason.startsWith(`${name}: `));
+        if (!key) return false;
+        return fixOnRefusal(data.review.entries[key].body, (change) =>
+          onDraft(key, change),
+        )(reason);
+      },
     );
     if (done && settledAll(done, names)) onFinish(true);
   }

@@ -99,6 +99,7 @@
   z-index: 1;
   max-height: 40dvh;
   overflow: auto;
+  white-space: pre-line;
 }
 .goal-choices {
   display: flex;

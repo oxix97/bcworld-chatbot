@@ -30,6 +30,7 @@ import {
   isSettled,
   nextCard,
   reachable,
+  refusedText,
   LIST_KEY,
   startCommands,
   started,
@@ -196,7 +197,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
       }
       const refuse = err instanceof SessionExpired ? undefined : answer?.refuse;
       const reason = (err as Error).message;
-      if (!refuse?.(reason)) tell(reason);
+      const { op } = job.body as { op?: string };
+      if (!refuse?.(reason)) tell(refusedText(op, reason));
       answer?.done();
     }
   }
@@ -409,6 +411,9 @@ export function GoalApp({ chips }: { chips: Chips }) {
             goalsOnly={goalsOnly}
             drafts={drafts}
             unsent={(goalId) => hasUnsent(writing, goalId)}
+            onSorted={(ids) =>
+              ids.forEach((id) => changeDraft(id, ({ goal }) => ({ goal })))
+            }
             busy={busy}
             expired={expired}
             onDraft={(changed) => draft((now) => ({ ...now, ...changed }))}
@@ -435,8 +440,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
               fail((map) => map.delete(cardKey));
               refill();
             }}
-            onSettle={async (body) => {
-              const done = await send([body], undefined, cardKey);
+            onSettle={async (body, refuse) => {
+              const done = await send([body], undefined, cardKey, refuse);
               // 기다리는 동안 다른 카드로 옮겼으면 그대로 둡니다.
               if (done && now.current.opened === cardId) next(true);
             }}
