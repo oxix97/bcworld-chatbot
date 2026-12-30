@@ -668,9 +668,15 @@ def written_actual(x, text: str) -> str:
     return x.actual if unit in ("", token(x.unit) or goal[1]) else x.actual + unit
 
 
+def typed_actual(x) -> str:
+    """실적 칸에 직접 적거나 고른 실적입니다. 줄에 없는 수치도 근거가 되게 합니다(#306)."""
+    typed = x.actual_by_user and x.actual and not x.actual_guessed
+    return f"실적은 {x.actual}{x.unit}입니다." if typed else ""
+
+
 def written_text(x) -> str:
     """업무 하나에 대해 사용자가 적은 글입니다. 앱이 만든 목표·실적 문장은 넣지 않습니다(#306)."""
-    return "\n".join(filter(None, (*x.said, *x.unread, x.contribution)))
+    return "\n".join(filter(None, (*x.said, typed_actual(x), *x.unread, x.contribution)))
 
 
 def user_text(x) -> str:

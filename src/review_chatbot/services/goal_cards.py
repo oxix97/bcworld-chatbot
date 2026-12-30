@@ -5,10 +5,18 @@ ReviewService.run이 되돌릴 수 있게 복사한 리뷰를 넘깁니다. 실�
 from __future__ import annotations
 
 from collections import Counter
+from decimal import Decimal
 from typing import TYPE_CHECKING, cast
 
 from ..ai.config import ProviderError
-from ..ai.goal_reading import goal_lines, parse_copied, read_cell, read_goal
+from ..ai.goal_reading import (
+    goal_lines,
+    goal_text,
+    parse_copied,
+    read_cell,
+    read_goal,
+    read_typed,
+)
 from ..ai.goal_sections import goal_key, memo_unit, work_parts
 from ..domain.models import (
     ASK_PLACE,
@@ -28,13 +36,23 @@ from ..domain.models import (
 )
 from ..policies import goal_items, safety, shortfall
 from ..policies.ai_grounding import FactError
+from ..policies.questions import (
+    achievement_rate,
+    is_shortfall,
+    outcome,
+    shortfall_values,
+)
 
 if TYPE_CHECKING:
     from .review import ReviewService
 
-OPS = ("goals_read", "goals", "sort", "lines", "leave", "reopen", "confirm_all")
+OPS = ("goals_read", "goals", "sort", "lines", "leave", "reopen", "confirm_all", "actual")
 READ_WITHOUT_AI = "AI로 읽지 못해 간단히 나눴습니다. 칸을 확인해 주세요."
 NOT_SORTED = "AI로 나누지 못했습니다. 한 일마다 목표를 골라 주세요."
+NOT_REPLACED = "실적은 고쳤지만 한 일에 적은 수치는 바꾸지 못했습니다. 다르면 한 일도 고쳐 주세요."
+CLAIM_NOTE = (
+    "'목표 달성'이라고 적으셨는데 수치로는 미달입니다. 목표나 실적이 맞는지 확인해 주세요."
+)
 # 카드 분석 때 외부로 보내는 글입니다. 메모(3,000자)를 붙여넣고 줄을 더 적기에 넉넉한 길이입니다.
 LINES_TEXT_MAX = 10_000
 GOAL_CELLS = ("text", "name", "baseline", "target", "unit", "due")
@@ -64,6 +82,8 @@ def run(
         reopen(s, k)
     elif op == "confirm_all":
         confirm_all(s, text.splitlines())
+    elif op == "actual":
+        set_actual(s, k, text)
 
 
 def _notify(s: ReviewService, notice: str) -> None:
@@ -174,14 +194,24 @@ def _replace_goals(s: ReviewService, goals: list[Goal]) -> None:
 
 def _judge_again(s: ReviewService, goal: Goal) -> None:
     """목표값이나 방향을 고친 성과의 문장을 다시 만듭니다. AI는 부르지 않습니다."""
-    x = _work_of(s, goal.id)
+    k, x = _card_of(s, goal.id)
     before = x.model_copy()
     _fill_goal(x, goal)
-    if x.analysis and (
-        (x.unit, x.goal_kind) != (before.unit, before.goal_kind) or not (x.goal and x.actual)
-    ):
+    changed = (x.unit, x.goal_kind) != (before.unit, before.goal_kind)
+    if x.analysis and (changed or not (x.goal and x.actual)):
         # 단위나 종류가 달라지면 저장해 둔 실적 후보에서 다시 고릅니다.
         goal_items.fill_actual(before, x)
+    elif changed and not x.actual_by_user:
+        x.actual, x.actual_guessed, x.short_number = "", False, 0
+    if changed and x.actual_by_user and x.actual:
+        # 옛 단위로 적은 값이라 새 단위로도 맞는지 묻습니다.
+        x.actual_guessed = True
+    _write_judgement(s, x, before)
+    s.ask_next(k)
+
+
+def _write_judgement(s: ReviewService, x: Experience, before: Experience) -> None:
+    """판정이 바뀐 성과의 문장을 다시 만듭니다. AI는 부르지 않습니다."""
     if shortfall.goal_actual_sentence(before) == shortfall.goal_actual_sentence(x) and (
         goal_items.may_claim(before) == goal_items.may_claim(x)
     ):
@@ -218,8 +248,7 @@ def sort_work(s: ReviewService, text: str) -> None:
     parts = work_parts(text, places)
     if not parts:
         raise ValueError("정리할 실적 메모를 입력하세요.")
-    if any(len(part.text) > LINE_TEXT_MAX for part in parts):
-        raise ValueError(f"한 줄은 {LINE_TEXT_MAX:,}자까지 적을 수 있습니다. 줄을 나눠 적어 주세요.")
+    _check_line_length([part.text for part in parts])
 
     # 목록에 없는 목표를 적은 순서대로 모읍니다.
     named = {
@@ -279,6 +308,11 @@ def _ask_places(s: ReviewService, goals: list[Goal], lines: list[WorkLine]) -> N
             lines[answer.number - 1].place = places.get(answer.goal, ASK_PLACE)
 
 
+def _check_line_length(texts: list[str]) -> None:
+    if any(len(text) > LINE_TEXT_MAX for text in texts):
+        raise ValueError(f"한 줄은 {LINE_TEXT_MAX:,}자까지 적을 수 있습니다. 줄을 나눠 적어 주세요.")
+
+
 def _check_length(lines: list[WorkLine]) -> None:
     if sum(len(line.text) for line in lines) > LINES_TEXT_MAX:
         raise ValueError(f"한 일은 모두 합쳐 {LINES_TEXT_MAX:,}자까지 적을 수 있습니다.")
@@ -314,13 +348,23 @@ def set_lines(s: ReviewService, lines: list[WorkLine]) -> None:
     sync(s)
 
 
+def lines_with_answer(s: ReviewService, k: str, text: str) -> list[WorkLine] | None:
+    """줄이 없는 카드에 답한 말은 한 일이므로 줄로 더한 목록입니다. 다른 성과의 답이면 없습니다."""
+    x = s.r.experiences.get(s.r.entries[k].source)
+    if k not in s.r.slots or not x or not x.goal_id or x.memo_units:
+        return None
+    texts = [line.strip() for line in text.splitlines() if line.strip()]
+    _check_line_length(texts)
+    return [*s.r.lines, *(WorkLine(text=line, place=x.goal_id) for line in texts)]
+
+
 # 성과 칸
 
 
-def _work_of(s: ReviewService, owner: str) -> Experience:
-    """목표의 카드가 쓰는 업무입니다."""
-    entries = (cast(Performance, s.r.entries[k]) for k in s.r.slots)
-    return s.r.experiences[next(e.source for e in entries if e.goal_id == owner)]
+def _card_of(s: ReviewService, owner: str) -> tuple[str, Experience]:
+    """목표의 성과 이름과 업무입니다."""
+    k = next(k for k in s.r.slots if cast(Performance, s.r.entries[k]).goal_id == owner)
+    return k, s.r.experiences[s.r.entries[k].source]
 
 
 def _new_work(s: ReviewService, owner: str) -> Experience:
@@ -407,9 +451,20 @@ def _put_lines(
         x.short_number = texts.index(quote) + 1 if quote in texts else 0
         if not x.short_number:
             x.actual, x.actual_guessed = "", False
+    if not x.actual:
+        x.actual_by_user = False
     x.memo_units = [memo_unit(text) for text in texts]
     x.said = [*(said.get(text, text) for text in texts), periods, *answers] if texts else answers
     x.source_quote = "\n".join(texts)
+    if s.ai.uses_user_text:
+        _fill_goal(x, goal)
+        if not goal:
+            x.title = cast(Performance, entry).title = ""
+    _read_again(s, k, x)
+
+
+def _read_again(s: ReviewService, k: str, x: Experience) -> None:
+    """줄에서 읽은 것을 비워 다시 분석하게 합니다. 앞의 답은 남깁니다."""
     if x.analysis and not s.ai.uses_user_text:
         # Mock은 이유로 받은 답을 칸에만 남기므로 줄에서 옮긴 칸만 지웁니다.
         for cell in goal_items.WORK_CELLS:
@@ -420,12 +475,10 @@ def _put_lines(
         for cell in goal_items.READ_CELLS:
             setattr(x, cell, "")
         x.empty_response = x.conflict = False
-        _fill_goal(x, goal)
-        if not goal:
-            x.title = cast(Performance, entry).title = ""
     s._recheck(x)
     if not x.conflict:
         s.render(k, x)
+    s.ask_next(k)
 
 
 def _release(s: ReviewService, k: str) -> None:
@@ -435,6 +488,157 @@ def _release(s: ReviewService, k: str) -> None:
             # 확정하지 않은 글은 종합에 쓰지 않았습니다.
             if s.r.entries[key].status == "CONFIRMED":
                 s.invalidate(key)
+
+
+# 실적과 카드
+
+
+def set_actual(s: ReviewService, k: str, value: str) -> None:
+    """실적을 고치거나 후보를 고릅니다. 줄의 옛 수치를 바꿨을 때만 다시 분석합니다."""
+    e = s.r.entries[k]
+    x = s.r.experiences.get(e.source)
+    if k not in s.r.slots or not x or not (x.goal_id and x.goal and x.memo_units):
+        raise ValueError("목표값과 한 일이 있는 성과에만 실적을 적을 수 있습니다.")
+    number = read_typed(_screened(s, value), x.unit) if value.strip() else ""
+    if number is None:
+        unit = f" 단위는 {x.unit}입니다." if x.unit else ""
+        raise ValueError(f"실적에는 숫자만 적어 주세요.{unit}")
+    before = x.model_copy()
+    # 보이는 값과 같으면 확인이나 고르기이므로 줄을 바꾸지 않습니다.
+    seen = [v for v in (x.actual, *goal_items.choices(x)) if v and number and _same(v, number)]
+    replaced = not seen and bool(number) and _replace_actual(s, x, number)
+    if seen:
+        number = seen[0]
+        if number != x.actual:
+            x.short_number = next((n for n, r in goal_items.candidates(x) if r.value == number), 0)
+    elif not replaced:
+        if number and x.short_number and len(goal_items.candidates(x)) < 2:
+            _notify(s, NOT_REPLACED)
+        x.short_number = 0
+    x.actual, x.actual_guessed, x.actual_by_user = number, False, True
+    if e.status == "SKIPPED":
+        e.status = "EDITING"
+    if replaced or x.conflict:
+        # 수치가 충돌한 카드는 적은 실적으로 다시 읽습니다.
+        x.conflict = False
+        _read_again(s, k, x)
+    else:
+        _write_judgement(s, x, before)
+        s.ask_next(k)
+
+
+def _same(value: str, other: str) -> bool:
+    return Decimal(value.replace(",", "")) == Decimal(other.replace(",", ""))
+
+
+def _replace_actual(s: ReviewService, x: Experience, number: str) -> bool:
+    """실적을 읽은 줄이나 답의 옛 수치를 바꿉니다. 후보가 여럿이면 어느 줄의 정정인지 몰라 그대로 둡니다."""
+    if not x.actual or len(goal_items.candidates(x)) > 1:
+        return False
+    n, units = x.short_number, len(x.memo_units)
+    places = [n - 1] if n else range(units + 1, len(x.said))
+    said = [goal_items.renumbered(x, t, number) if i in places else t for i, t in enumerate(x.said)]
+    if said == x.said:
+        return False
+    x.said = said
+    if n:
+        line = [line for line in s.r.lines if line.place == x.goal_id][n - 1]
+        line.text = goal_items.renumbered(x, line.text, number)
+        x.memo_units[n - 1] = memo_unit(line.text)
+        x.source_quote = "\n".join(unit.quote for unit in x.memo_units)
+    return True
+
+
+def _gap(x: Experience) -> tuple[str, str]:
+    """미달한 카드의 차이와 어느 쪽인지입니다('0.5시간', '많'). 차이가 없으면 비어 있습니다."""
+    goal, actual, unit = cast(tuple[float, float, str], shortfall_values(x))
+    gap = Decimal(str(actual)) - Decimal(str(goal))
+    if not gap:
+        return "", ""
+    # 비율끼리의 차이는 %p입니다.
+    unit = "%p" if unit == "%" else unit
+    return f"{abs(gap).normalize():,f}{unit}", "많" if gap > 0 else "적"
+
+
+def question(x: Experience, gap: str, *, downward: bool) -> str:
+    """목표와 실적을 짚어 이유와 계획을 묻는 문장입니다. 다른 질문이면 비어 있습니다."""
+    if gap not in ("원인", "계획") or not is_shortfall(x):
+        return ""
+    target, actual = shortfall.card_values(x)
+    if gap == "계획":
+        target += "을" if target[-1] in "상만" else "를"
+        if downward:
+            return f"다음에 {target} 맞추려고 피평가자가 밝힌 계획은 무엇인가요?"
+        return f"다음에 {target} 맞추려면 무엇을 바꾸실 계획인가요?"
+    difference, side = _gap(x)
+    missed = "목표를 이루지 못한"
+    if difference:
+        missed = f"목표보다 {difference} {'많았던' if side == '많' else '적었던'}"
+    ask = "이유로 확인하신 사실은" if downward else "이유는"
+    who = "피평가자의 실적이 " if downward else ""
+    return f"목표는 {target}인데 실적은 {actual}입니다. {who}{missed} {ask} 무엇인가요?"
+
+
+def _gap_text(x: Experience) -> str:
+    judged = outcome(x)
+    if judged != "미달":
+        return "목표를 이뤘습니다" if judged else ""
+    difference, side = _gap(x)
+    if not difference:
+        return "목표값과 같아 목표를 이루지 못했습니다"
+    return f"목표보다 {difference} {side}습니다"
+
+
+def _rate_text(x: Experience) -> str:
+    """낮을수록 좋은 목표의 달성률은 사람마다 계산이 달라 보여 주지 않습니다."""
+    rate = achievement_rate(x)
+    if not rate or x.direction not in ("이상", "초과") or not rate["goal"]:
+        return ""
+    # 반올림한 100%가 미달과 함께 나오지 않게 합니다.
+    value = min(rate["rate"], 99.9) if rate["shortfall"] and x.direction == "이상" else rate["rate"]
+    return f"달성률 {Decimal(str(value)).normalize():,f}%"
+
+
+def _notes(x: Experience) -> list[str]:
+    notes = []
+    if goals := goal_items.other_goals(x):
+        notes.append(f"메모에는 목표가 {shortfall.with_josa(', '.join(goals))} 적혀 있습니다")
+    if x.claim_dropped and is_shortfall(x):
+        notes.append(CLAIM_NOTE)
+    return notes
+
+
+def cards(s: ReviewService) -> dict[str, dict]:
+    """화면이 받는 성과별 카드입니다. 칸은 web/src/api.ts의 Card와 같습니다."""
+    goals = {goal.id: goal for goal in s.r.goals}
+    found = {}
+    for k in s.r.slots:
+        x = s.r.experiences.get(s.r.entries[k].source)
+        if not x or not x.goal_id:
+            continue
+        goal = goals.get(x.goal_id)
+        # 목표값이 없으면 견줄 실적도 없습니다.
+        actual = x.actual if x.goal else ""
+        lines = [line for line in s.r.lines if line.place == x.goal_id]
+        views = goal_items.view(x, downward=s.downward)
+        found[k] = {
+            "goal_id": x.goal_id,
+            "goal_text": goal_text(goal) if goal else "",
+            "outcome": outcome(x),
+            "gap_text": _gap_text(x),
+            "rate_text": _rate_text(x),
+            "actual": actual,
+            "unit": x.unit,
+            "actual_guessed": bool(actual) and x.actual_guessed,
+            "needs_actual": bool(x.goal) and not actual,
+            "actual_hint": goal_items.actual_hint(x),
+            "choices": [
+                {"value": value, "label": label} for value, label in goal_items.choices(x).items()
+            ],
+            "notes": _notes(x),
+            "lines": [{"id": line.id, **v} for line, v in zip(lines, views, strict=True)],
+        }
+    return found
 
 
 # 적지 않음과 한 번에 확정

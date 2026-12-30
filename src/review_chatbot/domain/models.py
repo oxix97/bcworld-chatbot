@@ -175,6 +175,8 @@ class Turn(Model):
     message: str
     action: Action
     reply: str
+    # 물은 항목입니다(asked의 값). 판정이 바뀌어 질문을 거둘 때 씁니다(#306).
+    gap: str = Field(default="", exclude=True)
 
 
 class Entry(Model):

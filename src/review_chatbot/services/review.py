@@ -86,6 +86,7 @@ PASTE_MESSAGE = "목표를 적은 리뷰에서는 쓸 수 없는 기능입니다
 WRITING_OPS = ("chat", "link", "new", "skip", "edit", "apply", "revise")
 # 사용자가 글을 적어 보내는 요청입니다.
 SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution", "revise")
+DRAFT_REPLY = "확인된 내용만 검토해 주세요."
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
 TITLE_GUIDE = (
     "피평가자가 한 일이면 ‘피평가자가’로 적어 주세요."
@@ -160,6 +161,9 @@ def confirm_facts(x, *, downward=False):
 def has_performance_evidence(x) -> bool:
     if x.goal_id and x.items:
         return goal_items.has_text(x)
+    if x.goal_id and x.memo_units and not x.analysis:
+        # 다시 분석할 카드의 앱 문장만 초안으로 보여 주지 않습니다(#306).
+        return bool(x.action)
     # 붙여넣기 메모의 목표 미달 줄은 목표·실적 절을 본인 행동에 넣지 않으므로(#152) 메모 원문에서
     # 확인한 목표·실적만으로도 성과 초안을 만듭니다. 대화 경로(원문 없음)는 지금처럼 원인·대응·계획을 기다립니다.
     # 결과만 적은 붙여넣기 줄은 결과 문장 초안을 보여 주고 본인 행동은 계속 묻습니다(#156).
@@ -266,6 +270,9 @@ class ReviewService:
         e = self.r.entries[k]
         x = self.r.experiences.get(e.source)
         if not x or k == O or e.status == "CONFIRMED":
+            return 0
+        if self._is_card(x) and not x.analysis:
+            # 분석하기 전에는 무엇을 물을지 모릅니다(#306).
             return 0
         return evidence_policy.remaining_questions(
             x,
@@ -410,6 +417,12 @@ class ReviewService:
 
     def run(self, k, op="chat", text="", source="", *, goals=None, lines=None):
         self.notice = ""
+        if (
+            op == "chat"
+            and chat_intent(self.r.entries[k], text) == "chat"
+            and (added := goal_cards.lines_with_answer(self, k, text))
+        ):
+            op, lines = "lines", added
         if op in goal_cards.OPS:
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             goal_cards.run(work, k, op, text, goals, lines)
@@ -1045,6 +1058,8 @@ class ReviewService:
         for key in used:
             self.invalidate(key)
         if x.conflict:
+            if self._is_card(x):
+                self.ask_next(k)
             reply = CONFLICT_REPLY
             if x.id != self.r.entries[k].source:
                 self.render(k, x)
@@ -1061,6 +1076,8 @@ class ReviewService:
         x.revision += 1
         for key in used:
             self.render(key, x)
+        if self._is_card(x):
+            self.ask_next(k)
 
     def _assign_import(self, target_slot: str, exp_id: str) -> None:
         if target_slot not in IMPORT_SLOTS:
@@ -1591,6 +1608,8 @@ class ReviewService:
                     self._validate(x, text, basis, **checks)
 
             if op in ("confirm", "accept"):
+                if k in self.r.slots and self._is_card(x) and not (x.analysis or e.edited):
+                    raise ValueError("분석이 끝난 뒤 확정하세요.")
                 if e.quality == "EMPTY":
                     raise ValueError("근거를 먼저 추가하세요.")
                 if any(w.conflict for w in self.works(k)[1:]):
@@ -1802,7 +1821,7 @@ class ReviewService:
             x, k if k in C else None, self.ai.recommend_competencies(x)
         )
         action = "PARTIAL" if gap else "DRAFT"
-        reply = "확인된 내용만 검토해 주세요."
+        reply = DRAFT_REPLY
         # 목표 단위에서 이번에 비운 칸은 정정했다는 안내보다 먼저 다시 묻습니다(#289).
         emptied = x.memo_units and {
             "원인": before.cause, "대응": before.response, "계획": before.plan
@@ -1835,6 +1854,8 @@ class ReviewService:
             changed
             and gap not in C
             and not emptied
+            # 카드에서는 정정했다는 안내보다 다음 질문이 먼저입니다(#306).
+            and not x.goal_id
             and (
                 (
                     before.action
@@ -1870,9 +1891,7 @@ class ReviewService:
                 reply = self.ask_skill(gap, x, before.action)
             else:
                 x.asked = [*x.asked, gap]
-                reply = role_question(
-                    r.user.role, gap, t, e.turns, stage=r.user.evaluation_type
-                )
+                reply = self.gap_question(x, gap, t, e.turns)
         elif (
             not gap
             and op == "chat"
@@ -1884,13 +1903,11 @@ class ReviewService:
         ):
             x.asked = [*x.asked, "기여"]
             action = "ASK"
-            reply = role_question(
-                r.user.role, "기여", t, e.turns, stage=r.user.evaluation_type
-            )
+            reply = self.gap_question(x, "기여", t, e.turns)
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
-        # 충돌 안내의 예시 수치는 근거가 아닌 고정 문구라 대조하지 않습니다(#263).
-        if reply != CONFLICT_REPLY:
+        # 충돌 안내의 예시 수치(#263)와 카드의 질문에 넣은 목표값(#306)은 앱이 만든 문구라 대조하지 않습니다.
+        if reply != CONFLICT_REPLY and not (x.goal_id and action == "ASK"):
             self._validate(
                 x, reply, self._basis(x, experience_facts(x)), advice=True, **self.checks()
             )
@@ -1904,9 +1921,45 @@ class ReviewService:
                 }.get(op, op),
                 action=action,
                 reply=reply,
+                gap=x.asked[-1] if action == "ASK" else "",
             )
         )
         return action
+
+    def gap_question(self, x: Experience, gap: str, latest: str, turns: list[Turn]) -> str:
+        """빠진 항목 하나를 묻는 문장입니다. 목표 카드의 이유와 계획은 목표와 실적을 짚어 묻습니다(#306)."""
+        user = self.r.user
+        pointed = goal_cards.question(x, gap, downward=self.downward) if x.goal_id else ""
+        return pointed or role_question(
+            user.role, gap, latest, turns, stage=user.evaluation_type
+        )
+
+    def ask_next(self, k: str) -> None:
+        """목표 카드가 지금 물을 것 하나를 마지막 대화로 남깁니다(#306).
+
+        답하지 않은 질문은 판정이 바뀌면 거두거나 고쳐 쓰고, 거둔 질문은 세 번 한도에 세지 않습니다."""
+        e = self.r.entries[k]
+        x = self.r.experiences[e.source]
+        # 반영하지 못한 답 앞의 질문은 화면에 그대로 있습니다.
+        turn = next((t for t in reversed(e.turns) if not t.reply.startswith(KEPT_REPLY)), None)
+        if turn and turn.action != "ASK":
+            turn = None
+        if turn:
+            x.asked = [item for item in x.asked if item != turn.gap]
+        gap = None
+        if x.analysis and not x.conflict:
+            gap = questions.missing(x, None, self.ai.recommend_competencies(x))
+            if not gap and turn and turn.gap == "기여" and not x.contribution:
+                gap = "기여"
+        if gap and gap not in x.asked and len(x.asked) < evidence_policy.MAX_QUESTIONS:
+            x.asked = [*x.asked, gap]
+            if not turn:
+                turn = Turn(message="업무 분석", action="ASK", reply="")
+                e.turns.append(turn)
+            turn.gap = gap
+            turn.reply = self.gap_question(x, gap, x.source_quote, e.turns)
+        elif turn:
+            turn.action, turn.gap, turn.reply = "DRAFT", "", DRAFT_REPLY
 
     def needs_question(self, k, x):
         return (

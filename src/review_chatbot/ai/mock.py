@@ -957,6 +957,7 @@ class MockAIClient:
         """목표 카드의 줄을 정중한 문장으로만 바꿔 정리합니다. 답은 마지막 줄에 잇습니다(#306)."""
         if not (x.goal_id and x.memo_units):
             return x
+        before = x.model_copy()
         downward = stage in DOWNWARD_STAGES
         units = len(x.memo_units)
         lines, answers = x.said[:units], [*filter(None, x.said[units + 1 :])]
@@ -969,7 +970,7 @@ class MockAIClient:
         ]
         x.actual_guessed = False
         # 실적을 읽은 줄인지에 따라 문장을 쓰는 칸이 다릅니다.
-        goal_items.fill_actual(x, x)
+        goal_items.fill_actual(before, x)
         x.items = [goal_items.own_words(x, n, downward=downward) for n in range(1, units + 1)]
         for answer in answers:
             goal_items.add_to_item(x.items[-1], goal_items.own_item(x, 0, answer, downward=downward))
@@ -988,13 +989,13 @@ class MockAIClient:
         x = self._read_answer(x, text, stage)
         # 목표는 목표 목록의 것만 씁니다(#306).
         kept = ["goal", "unit", "direction"]
-        if before.analysis:
+        if before.memo_units:
             kept += ["situation", "task", "team_action", "action", "result", "actual"]
         for cell in kept:
             setattr(x, cell, getattr(before, cell))
         reasons = ("cause", "response", "empty_response", "plan")
         if (
-            not before.analysis
+            not before.memo_units
             or x.conflict
             or any(getattr(x, cell) != getattr(before, cell) for cell in reasons)
         ):

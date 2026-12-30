@@ -209,6 +209,12 @@ def _in_unit(number: str, unit: str, goal_unit: str) -> str | None:
     return f"{value.normalize():,f}" if goal_unit else None
 
 
+def read_typed(value: str, goal_unit: str) -> str | None:
+    """실적 칸에 적은 글을 목표의 단위로 읽은 수입니다. 숫자 하나로 읽지 못하면 없습니다."""
+    cell = read_cell(value, goal_unit)
+    return _in_unit(*cell, goal_unit) if cell else None
+
+
 def _written_kind(q: Quantity, text: str) -> GoalKind:
     changed = _CHANGED_RE.match(text, q.end)
     if not changed:

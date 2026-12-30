@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .ai.config import ProviderError, Settings
+from .ai.goal_reading import copied_text
 from .ai.llm import create_client
 from .ai.providers import PROVIDERS
 from .domain.models import (
@@ -26,6 +27,7 @@ from .domain.models import (
     criteria,
 )
 from .examples import examples_for
+from .services import goal_cards
 from .services.review import ReviewService, RoleChangeLocked
 
 # 앱의 INFO 로그는 서버 화면에 나오지 않아 uvicorn의 로그로 남깁니다.
@@ -101,6 +103,7 @@ class Command(BaseModel):
         "leave",
         "reopen",
         "confirm_all",
+        "actual",
     ]
     text: str = Field(default="", max_length=3000)
     source: str = ""
@@ -168,6 +171,8 @@ def view(s, notice=""):
         "missing_items": {k: s.missing_items(k) for k in slots},
         "pending_analysis": s.pending_analysis(),
         "pending_works": s.pending_works(),
+        "goals_text": copied_text(s.r.goals),
+        "cards": goal_cards.cards(s),
     }
 
 
@@ -225,6 +230,7 @@ async def update(c: Command, req: Request, res: Response):
                 "goals_read",
                 "sort",
                 "confirm_all",
+                "actual",
             )
         )
         or (c.goals is not None) != (op == "goals")

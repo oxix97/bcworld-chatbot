@@ -27,6 +27,7 @@ from .ai_grounding import (
     all_missed,
     check_facts,
     quantities,
+    typed_actual,
     user_text,
     written_text,
 )
@@ -122,7 +123,7 @@ def short_source(x: Experience) -> str:
     """미달을 적은 원문과, 그 업무를 말한 답입니다. 다른 업무를 이뤘다는 답은 넣지 않습니다."""
     if not x.short_number:
         # 카드의 실적을 답에서 읽었거나 사용자가 직접 적었습니다(#306).
-        return _card_answers(x)
+        return "\n".join(filter(None, (_card_answers(x), typed_actual(x))))
     source = x.said[x.short_number - 1]
     return "\n".join((source, *(s for s in _answers(x) if _names(s) & _names(source))))
 
@@ -384,31 +385,20 @@ def fill_actual(before: Experience, x: Experience, heard: str = "") -> None:
     """AI가 실적으로 본 값이 원문에 있는지 확인하고, 하나로 정해질 때만 실적 칸에 넣습니다.
 
     앱이 확인하지 못한 값은 남기고 사용자에게 묻습니다. heard는 이번 답이고, 정정이 아니면 앞의 실적을 지우지 않습니다."""
-    if x.actual_by_user:
-        x.actual, x.actual_guessed, x.short_number = before.actual, False, before.short_number
-        return
     answers = _card_answers(x)
     if heard not in answers:
         answers = f"{answers}\n{heard}"
-    # 한 번 확인하지 못한 값은 사용자가 확인할 때까지 묻습니다.
-    unsure = x.actual_guessed
-    kept: list[tuple[ActualValue, Reading | None]] = []
-    for actual in x.actuals:
-        n = actual.number if 1 <= actual.number <= len(x.memo_units) else 0
-        for number, source in ((n, x.said[n - 1] if n else answers), (0, answers)):
-            if confirmed(actual.value, actual.unit, actual.quote, source) is not None:
-                reading = read_actual(actual, source, x.unit, x.goal_kind)
-                actual = actual.model_copy(update={"number": number})
-                kept.append((actual, reading if actual.kind == x.goal_kind else None))
-                break
-        else:
-            unsure = True
-    if any(r and not r.is_goal for _, r in kept) and any(r and r.is_goal for _, r in kept):
-        # 목표로 적은 수치를 함께 답했습니다.
-        kept = [(a, r) for a, r in kept if not (r and r.is_goal)]
-        unsure = True
+    kept = _readings(x, answers)
+    # 한 번 확인하지 못한 값은 사용자가 확인할 때까지 묻습니다. 버린 값이 있어도 묻습니다.
+    unsure = x.actual_guessed or len(kept) < len(x.actuals)
     x.actuals = [actual for actual, _ in kept]
     found = _distinct([(a.number, r) for a, r in kept if r])
+    if x.actual_by_user and not _CORRECTING.search(heard):
+        # 직접 적은 값은 바꾸지 않습니다. 다시 읽은 줄의 수치와 다르면 맞는지 묻습니다.
+        x.actual, x.short_number = before.actual, before.short_number
+        differs = not heard and x.actual and found and not _is_among(x.actual, found)
+        x.actual_guessed = before.actual_guessed or bool(differs)
+        return
     single = found[0] if len(found) == 1 and x.goal else None
 
     if heard and before.actual and _still_written(before, x, heard):
@@ -418,12 +408,101 @@ def fill_actual(before: Experience, x: Experience, heard: str = "") -> None:
             x.short_number = before.short_number
             return
         unsure = True
+    x.actual_by_user = False
     if single is None:
         x.actual, x.actual_guessed, x.short_number = "", False, 0
         return
     number, reading = single
     x.actual, x.short_number = reading.value, number
     x.actual_guessed = unsure or not reading.sure or reading.is_goal or _left_unread(x)
+
+
+def _readings(x: Experience, answers: str) -> list[tuple[ActualValue, Reading | None]]:
+    """원문에 있는 것을 확인한 실적입니다. 단위나 종류가 달라 목표와 견줄 수 없으면 Reading이 없습니다."""
+    kept: list[tuple[ActualValue, Reading | None]] = []
+    for actual in x.actuals:
+        n = actual.number if 1 <= actual.number <= len(x.memo_units) else 0
+        for number, source in ((n, x.said[n - 1] if n else answers), (0, answers)):
+            if confirmed(actual.value, actual.unit, actual.quote, source) is not None:
+                reading = read_actual(actual, source, x.unit, x.goal_kind)
+                actual = actual.model_copy(update={"number": number})
+                kept.append((actual, reading if actual.kind == x.goal_kind else None))
+                break
+    if any(r and not r.is_goal for _, r in kept):
+        # 목표로 적은 수치를 함께 답했습니다.
+        kept = [(a, r) for a, r in kept if not (r and r.is_goal)]
+    return kept
+
+
+def candidates(x: Experience) -> list[tuple[int, Reading]]:
+    """목표와 견줄 수 있는 실적 후보와 그 줄의 번호입니다. 답에서 읽었으면 0입니다."""
+    readings = _readings(x, _card_answers(x)) if x.goal else []
+    return _distinct([(a.number, r) for a, r in readings if r])
+
+
+def _total(found: list[tuple[int, Reading]]) -> Decimal:
+    return sum((quantities(r.value)[0].value for _, r in found), Decimal(0))
+
+
+def _is_among(value: str, found: list[tuple[int, Reading]]) -> bool:
+    """후보 하나나 합계와 같은 값인지 봅니다."""
+    number = quantities(value)[0].value
+    return number == _total(found) or any(number == quantities(r.value)[0].value for _, r in found)
+
+
+def choices(x: Experience) -> dict[str, str]:
+    """후보가 여럿일 때 사용자가 고를 {값: 보여 줄 말}입니다. 비율은 더하지 않습니다."""
+    found = candidates(x)
+    if len(found) < 2:
+        return {}
+    labels = {r.value: f"{r.value}{x.unit}" for _, r in found}
+    if "%" not in x.unit:
+        total = f"{_total(found).normalize():,f}"
+        labels.setdefault(total, f"합계 {total}{x.unit}")
+    return labels
+
+
+def actual_hint(x: Experience) -> str:
+    """실적 칸이 비었을 때 무엇을 적을지 알리는 말입니다."""
+    if not x.goal or x.actual or choices(x):
+        return ""
+    if x.goal_kind != "도달할 값":
+        return f"{x.goal_kind}을 적어 주세요"
+    if any(a.kind != x.goal_kind for a in x.actuals):
+        return "바뀐 양 말고 실제 값을 적어 주세요"
+    written = {f"{a.value}{a.unit}" for a in x.actuals if a.unit}
+    if len(written) != 1:
+        return ""
+    return (
+        f"한 일에는 {shortfall.with_josa(written.pop())} 적혀 있습니다."
+        f" {shortfall.with_josa(x.unit)} 적어 주세요."
+    )
+
+
+def other_goals(x: Experience) -> list[str]:
+    """줄에 목표로 적은, 목록과 다른 목표값입니다."""
+    goal = _cell(x.goal, x.unit)
+    found = [
+        sentence[q.start : q.end]
+        for text in x.said[: len(x.memo_units)]
+        for sentence in _sentences(text)
+        for q in _goals(sentence)
+        if goal and q.unit == goal[0].unit and q.value != goal[0].value
+    ]
+    return list(dict.fromkeys(found))
+
+
+def renumbered(x: Experience, text: str, number: str) -> str:
+    """글에 하나뿐인 지금의 실적을 새 수치로 바꾼 글입니다. 없거나 여럿이면 그대로입니다."""
+    plain, old = _plain(text), _cell(x.actual, x.unit)
+    found = [q for q in quantities(plain) if _has(q, old)]
+    if len(found) != 1:
+        return text
+    [q] = found
+    written, new = plain[q.start : q.end], number + (x.unit if q.unit else "")
+    if text.count(written) == 1:
+        return text.replace(written, new)
+    return plain[: q.start] + new + plain[q.end :]
 
 
 def _distinct(found: list[tuple[int, Reading]]) -> list[tuple[int, Reading]]:
@@ -840,7 +919,9 @@ def problems(x: Experience, *, downward: bool = False) -> list[str]:
                 reasons.append(f"원문 {n}번은 목표를 이뤘다는 말을 빼고 한 일만 적습니다.")
         elif count[n] > 1:
             reasons.append(f"원문 {n}번이 두 번 나왔습니다. 번호마다 하나만 씁니다.")
-    for n, values in missing_values(x, _written(x, texts)).items():
+    # 이룬 카드의 초안에는 이유를 쓰지 않으므로 이유로 읽은 답은 빠진 것이 아닙니다(#306).
+    unused = (x.cause, x.response, x.plan) if x.goal_id and not is_shortfall(x) else ()
+    for n, values in missing_values(x, "\n".join((_written(x, texts), *unused))).items():
         where = f"원문 {n}번의" if n else "답의"
         reasons += [f"{where} {value}이(가) 문장에 없습니다." for value in values]
     return reasons

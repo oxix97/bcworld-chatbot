@@ -198,7 +198,7 @@ def own_case(x):
     )
 
 
-def _with_josa(value: str) -> str:
+def with_josa(value: str) -> str:
     """'2.5시간으로', '3%로'처럼 받침에 맞는 조사를 붙입니다."""
     last = value[-1]
     coda = (ord(last) - ord("가")) % 28 if "가" <= last <= "힣" else 0
@@ -223,7 +223,7 @@ def goal_actual_sentence(x) -> str:
     if x.direction:
         return (
             f"{prefix}목표 {_number(x.goal)}{unit} {x.direction} 대비 실적은"
-            f" {_with_josa(_number(x.actual) + unit)} 목표에 미치지 못했습니다."
+            f" {with_josa(_number(x.actual) + unit)} 목표에 미치지 못했습니다."
         )
     return (
         f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
@@ -236,12 +236,16 @@ def _card_sentence(x) -> str:
     judged = outcome(x)
     if not judged:
         return ""
-    _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
+    target, actual = card_values(x)
     end = "목표를 달성했습니다." if judged == "이룸" else "목표에 미치지 못했습니다."
-    return (
-        f"목표 {_number(x.goal)}{unit} {x.direction}{CHANGE_WORDS[x.goal_kind]} 대비 실적은"
-        f" {_with_josa(_number(x.actual) + unit)} {end}"
-    )
+    return f"목표 {target} 대비 실적은 {with_josa(actual)} {end}"
+
+
+def card_values(x) -> tuple[str, str]:
+    """판정한 카드의 ('2시간 이하', '2.5시간')입니다."""
+    _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
+    target = f"{_number(x.goal)}{unit} {x.direction}{CHANGE_WORDS[x.goal_kind]}"
+    return target, _number(x.actual) + unit
 
 
 def downward_plan(sentence: str) -> str:
