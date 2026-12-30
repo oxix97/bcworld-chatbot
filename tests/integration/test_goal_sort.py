@@ -401,6 +401,7 @@ def test_pasting_again_starts_the_cards_over():
 def test_pasting_again_keeps_competencies_whole():
     s = with_goals(ReviewService(), *goals_of("재고 정리", "신청서 점검"))
     s.run(FIRST, text="제가 가상 공방 재고표에 새 도구를 처음 적용하고 변경 사항을 참여자에게 공유해 정리 시간이 줄었습니다.")
+    s.run(FIRST, "analyze")
     s.run(FIRST, "accept")
     s.run(SECOND, "leave")
     s.run(SHARING, "link", source=FIRST)
@@ -475,11 +476,27 @@ def test_mock_keeps_the_conversation_after_lines_change():
     assert quotes(s, FIRST) == ["교육 자료를 만듦"]
     s.run(FIRST, text="제가 가상 교육 자료를 만들었고 목표 40명 중 28명이 참여했습니다.")
     s.run(FIRST, text="원인은 홍보가 늦은 것이고, 대응으로 안내문을 보냈고, 앞으로 한 달 전에 알리겠습니다.")
-    x = work(s, FIRST)
-    body, action = s.r.entries[FIRST].body, x.action
-    assert body and x.actual == "28"
+    cells = ("actual", "cause")
+    told = work(s, FIRST).model_dump(include=cells)
+    assert told["actual"] == "28" and "홍보가 늦은" in told["cause"]
     s.run(FIRST, "lines", lines=[*s.r.lines, WorkLine(text="강의를 함", place=training.id)])
-    assert (s.r.entries[FIRST].body, work(s, FIRST).action, work(s, FIRST).actual) == (body, action, "28")
+    assert work(s, FIRST).model_dump(include=cells) == told
+    s.run(FIRST, "analyze")
+    assert all(text in s.r.entries[FIRST].body for text in ("28명", "홍보가 늦은", "안내문을 보냈고", "강의를 했습니다"))
+
+
+@pytest.mark.parametrize("reason", ["홍보가 늦었습니다.", "홍보가 2주 늦었습니다."])
+@pytest.mark.parametrize("first", ["28명이 참여했습니다.", "제가 가상 교육 자료를 만들었고 목표 40명 중 28명이 참여했습니다."])
+def test_mock_answer_before_the_analysis_is_not_lost(first, reason):
+    training = Goal(text="교육 참여 40명 이상", name="교육 참여", target="40", unit="명")
+    s = with_goals(ReviewService(), training)
+    s.run(FIRST, "sort", "- 교육 자료를 만듦")
+    # 화면은 분석을 기다리는 동안 적은 답을 분석보다 먼저 보낸다
+    s.run(FIRST, text=first)
+    s.run(FIRST, text=reason)
+    s.run(FIRST, "analyze")
+    assert s.pending_analysis() == [] and work(s, FIRST).actual == "28"
+    assert reason in s.r.entries[FIRST].body and "28명" in s.r.entries[FIRST].body
 
 
 # 줄 바꾸기

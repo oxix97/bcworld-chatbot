@@ -38,11 +38,17 @@ def started(*goals):
     return s
 
 
+def answered(s, key, text):
+    """줄이 없는 카드에 답하면 한 일 줄이 되고, 분석을 거쳐 초안이 나옵니다."""
+    s.run(key, text=text)
+    s.run(key, "analyze")
+
+
 def written(*goals, confirm=True):
     """목표마다 한 일을 적고 확정한 리뷰입니다."""
     s = started(*goals)
     for key, text in zip(s.r.slots, WORK, strict=False):
-        s.run(key, text=text)
+        answered(s, key, text)
         if confirm:
             s.run(key, "accept")
     return s
@@ -209,9 +215,9 @@ def test_restored_goal_is_judged_on_its_own_card():
     training = goal("신입 교육 참여", target="40", unit="명")
     second = goal("신청서 점검")
     s = started(training, second)
-    s.run(FIRST, text=SHORT)
+    answered(s, FIRST, SHORT)
     s.run(FIRST, "accept")
-    s.run(SECOND, text=WORK[1])
+    answered(s, SECOND, WORK[1])
     s.run(SECOND, "accept")
     s.run(SHARING, "link", source=FIRST)
     [linked] = s.works(SHARING)
@@ -220,6 +226,10 @@ def test_restored_goal_is_judged_on_its_own_card():
     s.run(FIRST, "goals", goals=[training, second])
     # 역량이 쓰던 업무를 되살리므로 같은 목표의 업무가 둘이 되지 않는다
     assert [x.id for x in s.r.experiences.values() if x.goal_id == training.id] == [linked.id]
+    # 목표를 지울 때 '정해 주세요'로 간 한 일을 다시 둔다
+    lines = [line.model_copy(update={"place": training.id}) if line.text == SHORT else line for line in s.r.lines]
+    s.run(FIRST, "lines", lines=lines)
+    s.run(FIRST, "analyze")
     assert "28명" in s.r.entries[FIRST].body and s.r.entries[FIRST].status == "EDITING"
 
     s.run(FIRST, "goals", goals=[training.model_copy(update={"target": "9"}), second])
@@ -242,13 +252,13 @@ def test_new_name_changes_only_the_title():
     assert s.r.entries[O].status == "CONFIRMED"
 
 
-SHORT = "제가 안내문을 새로 썼습니다. 신입 교육 참여는 목표 40명 대비 실적 28명으로 미달했습니다."
+SHORT = "제가 안내문을 새로 썼습니다. 신입 교육에 28명이 참여했습니다."
 
 
 def short_card():
     training = goal("신입 교육 참여", target="40", unit="명")
     s = started(training)
-    s.run(FIRST, text=SHORT)
+    answered(s, FIRST, SHORT)
     s.run(FIRST, "accept")
     assert "40명" in s.r.entries[FIRST].body
     return s, training
@@ -261,7 +271,7 @@ def test_new_target_is_judged_again(changed, shortfall):
     entry = s.r.entries[FIRST]
     assert entry.status == "NEEDS_REVIEW"
     assert s.achievement_rate(FIRST)["shortfall"] is shortfall
-    assert "목표 40명" not in entry.body + entry.achievement
+    assert "목표 40명 이상" not in entry.body + entry.achievement
     assert ("50명" in entry.body) == shortfall
 
 
@@ -394,7 +404,7 @@ def test_overall_cannot_be_left(op):
 def test_writing_in_a_skipped_item_opens_it_again():
     s = started(*goals_of("재고 정리"))
     s.run(FIRST, "leave")
-    s.run(FIRST, text=WORK[0])
+    answered(s, FIRST, WORK[0])
     assert s.r.entries[FIRST].status == "EDITING" and s.r.entries[FIRST].body
 
 
@@ -422,13 +432,13 @@ def test_confirm_all_takes_partial_and_changed_drafts():
     s = started(*goals_of("재고 정리", "신청서 점검"))
     # 둘째 업무는 결과를 적지 않아 질문이 남는다
     for key, text in ((FIRST, WORK[0]), (SECOND, "제가 가상 신청서의 반려 사유를 기한 안에 분류했습니다.")):
-        s.run(key, text=text)
+        answered(s, key, text)
         s.run(key, "accept")
     s.run(ALL_COMPETENCIES, "link_all", f"{DUTY}\n{SHARING}")
     s.run(SHARING, "accept")
     s.run(FIRST, text="제가 재고표 사용 안내도 만들었습니다.")
     states = {k: (s.r.entries[k].status, s.r.entries[k].quality) for k in (DUTY, SHARING)}
-    assert states == {DUTY: ("EDITING", "PARTIAL"), SHARING: ("NEEDS_REVIEW", "SUFFICIENT")}
+    assert states == {DUTY: ("EDITING", "PARTIAL"), SHARING: ("NEEDS_REVIEW", "PARTIAL")}
     s.run(ALL_COMPETENCIES, "confirm_all", f"{DUTY}\n{SHARING}")
     assert s.confirmed(C) == [k for k in C if k in (DUTY, SHARING)]
 

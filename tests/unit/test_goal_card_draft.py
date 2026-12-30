@@ -443,7 +443,10 @@ def test_actual_from_an_answer():
 
 def test_actual_written_by_the_user_is_never_replaced():
     x = missed_card(actual="1.5", actual_by_user=True, short_number=0)
-    assert filled(x, LINE_ACTUAL) == ("1.5", False, 0)
+    # 다시 읽은 줄의 수치와 다르면 값은 두고 맞는지 묻는다(#306)
+    assert filled(x, LINE_ACTUAL) == ("1.5", True, 0)
+    same = missed_card(actual="2.5", actual_by_user=True, short_number=0)
+    assert filled(same, LINE_ACTUAL)[:2] == ("2.5", False)
 
 
 # AI에 보내는 지침

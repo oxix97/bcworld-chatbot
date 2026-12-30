@@ -70,6 +70,7 @@ def test_goals_are_listed_with_their_slots(client):
     assert data["role_change_allowed"] is False
     # 셋째 성과에도 지금의 명령을 쓸 수 있다
     send(client, "chat", key="성과 3", text="제가 가상 전시 안내문을 새로 만들어 관람 문의가 줄었습니다.")
+    send(client, "analyze", key="성과 3")
     assert send(client, "accept", key="성과 3")["recommendations"].keys() == {"성과 3"}
     send(client, "link", key=C[0], source="성과 3")
 
