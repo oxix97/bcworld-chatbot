@@ -1,10 +1,10 @@
 // 앱이 확인하지 못한 목표와 실적을 사용자에게 묻는 화면입니다(#308).
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Card, Data, Goal } from "../api";
 import { CardStep } from "./CardStep";
-import { unsentTexts } from "./EntryParts";
+import { QuestionBox, unsentTexts } from "./EntryParts";
 import { GoalForm, GoalsStep } from "./GoalsStep";
 import { card, entry, samples, withEntries } from "./sample";
 
@@ -317,18 +317,71 @@ it("확인을 요청한 목표를 고치면 목표값 칸부터 연다", () => {
   expect(focused({})).toBe("월 마감 처리 시간 줄이기");
 });
 
-it("보내지 않은 글이 있는 목표 외 업무가 있으면 다시 정리하기 전에 묻는다", () => {
+it.each([
+  ["확정한 뒤 바뀐 글", "NEEDS_REVIEW", { op: "edit", text: "내가 쓴 글" }],
+  ["쓰는 중인 글", "EDITING", { op: "keep" }],
+] as const)("제안을 거절하면 내 글을 남긴다: %s", (_, status, body) => {
+  const send = vi.fn(async () => undefined);
+  const step = cardStep({}, { lines: [] }, { send });
+  const item = entry({ source: "w", status, body: "내가 쓴 글", proposal: "새 글" });
+  const drawn = draw(cloneElement(step, { data: withEntries(step.props.data, { [KEY]: item }) }));
+  press(drawn, "제안 거절");
+  expect(sentBy(send)).toEqual(body);
+});
+
+it("옛 수가 남아 거절할 수 없으면 내 글을 고치는 칸을 연다", async () => {
+  const onDraft = vi.fn();
+  const step = cardStep({}, { lines: [] }, { onDraft });
+  const item = entry({ source: "w", status: "NEEDS_REVIEW", body: "12건", proposal: "15건" });
+  press(
+    draw(cloneElement(step, { data: withEntries(step.props.data, { [KEY]: item }) })),
+    "제안 거절",
+  );
+  await vi.waitFor(() => expect(onDraft).toHaveBeenCalled());
+  // 앞서 취소하면 빈 칸이 남아 있습니다.
+  expect(onDraft.mock.lastCall![0]({ body: undefined })).toEqual({ body: "12건" });
+  expect(onDraft.mock.lastCall![0]({ body: "고치던 글" })).toEqual({ body: "고치던 글" });
+});
+
+it("답을 적기 시작한 질문을 기억하고, 이어 적을 때는 바꾸지 않는다", () => {
+  const write = vi.fn();
+  const type = (draft: object, text: string) => {
+    const box = (
+      <QuestionBox
+        data={samples.writing}
+        entryKey="성과 2"
+        label="새 질문"
+        chips={{ default: [] }}
+        draft={draft}
+        tools={{ write } as never}
+        paused={false}
+      />
+    );
+    draw(box)
+      .find(({ type }) => type === "textarea")!
+      .props.onChange({ target: { value: text } });
+    return write.mock.lastCall![0];
+  };
+  expect(type({}, "답")).toEqual({ answer: "답", asked: "새 질문" });
+  expect(type({ answer: "답", asked: "앞 질문" }, "답변")).toEqual({
+    answer: "답변",
+    asked: "앞 질문",
+  });
+});
+
+it("보내지 않은 글이 있는 카드가 있으면 다시 정리하기 전에 묻는다", () => {
   const ask = vi.fn(() => false);
   vi.stubGlobal("confirm", ask);
-  const sort = (unsent: boolean) => {
+  const sort = (place: string) => {
     const send = vi.fn(async () => undefined);
     const drafts = { goals: "", work: "점검표를 만듦" };
-    press(draw(goalsStep({}, undefined, { drafts, send, unsent: () => unsent })), "목표별로 정리하기");
+    press(draw(goalsStep({}, undefined, { drafts, send, unsent: (id: string) => id === place })), "목표별로 정리하기");
     return send;
   };
-  expect(sort(true)).not.toHaveBeenCalled();
-  expect(ask).toHaveBeenCalledOnce();
-  expect(sort(false)).toHaveBeenCalledOnce();
-  expect(ask).toHaveBeenCalledOnce();
+  expect(sort("목표 외 업무")).not.toHaveBeenCalled();
+  expect(sort("g1")).not.toHaveBeenCalled();
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(sort("")).toHaveBeenCalledOnce();
+  expect(ask).toHaveBeenCalledTimes(2);
   vi.unstubAllGlobals();
 });

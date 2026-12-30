@@ -51,6 +51,13 @@ def test_goal_screens_open_by_default_except_preview():
     )
 
 
+def test_goal_app_asks_before_leaving_with_unsent_text():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    assert "if (now.current.leaving) event.preventDefault();" in app
+    assert 'window.addEventListener("beforeunload", ask);' in app
+    assert 'window.removeEventListener("beforeunload", ask);' in app
+
+
 def test_goal_app_moves_to_current_screens_on_old_server():
     # 화면이 서버보다 먼저 올라가면 새 명령이 없는 서버를 만납니다.
     app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
