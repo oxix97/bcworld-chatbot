@@ -279,17 +279,19 @@ def _own_keys(source: str) -> set[str]:
     return set(map(_own_key, _sentences(source)))
 
 
-def _targets(x: Experience) -> list[Quantity]:
-    """목표값과, 목표값 칸만 고쳐 이름에 남은 옛 목표값입니다."""
+def _in_name(x: Experience) -> list[Quantity]:
+    """이름에 든 목표값과 같은 단위의 수입니다. 목표값 칸만 고치면 이름에 옛 목표값이 남습니다."""
     goal = _cell(x.goal, x.unit)
-    return [*goal, *(q for q in quantities(x.goal_name) if goal and q.unit == goal[0].unit)]
+    return [q for q in quantities(x.goal_name) if goal and q.unit == goal[0].unit]
 
 
-def _target_as_actual(sentence: str, source: str, works: list[Experience]) -> Quantity | None:
-    """문장에 든 목표값입니다. 실적이거나 사용자가 source에 '목표'라는 말 없이 적은 수는 아닙니다."""
+def _target_as_actual(
+    sentence: str, source: str, works: list[Experience], others: Iterable[Quantity] = ()
+) -> Quantity | None:
+    """문장에 든 목표값이나 others의 수입니다. 실적이거나 사용자가 source에 '목표'라는 말 없이 적은 수는 아닙니다."""
     known = [q for s in _sentences(source) if "목표" not in s for q in quantities(s)]
     known += [q for x in works if not x.actual_guessed for q in _cell(x.actual, x.unit)]
-    targets = [q for x in works for q in _targets(x)]
+    targets = [*others, *(q for x in works for q in _cell(x.goal, x.unit))]
     return next((q for q in quantities(sentence) if _has(q, targets) and not _has(q, known)), None)
 
 
@@ -302,7 +304,9 @@ def is_goal_talk(sentence: str, source: str, works: list[Experience]) -> bool:
     return (
         "목표" in sentence
         or any(word in sentence and word not in source for word in _VERDICTS)
-        or _target_as_actual(sentence, source, works) is not None
+        # 이름에는 '2개 지역'처럼 목표값이 아닌 수도 있어 AI의 글에서만 봅니다.
+        or _target_as_actual(sentence, source, works, [q for x in works for q in _in_name(x)])
+        is not None
     )
 
 
