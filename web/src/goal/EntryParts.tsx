@@ -392,7 +392,7 @@ export function DraftText({
           <p className="goal-written">{item.body}</p>
         </>
       )}
-      <MissingItems items={data.missing_items?.[entryKey]} />
+      <MissingItems items={data.missing_items?.[entryKey]} className="goal-alert" />
       {(fixing === "revise" || item.proposal) && (
         <div role="group" aria-label={`${entryKey} AI 수정`}>
           <ReviseRequest
@@ -415,7 +415,7 @@ export function DraftText({
               (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
                 .proposal
             }
-            applyClass="goal-second"
+            as={Heading}
             onApply={async () => {
               if (
                 unsaved &&

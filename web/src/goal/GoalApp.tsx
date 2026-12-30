@@ -388,6 +388,16 @@ export function GoalApp() {
           <div role="alert">
             {told && <p className="goal-alert">{told}</p>}
           </div>
+          {/* 만료되면 막힌 까닭이 여기에만 나옵니다. */}
+          {told && !expired && (
+            <button
+              className="goal-plain goal-close"
+              aria-label="안내 닫기"
+              onClick={clear}
+            >
+              닫기
+            </button>
+          )}
           <div role="status">
             {busy && <p className="goal-status">{doing}</p>}
           </div>

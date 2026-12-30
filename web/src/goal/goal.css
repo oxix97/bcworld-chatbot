@@ -1,5 +1,13 @@
-/* 목표를 먼저 적는 화면(#307). 색과 선은 style.css의 변수를 쓰고 클래스는 모두 goal-로 시작합니다. */
+/* 목표를 먼저 적는 화면(#307). 클래스는 모두 goal-로 시작합니다.
+   색은 이름으로만 쓰고 쓰임은 DESIGN.md에 적습니다. 옛 화면과 함께 쓰는 색은 style.css의 body에 있습니다. */
 .goal-app {
+  --blue-soft: #eff6ff;
+  --field-line: #7c879a;
+  --alert: #7a4300;
+  --alert-line: #f3c98b;
+  --alert-soft: #fffaf0;
+  --warning: #9a3412;
+  --done: #04754b;
   min-height: 100dvh;
   background: var(--soft);
 }
@@ -39,12 +47,12 @@
   border-bottom: 3px solid transparent;
   border-radius: 0;
   background: none;
-  color: #475569;
+  color: var(--muted);
   white-space: nowrap;
 }
 .goal-step-button[aria-current] {
   border-bottom-color: var(--blue);
-  color: #11182a;
+  color: var(--ink);
   font-weight: 600;
 }
 .goal-step-number {
@@ -95,18 +103,38 @@
   background: white;
 }
 .goal-alert {
-  border-color: #f3c98b;
-  background: #fffaf0;
-  color: #7a4300;
+  border-color: var(--alert-line);
+  background: var(--alert-soft);
+  color: var(--alert);
 }
 /* 긴 화면의 아래 버튼을 눌러도 보이도록 단계 표시줄 밑에 붙어 있습니다. */
 .goal-messages {
   position: sticky;
   top: 61px;
   z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-height: 40dvh;
   overflow: auto;
   white-space: pre-line;
+}
+.goal-messages .goal-alert {
+  padding-right: 56px;
+}
+/* 바깥에 두면 안내 상자에 잘립니다. */
+.goal-messages .goal-close:focus-visible {
+  outline-offset: -2px;
+}
+/* 안내 위에 겹쳐 두고, 긴 안내를 넘겨 보아도 붙어 있게 합니다. */
+.goal-messages [role="alert"],
+.goal-close {
+  grid-area: 1 / 1;
+}
+.goal-close {
+  position: sticky;
+  top: 2px;
+  place-self: start end;
+  margin: 2px 2px 0 0;
 }
 .goal-choices {
   display: flex;
@@ -136,7 +164,7 @@
 }
 .goal-choice:has(:checked) {
   border-color: var(--blue);
-  background: #eff6ff;
+  background: var(--blue-soft);
   font-weight: 600;
 }
 .goal-choice:focus-within {
@@ -167,7 +195,7 @@
 .goal-list {
   margin: 8px 0 0;
   padding-left: 18px;
-  color: #475569;
+  color: var(--muted);
   font-size: 13px;
 }
 .goal-actions {
@@ -202,9 +230,9 @@
 }
 .goal-ask {
   padding: 16px;
-  border: 1px solid #f3c98b;
+  border: 1px solid var(--alert-line);
   border-radius: 8px;
-  background: #fffaf0;
+  background: var(--alert-soft);
 }
 .goal-group .goal-legend,
 .goal-ask .goal-legend {
@@ -240,7 +268,7 @@
   align-items: center;
   gap: 4px;
   margin: 4px 0 0 32px;
-  color: #7a4300;
+  color: var(--alert);
 }
 .goal-guess .goal-plain {
   padding: 2px 8px;
@@ -276,7 +304,7 @@
 .goal-move {
   width: 112px;
   padding: 5px 8px;
-  border-color: #7c879a;
+  border-color: var(--field-line);
 }
 .goal-line-form {
   padding: 8px 0;
@@ -320,7 +348,7 @@
   width: 100%;
   margin-top: 6px;
   padding: 10px 12px;
-  border: 1px solid #7c879a;
+  border: 1px solid var(--field-line);
   border-radius: 8px;
   background: white;
   resize: vertical;
@@ -330,7 +358,7 @@
   outline: 1px solid var(--blue);
 }
 .goal-input[aria-invalid] {
-  border-color: #9a3412;
+  border-color: var(--warning);
 }
 .goal-form {
   display: grid;
@@ -360,7 +388,7 @@
   font-weight: 600;
 }
 .goal-warning {
-  color: #9a3412;
+  color: var(--warning);
 }
 .goal-review-note {
   margin: 16px 0;
@@ -370,11 +398,11 @@
   margin: 16px 0 0;
   padding: 12px 16px;
   border-radius: 8px;
-  background: #eff6ff;
-  color: #11182a;
+  background: var(--blue-soft);
+  color: var(--ink);
 }
 .goal-copied {
-  color: #04754b;
+  color: var(--done);
 }
 .goal-card-head {
   display: flex;
@@ -400,14 +428,14 @@
 .goal-option {
   padding: 6px 12px;
   border-radius: 16px;
-  color: #475569;
+  color: var(--muted);
   font-size: 13px;
 }
 .goal-tab[aria-current],
 .goal-option[aria-pressed="true"] {
   border-color: var(--blue);
-  background: #eff6ff;
-  color: #11182a;
+  background: var(--blue-soft);
+  color: var(--ink);
   font-weight: 600;
 }
 .goal-target {
@@ -430,8 +458,8 @@
 }
 .goal-actual-ask {
   padding: 16px;
-  border: 1px solid #f3c98b;
-  background: #fffaf0;
+  border: 1px solid var(--alert-line);
+  background: var(--alert-soft);
 }
 .goal-number {
   width: 96px;
@@ -461,7 +489,7 @@
 }
 .goal-written {
   margin: 0 0 16px;
-  color: #11182a;
+  color: var(--ink);
   font-size: 15px;
   line-height: 1.7;
   white-space: pre-line;
@@ -513,11 +541,11 @@
   font-weight: 650;
 }
 .goal-state {
-  color: #475569;
+  color: var(--muted);
   font-size: 13px;
 }
 .goal-state.goal-warning {
-  color: #9a3412;
+  color: var(--warning);
   font-weight: 600;
 }
 .goal-skill-act {
@@ -540,6 +568,10 @@
   align-items: center;
   gap: 4px 8px;
 }
+.goal-skill .goal-tools,
+.goal-entry .goal-tools {
+  margin-top: 8px;
+}
 .goal-tools .goal-plain {
   padding: 4px 8px 4px 0;
 }
@@ -553,6 +585,36 @@
 .goal-skill .goal-written,
 .goal-entry .goal-written {
   margin-bottom: 8px;
+}
+.goal-revise {
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+  font-size: inherit;
+}
+/* 폭이 모자라면 버튼이 아랫줄을 채웁니다. */
+.goal-revise-form {
+  flex-wrap: wrap;
+  align-items: stretch;
+  margin: 8px 0;
+  padding: 0;
+  border: 0;
+}
+.goal-revise-form .goal-input {
+  flex: 999 1 200px;
+  margin: 0;
+}
+.goal-revise-form .goal-second {
+  flex: 1 0 auto;
+  padding: 11px 14px;
+  font-size: inherit;
+}
+.goal-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 0 24px;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
 }
 .goal-title + .goal-alert,
 .goal-text + .goal-alert,
@@ -658,5 +720,15 @@
   }
   .goal-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* 크게 확대하면 화면이 낮아져 막대만으로 가득 찹니다. 누른 버튼의 까닭인 안내만 붙여 둡니다. */
+@media (max-height: 480px) {
+  .goal-steps,
+  .goal-actions {
+    position: static;
+  }
+  .goal-messages {
+    top: 0;
   }
 }
