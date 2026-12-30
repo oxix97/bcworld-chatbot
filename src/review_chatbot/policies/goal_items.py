@@ -612,6 +612,22 @@ def other_goals(x: Experience) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def other_actuals(x: Experience) -> list[str]:
+    """줄에 실적으로 적은, 실적 칸과 다른 값입니다."""
+    if not x.actual or _is_among(x.actual, candidates(x)):
+        return []
+    found = [r for a, r in _readings(x, "") if r and a.of == "이룬 값" and not r.is_goal]
+    return list(dict.fromkeys(f"{r.value}{x.unit}" for r in found))
+
+
+def still_says(x: Experience, value: str) -> bool:
+    """옛 실적과 같은 수가 줄이나 답에 남아 있는지 봅니다."""
+    old = _cell(value, x.unit)
+    # Mock은 이유로 받은 답을 칸에만 남깁니다.
+    texts = (*x.said, *x.unread, x.contribution, x.cause, x.response, x.plan)
+    return any(_has(q, old) for text in texts for q in quantities(_plain(text)))
+
+
 def renumbered(x: Experience, text: str, number: str) -> str:
     """글에 하나뿐인 지금의 실적을 새 수치로 바꾼 글입니다. 없거나 여럿이면 그대로입니다."""
     plain, old = _plain(text), _cell(x.actual, x.unit)

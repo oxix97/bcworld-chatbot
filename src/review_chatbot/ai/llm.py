@@ -531,6 +531,9 @@ class LLMClient:
         )
         if a.reject:
             raise ValueError("실제로 수행한 업무를 입력하세요.")
+        if x.goal_id and x.actual_by_user and not text:
+            # 새 답이 없으면 어느 실적이 맞는지 사용자가 이미 정했습니다. 적은 실적은 보내지 않아 AI는 모릅니다.
+            a.conflict = False
         if a.conflict:
             x.conflict = True
             return x

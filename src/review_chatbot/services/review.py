@@ -423,9 +423,9 @@ class ReviewService:
         if (
             op == "chat"
             and chat_intent(self.r.entries[k], text) == "chat"
-            and (added := goal_cards.lines_with_answer(self, k, text))
+            and (added := goal_cards.lines_with_answer(self, k, text)) is not None
         ):
-            op, lines = "lines", added
+            op, lines = ("lines", added) if added else ("skip", None)
         if op in goal_cards.OPS:
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             goal_cards.run(work, k, op, text, goals, lines)

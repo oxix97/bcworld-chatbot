@@ -4,6 +4,7 @@ ReviewService.run이 되돌릴 수 있게 복사한 리뷰를 넘깁니다. 실�
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
@@ -49,7 +50,7 @@ if TYPE_CHECKING:
 OPS = ("goals_read", "goals", "sort", "lines", "leave", "reopen", "confirm_all", "actual")
 READ_WITHOUT_AI = "AI로 읽지 못해 간단히 나눴습니다. 칸을 확인해 주세요."
 NOT_SORTED = "AI로 나누지 못했습니다. 한 일마다 목표를 골라 주세요."
-NOT_REPLACED = "실적은 고쳤지만 한 일에 적은 수치는 바꾸지 못했습니다. 다르면 한 일도 고쳐 주세요."
+NOT_REPLACED = "실적은 고쳤지만 한 일이나 답에 옛 수치가 남아 있습니다. 같은 실적이면 그 글도 고쳐 주세요."
 CLAIM_NOTE = (
     "'목표 달성'이라고 적으셨는데 수치로는 미달입니다. 목표나 실적이 맞는지 확인해 주세요."
 )
@@ -57,6 +58,11 @@ CLAIM_WAITS = "'목표 달성'이라고 적으신 말은 목표와 실적을 확
 CLAIM_OFF_GOAL = "'목표 달성'이라고 적으신 말은 목표 외 업무라 초안에서 뺍니다."
 # 카드 분석 때 외부로 보내는 글입니다. 메모(3,000자)를 붙여넣고 줄을 더 적기에 넉넉한 길이입니다.
 LINES_TEXT_MAX = 10_000
+# 답 전체가 이 말이면 한 일이 아니라 건너뛰기입니다.
+_NO_ANSWER = re.compile(
+    r"(?:(?:잘|아직)\s*)?(?:모르겠(?:습니다|어요|네요|음|다)|모름)"
+    r"|(?:(?:따로|딱히|특별히|해당)\s*)?없(?:습니다|어요|음|다)"
+)
 GOAL_CELLS = ("text", "name", "baseline", "target", "unit", "due")
 # 바뀌면 판정과 앱이 만든 문장이 달라지는 칸입니다.
 JUDGED_CELLS = ("target", "unit", "direction", "kind", "guessed")
@@ -390,10 +396,14 @@ def set_lines(s: ReviewService, lines: list[WorkLine]) -> None:
 
 
 def lines_with_answer(s: ReviewService, k: str, text: str) -> list[WorkLine] | None:
-    """줄이 없는 카드에 답한 말은 한 일이므로 줄로 더한 목록입니다. 다른 성과의 답이면 없습니다."""
+    """줄이 없는 카드에 답한 말은 한 일이므로 줄로 더한 목록입니다. 다른 성과의 답이면 없습니다.
+
+    '모르겠습니다'처럼 한 일이 아닌 답이면 비어 있습니다."""
     x = s.r.experiences.get(s.r.entries[k].source)
-    if k not in s.r.slots or not x or not x.goal_id or x.memo_units:
+    if k not in s.r.slots or not x or not x.goal_id or x.memo_units or not text.strip():
         return None
+    if _NO_ANSWER.fullmatch(text.strip(" .!~\n")):
+        return []
     texts = [line.strip() for line in text.splitlines() if line.strip()]
     _check_line_length(texts)
     return [*s.r.lines, *(WorkLine(text=line, place=x.goal_id) for line in texts)]
@@ -486,12 +496,18 @@ def _put_lines(
     # said는 줄, 기간, 답의 순서입니다. 답으로 정정한 줄은 고친 글 그대로 둡니다.
     said = dict(zip(quotes, x.said, strict=False))
     answers = x.said[len(quotes) + 1 :] if quotes else x.said
+    lost = set(quotes) - set(texts)
     if x.short_number:
         # 실적을 읽은 줄이 빠지면 실적도 없습니다. 직접 적은 실적은 줄 번호가 없어 남습니다.
         quote = quotes[x.short_number - 1]
         x.short_number = texts.index(quote) + 1 if quote in texts else 0
         if not x.short_number:
             x.actual, x.actual_guessed = "", False
+    elif not texts or lost & _chosen_from(x):
+        x.actual, x.actual_guessed = "", False
+    elif lost and x.actual and not x.analysis:
+        # 줄이 먼저 바뀌어 후보를 지웠으면 어느 줄에서 고른 값인지 모르므로 맞는지 묻습니다.
+        x.actual_guessed = True
     if not x.actual:
         x.actual_by_user = False
     x.memo_units = [memo_unit(text) for text in texts]
@@ -502,6 +518,13 @@ def _put_lines(
         if not goal:
             x.title = cast(Performance, entry).title = ""
     _read_again(s, k, x)
+
+
+def _chosen_from(x: Experience) -> set[str]:
+    """여러 후보에서 고른 실적이나 합계이면 그 후보가 적힌 줄입니다."""
+    if not x.actual or not any(_same(x.actual, value) for value in goal_items.choices(x)):
+        return set()
+    return {x.memo_units[n - 1].quote for n, _ in goal_items.candidates(x) if n}
 
 
 def _read_again(s: ReviewService, k: str, x: Experience) -> None:
@@ -547,16 +570,12 @@ def set_actual(s: ReviewService, k: str, value: str) -> None:
     before = x.model_copy()
     # 보이는 값과 같으면 확인이나 고르기이므로 줄을 바꾸지 않습니다.
     seen = [v for v in (x.actual, *goal_items.choices(x)) if v and number and _same(v, number)]
-    # 확인을 기다리던 값은 실적인지 모르므로 한 일의 수치를 바꾸지 않습니다.
-    sure = bool(number) and not x.actual_guessed
-    replaced = not seen and sure and _replace_actual(s, x, number)
+    replaced = not seen and _replace_actual(s, x, number)
     if seen:
         number = seen[0]
         if number != x.actual:
             x.short_number = next((n for n, r in goal_items.candidates(x) if r.value == number), 0)
     elif not replaced:
-        if number and x.short_number and len(goal_items.candidates(x)) < 2:
-            _notify(s, NOT_REPLACED)
         x.short_number = 0
     x.actual, x.actual_guessed, x.actual_by_user = number, False, True
     if e.status == "SKIPPED":
@@ -568,6 +587,10 @@ def set_actual(s: ReviewService, k: str, value: str) -> None:
     else:
         _write_judgement(s, x, before)
         s.ask_next(k)
+    # '두 시간 반'처럼 앱이 읽지 못한 줄도 바꾸지 못한 것입니다.
+    kept = bool(before.short_number) and not replaced
+    if number and not seen and (kept or goal_items.still_says(x, before.actual)):
+        _notify(s, NOT_REPLACED)
 
 
 def _same(value: str, other: str) -> bool:
@@ -575,13 +598,15 @@ def _same(value: str, other: str) -> bool:
 
 
 def _replace_actual(s: ReviewService, x: Experience, number: str) -> bool:
-    """실적을 읽은 줄이나 답의 옛 수치를 바꿉니다. 후보가 여럿이면 어느 줄의 정정인지 몰라 그대로 둡니다."""
-    if not x.actual or len(goal_items.candidates(x)) > 1:
+    """실적을 읽은 줄이나 답의 옛 수치를 바꿉니다.
+
+    확인을 기다리던 값이거나, 후보가 여럿이거나, 같은 수가 든 답이 여럿이면 어느 것이 실적인지 몰라 그대로 둡니다."""
+    if not (number and x.actual) or x.actual_guessed or len(goal_items.candidates(x)) > 1:
         return False
     n, units = x.short_number, len(x.memo_units)
     places = [n - 1] if n else range(units + 1, len(x.said))
     said = [goal_items.renumbered(x, t, number) if i in places else t for i, t in enumerate(x.said)]
-    if said == x.said:
+    if sum(new != old for new, old in zip(said, x.said, strict=True)) != 1:
         return False
     x.said = said
     if n:
@@ -648,6 +673,8 @@ def _notes(x: Experience) -> list[str]:
         only_new = ". 초안에는 고친 목표만 썼습니다" if goal_items.drops_old_goal(x) else ""
         written = shortfall.with_josa(", ".join(goals))
         notes.append(f"메모에는 목표가 {written} 적혀 있습니다{only_new}")
+    if actuals := goal_items.other_actuals(x):
+        notes.append(f"한 일에는 실적이 {shortfall.with_josa(', '.join(actuals))} 적혀 있습니다")
     if goal_items.claim_dropped(x):
         if is_shortfall(x):
             notes.append(CLAIM_NOTE)
