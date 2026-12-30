@@ -77,7 +77,7 @@ def analysis(*actions, **cells):
         for n, action in enumerate(actions, 1)
     ]  # fmt: skip
     return {
-        "items": items, "situation": "", "short_number": 0, "goal": "", "actual": "", "unit": "",
+        "items": items, "actuals": [], "situation": "",
         "cause": "", "response": "", "empty_response": False, "plan": "", "contribution": "",
         "title": "가상 업무", "competencies": [], "feedback": "", "conflict": False, "reject": False,
         **cells,
@@ -337,7 +337,9 @@ def test_reading_the_actual_follows_its_line():
     memo = "- 안내문을 고침\n- 교육에 목표 40명 중 28명이 참여함"
     s, _ = live(
         places((1, 1), (2, 1)),
-        analysis("안내문을 고쳤습니다.", "", short_number=2, goal="40", actual="28", unit="명"),
+        analysis("안내문을 고쳤습니다.", "교육에 28명이 참여했습니다.", actuals=[
+            {"number": 2, "value": "28", "unit": "명", "kind": "도달할 값", "quote": "28명"},
+        ]),
     )
     with_goals(s, *goals)
     s.run(FIRST, "sort", memo)
@@ -609,7 +611,7 @@ def test_commands_over_the_api(client):
     data = send(client, "lines", lines=[*lines, {"id": "", "text": "선반을 정리함", "place": UNUSED_SLOT}])
     assert list(data["review"]["entries"])[:3] == [FIRST, SECOND, THIRD]
     assert len({line["id"] for line in data["review"]["lines"]}) == 3
-    assert data["pending_analysis"] == []
+    assert data["pending_analysis"] == [FIRST, THIRD]
 
 
 @pytest.mark.parametrize("op, body, expected", [
