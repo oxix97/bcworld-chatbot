@@ -506,7 +506,9 @@ def set_actual(s: ReviewService, k: str, value: str) -> None:
     before = x.model_copy()
     # 보이는 값과 같으면 확인이나 고르기이므로 줄을 바꾸지 않습니다.
     seen = [v for v in (x.actual, *goal_items.choices(x)) if v and number and _same(v, number)]
-    replaced = not seen and bool(number) and _replace_actual(s, x, number)
+    # 확인을 기다리던 값은 실적인지 모르므로 한 일의 수치를 바꾸지 않습니다.
+    sure = bool(number) and not x.actual_guessed
+    replaced = not seen and sure and _replace_actual(s, x, number)
     if seen:
         number = seen[0]
         if number != x.actual:
