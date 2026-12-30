@@ -517,6 +517,31 @@ def test_competency_that_no_longer_fits_the_words_is_dropped():
     assert s.ai.recommend_competencies(work(s, FIRST)) == []
 
 
+@pytest.mark.parametrize("said, kept", [
+    ("안내문은 실제로는 총무팀이 만들었고 배포가 늦었습니다.", []), ("홍보가 늦었습니다.", [SHARING]),
+])  # fmt: skip
+@pytest.mark.parametrize("stage", STAGES)
+def test_competency_of_work_another_team_did_is_dropped(stage, said, kept):
+    """새 답으로 다른 팀이 한 일이 된 줄이 있으면 앞의 역량을 남기지 않는다. 처음부터 팀이 한 줄은 상관없다."""
+    lines = ("신입 교육에 28명이 참여함", "안내문을 새로 만듦", "총무팀이 교재를 인쇄함", "점검표를 새로 만듦")
+    who = "피평가자는 " if stage != SELF_STAGE else ""
+    came = item(1, achievement="신입 교육에 28명이 참여했습니다.")
+    others = item(3, team_action="총무팀이 교재를 인쇄했습니다."), item(4, "점검표를 새로 만들었습니다.")
+    guide, cells = item(2, "안내문을 새로 만들었습니다."), {"actuals": [actual(1, "28", "명", "28명")]}
+    moved = guide if kept else item(2, team_action="총무팀이 안내문을 만들었습니다.")
+    found = [{"name": SHARING, "reason": "안내문 작성", "comment": f"{who}안내문을 새로 만들었습니다."}]
+    s, sent = live(answer(came, guide, *others, **cells, competencies=found),
+                   answer(came, moved, *others, **cells, cause="홍보가 늦었습니다." if kept else "배포가 늦었습니다."))  # fmt: skip
+    if stage != SELF_STAGE:
+        s.run(FIRST, "role", LEAD_ROLE)
+        s.run(FIRST, "stage", stage)
+    placed(s, [TRAINING], [lines])
+    s.run(FIRST, "analyze")
+    assert s.ai.recommend_competencies(work(s, FIRST)) == [SHARING]
+    s.run(FIRST, text=said)
+    assert len(sent) == 2 and s.ai.recommend_competencies(work(s, FIRST)) == kept
+
+
 def test_kept_competency_loses_a_claim_the_answer_disproves():
     """앞의 문안에 든 달성 문장은 새 판정과 맞지 않으면 남기지 않는다."""
     claim = "교육 목표를 달성했습니다."
