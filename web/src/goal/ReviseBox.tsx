@@ -26,10 +26,16 @@ export const reviseOptions: readonly {
     needsResult: true,
   },
 ];
-export function MissingItems({ items }: { items?: string[] }) {
+export function MissingItems({
+  items,
+  className = "amber missingItems",
+}: {
+  items?: string[];
+  className?: string;
+}) {
   if (!items?.length) return null;
   return (
-    <p className="amber missingItems" role="status">
+    <p className={className} role="status">
       초안에 넣지 못한 내용 {items.length}건: {items.join(", ")}
     </p>
   );
@@ -43,7 +49,7 @@ export function ReviseRequest({
   typed,
   onType,
   onRevise,
-  applyClass = "primary",
+  as: Heading = "h5",
   onApply,
   onKeep,
 }: {
@@ -57,8 +63,8 @@ export function ReviseRequest({
   onType?: (text: string) => void;
   // 응답의 제안입니다. 실패하면 undefined입니다.
   onRevise: (request: string) => Promise<string | undefined>;
-  // 주 버튼이 따로 있는 화면에서 바꿉니다.
-  applyClass?: string;
+  // 새 화면이 주는 제목 단계입니다. 주지 않으면 옛 화면의 모양으로 그립니다.
+  as?: "h2" | "h3" | "h5";
   onApply: () => void;
   onKeep: () => void;
 }) {
@@ -67,6 +73,10 @@ export function ReviseRequest({
   const setText = onType ?? setOwn;
   const [waiting, setWaiting] = useState("");
   const [proposedBy, setProposedBy] = useState("");
+  const goal = Heading !== "h5";
+  const look = (name: string, old?: string) => (goal ? name : old);
+  const written = (body: string) =>
+    goal ? <p className="goal-written">{body}</p> : body;
   async function ask(label: string, request: string) {
     setWaiting(label);
     const proposal = await onRevise(request);
@@ -76,16 +86,36 @@ export function ReviseRequest({
     setProposedBy(label);
     return true;
   }
+  const apply = (
+    <button
+      key="apply"
+      className={look("goal-second", "primary")}
+      disabled={disabled}
+      onClick={onApply}
+    >
+      제안 적용
+    </button>
+  );
+  const keep = (
+    <button
+      key="keep"
+      className={look("goal-plain")}
+      disabled={disabled}
+      onClick={onKeep}
+    >
+      제안 거절
+    </button>
+  );
   return (
     <>
-      <article>
-        <h5>AI에게 수정 요청</h5>
-        <div className="actions chipRow">
+      <article className={look("goal-revise")}>
+        <Heading className={look("goal-legend")}>AI에게 수정 요청</Heading>
+        <div className={look("goal-options", "actions chipRow")}>
           {options.map(({ label, request }) => (
             <button
               key={label}
               type="button"
-              className="chip"
+              className={look("goal-option", "chip")}
               aria-pressed={waiting === label}
               disabled={disabled}
               onClick={() => ask(label, request)}
@@ -95,6 +125,7 @@ export function ReviseRequest({
           ))}
         </div>
         <form
+          className={look("goal-revise-form")}
           onSubmit={async (ev) => {
             ev.preventDefault();
             if (disabled || !text.trim()) return;
@@ -102,6 +133,7 @@ export function ReviseRequest({
           }}
         >
           <input
+            className={look("goal-input")}
             aria-label="수정 요청 직접 입력"
             placeholder="예) 두 문장으로 줄여 주세요"
             maxLength={200}
@@ -109,41 +141,48 @@ export function ReviseRequest({
             value={text}
             onChange={(ev) => setText(ev.target.value)}
           />
-          <button disabled={disabled || !text.trim()}>제안 받기</button>
+          <button
+            className={look("goal-second")}
+            disabled={disabled || !text.trim()}
+          >
+            제안 받기
+          </button>
         </form>
-        <small>확인된 사실 안에서만 고칩니다. 새 내용은 더하지 않습니다.</small>
+        <small className={look("goal-hint")}>
+          확인된 사실 안에서만 고칩니다. 새 내용은 더하지 않습니다.
+        </small>
         {unsaved && (
-          <p className="amber">적용하지 않은 편집은 제안에 들어가지 않습니다.</p>
+          <p className={look("goal-warning goal-text", "amber")}>
+            적용하지 않은 편집은 제안에 들어가지 않습니다.
+          </p>
         )}
         {waiting && (
           <p role="status">'{waiting}' 요청으로 고치고 있습니다…</p>
         )}
       </article>
       {entry.proposal && (
-        <div className="compare">
-          <article className="light">
-            <h5>기존 코멘트</h5>
-            {entry.body}
+        <div className={look("goal-compare", "compare")}>
+          <article className={look("goal-revise", "light")}>
+            <Heading className={look("goal-legend")}>기존 코멘트</Heading>
+            {written(entry.body)}
           </article>
-          <article className="suggest">
-            <h5>AI 개선 제안{proposedBy && ` · ${proposedBy}`}</h5>
-            {entry.proposal}
-            <div className="actions">
-              <button className={applyClass} disabled={disabled} onClick={onApply}>
-                제안 적용
-              </button>
-              <button disabled={disabled} onClick={onKeep}>
-                제안 거절
-              </button>
+          <article className={look("goal-revise", "suggest")}>
+            <Heading className={look("goal-legend")}>
+              AI 개선 제안{proposedBy && ` · ${proposedBy}`}
+            </Heading>
+            {written(entry.proposal)}
+            <div className={look("goal-form-actions", "actions")}>
+              {/* 새 화면은 '취소'와 '반영'처럼 할 일을 오른쪽 끝에 둡니다. */}
+              {goal ? [keep, apply] : [apply, keep]}
             </div>
           </article>
         </div>
       )}
       <MissingItems items={missing} />
       {entry.proposal && (
-        <article className="note">
-          <Lightbulb />
-          <div>
+        <article className={look("goal-revise", "note")}>
+          {!goal && <Lightbulb />}
+          <div className={look("goal-hint")}>
             개선 제안 이유
             <p>
               {entry.feedback.suggestion ||

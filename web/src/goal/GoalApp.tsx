@@ -15,6 +15,7 @@ import {
   type ChangeDraft,
   type EntryDraft,
 } from "./EntryParts";
+import { useExpiry } from "./expiry";
 import { FinishStep } from "./FinishStep";
 import { GoalsStep, type Body, type Drafts, type Refuse } from "./GoalsStep";
 import { useKeepFocus } from "./keepFocus";
@@ -89,7 +90,6 @@ export function GoalApp() {
   // 안내를 마지막으로 지운 뒤에 다시 봐야 하게 된 항목입니다. 응답이 이어지면 더하지 않고 새로 씁니다.
   const [changes, change] = useState("");
   const base = useRef<Data>(undefined);
-  const told = [notice, changes].filter(Boolean).join("\n");
   // 보낸 요청이 하는 일입니다. 비었으면 기다리는 요청이 없습니다.
   const [doing, lock] = useState("");
   const busy = Boolean(doing);
@@ -108,6 +108,13 @@ export function GoalApp() {
   now.current.unsent = unsentTexts(drafts, writing);
   now.current.leaving =
     Boolean(rescued) || Boolean(data && losesText(data, drafts, writing));
+  // 서버의 리뷰와 보내지 않은 글 가운데 만료되면 잃을 것이 있는지입니다.
+  const holdsText = () => started(latest.current!) || now.current.leaving;
+  const { warning, keep } = useExpiry(data, expired, holdsText, endReview, () =>
+    tell("1시간 더 쓸 수 있습니다."),
+  );
+  // 안내 상자는 하나만 둡니다. 경고 중에 누른 버튼이 실패한 까닭도 함께 보입니다.
+  const told = [warning, notice, changes].filter(Boolean).join("\n");
   const page = useRef<HTMLElement>(null);
   useKeepFocus(page, busy, told);
   const answers = useRef(
@@ -141,6 +148,14 @@ export function GoalApp() {
     msg("");
     change("");
     base.current = latest.current;
+  }
+  // 만료됐습니다. 잃을 글이 없으면 말없이 새 리뷰를 엽니다.
+  function endReview(reason: string) {
+    if (!holdsText()) return open();
+    expire(true);
+    queue.dropAnalyses();
+    clear();
+    tell(reason);
   }
   // 다른 탭에서 새로 시작했습니다. 쓰던 글은 잃지 않게 따로 보여 주고 이 리뷰의 단계로 갑니다.
   function moveToReplaced(next: Data) {
@@ -201,14 +216,15 @@ export function GoalApp() {
       answer?.done(next);
     } catch (err) {
       if (err instanceof SessionExpired) {
-        expire(true);
-        queue.dropAnalyses();
-      } else if (job.kind === "analyze") {
+        endReview(err.message);
+        return answer?.done();
+      }
+      if (job.kind === "analyze") {
         // 다른 카드를 쓰는 중일 수 있어 실패한 카드에만 알립니다.
         fail((map) => map.set(key, (err as Error).message));
         return;
       }
-      const refuse = err instanceof SessionExpired ? undefined : answer?.refuse;
+      const refuse = answer?.refuse;
       const reason = (err as Error).message;
       if (!refuse?.(reason)) tell(refusedText(latest.current!, key, job.body, reason));
       answer?.done();
@@ -285,26 +301,27 @@ export function GoalApp() {
     refill();
   }
 
+  const reopening = useRef<number>(undefined);
+  function open() {
+    request()
+      .then((opened) => {
+        if (isOldServer(opened)) return window.location.replace("?ui=old");
+        msg(goneNotice(opened, marked("writing")));
+        store(opened);
+        // 다른 리뷰에서 남은 표시입니다.
+        if (!started(opened)) forgetSent();
+        enter(stepOf(opened));
+      })
+      .catch((err) => {
+        msg(err.message);
+        // 처리 중에 새로고침했습니다. 요청이 끝날 때까지 다시 엽니다.
+        if (err instanceof RequestPending)
+          reopening.current = window.setTimeout(open, 2000);
+      });
+  }
   useEffect(() => {
-    let timer: number | undefined;
-    function open() {
-      request()
-        .then((opened) => {
-          if (isOldServer(opened)) return window.location.replace("?ui=old");
-          msg(goneNotice(opened, marked("writing")));
-          store(opened);
-          // 다른 리뷰에서 남은 표시입니다.
-          if (!started(opened)) forgetSent();
-          enter(stepOf(opened));
-        })
-        .catch((err) => {
-          msg(err.message);
-          // 처리 중에 새로고침했습니다. 요청이 끝날 때까지 다시 엽니다.
-          if (err instanceof RequestPending) timer = window.setTimeout(open, 2000);
-        });
-    }
     open();
-    return () => window.clearTimeout(timer);
+    return () => window.clearTimeout(reopening.current);
   }, []);
 
   // 보내지 않은 글은 이 화면에만 있습니다. 새로고침하거나 닫기 전에 브라우저가 묻게 합니다.
@@ -388,6 +405,16 @@ export function GoalApp() {
           <div role="alert">
             {told && <p className="goal-alert">{told}</p>}
           </div>
+          {/* 만료되면 막힌 까닭이 여기에만 나옵니다. */}
+          {told && !expired && (
+            <button
+              className={`goal-plain goal-close${warning ? " goal-extend" : ""}`}
+              aria-label={warning ? undefined : "안내 닫기"}
+              onClick={warning ? keep : clear}
+            >
+              {warning ? "계속 쓰기" : "닫기"}
+            </button>
+          )}
           <div role="status">
             {busy && <p className="goal-status">{doing}</p>}
           </div>

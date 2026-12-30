@@ -9,12 +9,14 @@ body {
     "Apple SD Gothic Neo",
     "Malgun Gothic",
     sans-serif;
-  color: #11182a;
+  color: var(--ink);
   word-break: keep-all;
   overflow-wrap: anywhere;
   --line: #e3e7ed;
   --soft: #f8fafc;
   --blue: #2563eb;
+  --ink: #11182a;
+  --muted: #475569;
 }
 #layout {
   display: grid;
@@ -136,7 +138,7 @@ h5,
 em,
 footer {
   font-size: 11px;
-  color: #475569;
+  color: var(--muted);
   font-weight: 500;
 }
 h5 {
@@ -275,7 +277,7 @@ section {
 }
 p {
   margin: 7px 0;
-  color: #475569;
+  color: var(--muted);
 }
 .note p {
   font-size: 13px;
@@ -350,7 +352,7 @@ form textarea {
 summary {
   cursor: pointer;
   font-size: 12px;
-  color: #475569;
+  color: var(--muted);
   margin: 12px 0;
 }
 .actions {
