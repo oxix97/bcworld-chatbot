@@ -595,7 +595,7 @@ def _readings(x: Experience, answers: str) -> list[tuple[ActualValue, Reading | 
                 kept.append((actual, reading if actual.kind == x.goal_kind else None))
                 break
     if any(r and not r.is_goal and a.of == "이룬 값" for a, r in kept):
-        # 이룬 값이 있으면 목표, 정원, 다른 기간의 수는 실적 후보가 아닙니다.
+        # 이룬 값이 있으면 목표, 정원, 다른 기간, 다른 팀의 수는 실적 후보가 아닙니다.
         kept = [(a, r if a.of == "이룬 값" else None) for a, r in kept]
         kept = [(a, r) for a, r in kept if not (r and r.is_goal)]
     return kept
