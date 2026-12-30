@@ -5,7 +5,7 @@ from typing import TypedDict, cast
 
 from ..ai.schemas import Draft
 from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
-from .questions import is_shortfall, shortfall_values
+from .questions import CHANGE_WORDS, is_shortfall, outcome, shortfall_values
 from .writing import (
     formal,
     observed_own_sentences,
@@ -209,6 +209,8 @@ def _with_josa(value: str) -> str:
 
 def goal_actual_sentence(x) -> str:
     """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
+    if getattr(x, "goal_id", ""):
+        return _card_sentence(x)
     x = own_case(x)
     if not is_shortfall(x):
         return ""
@@ -226,6 +228,19 @@ def goal_actual_sentence(x) -> str:
     return (
         f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
         " 목표에 미치지 못했습니다."
+    )
+
+
+def _card_sentence(x) -> str:
+    """목표 카드의 결과 문장입니다. 업무명은 제목에 있고, 이룬 목표도 씁니다(#306)."""
+    judged = outcome(x)
+    if not judged:
+        return ""
+    _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
+    end = "목표를 달성했습니다." if judged == "이룸" else "목표에 미치지 못했습니다."
+    return (
+        f"목표 {_number(x.goal)}{unit} {x.direction}{CHANGE_WORDS[x.goal_kind]} 대비 실적은"
+        f" {_with_josa(_number(x.actual) + unit)} {end}"
     )
 
 
@@ -262,16 +277,11 @@ def _activities(x) -> list[str]:
     return [s for s in kept if not _WILL_END.search(s)]
 
 
-def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
-    x = own_case(x)
-    if not is_shortfall(x):
-        return []
-    # 업무명이 따로 끊긴 문장이면 구간 이름을 붙이지 않습니다.
-    *lead, main = _sentences(goal_actual_sentence(x))
-    parts: list[tuple[str | None, str]] = [(None, s) for s in lead] + [("목표·실적", main)]
+def _reasons(x, downward: bool) -> list[tuple[str | None, str]]:
+    """미달의 원인·대응·계획 문장입니다."""
+    parts: list[tuple[str | None, str]]
     if downward:
-        parts += [(None, s) for s in observed_own_sentences(_activities(x))]
-        parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
+        parts = [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
         if not x.empty_response:
             parts += [
                 ("대응", s)
@@ -283,12 +293,30 @@ def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
                 downward_plan(plan_sentence(s)) for s in _sentences(x.plan)
             )
         ]
-        return [(label, text) for label, text in parts if text]
-    parts += [(None, s) for s in _activities(x)]
-    parts += [("원인", polite(s)) for s in _sentences(x.cause)]
+        return parts
+    parts = [("원인", polite(s)) for s in _sentences(x.cause)]
     if not x.empty_response:
         parts += [("대응", polite(s)) for s in _sentences(x.response)]
-    parts += [("계획", plan_sentence(s)) for s in _sentences(x.plan)]
+    return parts + [("계획", plan_sentence(s)) for s in _sentences(x.plan)]
+
+
+def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
+    if getattr(x, "goal_id", "") and x.items:
+        # 카드의 활동은 줄마다 쓰므로 여기에 넣지 않습니다(#306).
+        main = goal_actual_sentence(x)
+        reasons = _reasons(x, downward) if is_shortfall(x) else []
+        return [(label, text) for label, text in [("목표·실적", main), *reasons] if text]
+    x = own_case(x)
+    if not is_shortfall(x):
+        return []
+    # 업무명이 따로 끊긴 문장이면 구간 이름을 붙이지 않습니다.
+    *lead, main = _sentences(goal_actual_sentence(x))
+    parts: list[tuple[str | None, str]] = [(None, s) for s in lead] + [("목표·실적", main)]
+    activities = _activities(x)
+    if downward:
+        activities = observed_own_sentences(activities)
+    parts += [(None, s) for s in activities]
+    parts += _reasons(x, downward)
     return [(label, text) for label, text in parts if text]
 
 

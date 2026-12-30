@@ -6,14 +6,23 @@ AI가 읽은 값은 읽은 표현을 앱의 규칙으로도 읽어 견줍니다.
 import re
 from decimal import Decimal
 from itertools import pairwise
-from typing import Literal, get_args
+from typing import Literal, NamedTuple, get_args
 
 from ..domain.enums import Direction, GoalKind
 from ..domain.models import GOAL_NAME_MAX, GOAL_TEXT_MAX, Goal
-from ..policies.ai_grounding import Quantity, _goals, _plain, quantities
+from ..policies.ai_grounding import (
+    _BASELINE,
+    _DOWN,
+    _GOAL,
+    _UP,
+    Quantity,
+    _goals,
+    _plain,
+    quantities,
+)
 from ..policies.grounding import normalized, token
-from ..policies.questions import read_limit, read_unit
-from .schemas import GoalDraft
+from ..policies.questions import CHANGE_WORDS, read_limit, read_unit
+from .schemas import ActualValue, GoalDraft
 
 # 글머리표, 번호, 표의 번호 칸, '목표:'입니다. '매출 목표:'처럼 뜻이 있는 이름표는 남깁니다.
 _MARKS_RE = re.compile(
@@ -55,7 +64,6 @@ _DIRECTIONS: dict[str, Direction] = {name: name for name in get_args(Direction)}
 _KINDS: dict[str, GoalKind] = {name: name for name in get_args(GoalKind)}
 COPY_HEAD = "[성과 목표]"
 ASK_CELL = "확인 필요"
-_CHANGE_WORDS: dict[GoalKind, str] = {"도달할 값": "", "줄인 양": " 줄이기", "늘린 양": " 늘리기"}
 _COPIED_TARGET_RE = re.compile(rf"(.+) ({'|'.join(_DIRECTIONS)})( 줄이기| 늘리기)?")
 
 
@@ -164,6 +172,136 @@ def confirmed(value: str, unit: str, quote: str, source: str) -> bool | None:
     # 표현이 여러 번 나오면 어느 것인지 모르므로 모두 같아야 합니다.
     read = [_read_at(place, text) for place in places]
     return all(q is not None and _is_same(q, cell, text) for q in read)
+
+
+# 실적
+
+
+# '1.5시간 단축', '25% 줄었음'처럼 바뀐 양을 적은 말입니다.
+_CHANGED_RE = re.compile(
+    rf"\s*(?:이상|초과)?\s*[을를이가]?\s*(?:({_LESS}|{_DOWN})|{_MORE}|{_UP})"
+)
+
+
+class Reading(NamedTuple):
+    """목표와 견줄 수 있는 실적입니다."""
+
+    value: str  # 목표의 단위로 적은 수입니다.
+    sure: bool
+    starts: list[int]  # 원문에서 읽은 자리입니다.
+    is_goal: bool  # '목표 40명'처럼 목표로 적은 수치입니다.
+
+
+def _unit_name(unit: str) -> str:
+    """앱이 모르는 단위는 글자 그대로 견줍니다."""
+    return _amount("1", unit)[1] or token(unit)
+
+
+def _in_unit(number: str, unit: str, goal_unit: str) -> str | None:
+    """목표의 단위로 적은 수입니다. 단위가 다르면 없습니다."""
+    value = _amount(number, unit)[0]
+    if goal_unit:
+        if _unit_name(unit) != _unit_name(goal_unit):
+            return None
+        value /= _amount("1", goal_unit)[0]
+    if value == _amount(number, "")[0]:
+        return number
+    return f"{value.normalize():,f}" if goal_unit else None
+
+
+def _written_kind(q: Quantity, text: str) -> GoalKind:
+    changed = _CHANGED_RE.match(text, q.end)
+    if not changed:
+        return "도달할 값"
+    return "줄인 양" if changed[1] else "늘린 양"
+
+
+def read_actual(actual: ActualValue, source: str, goal_unit: str, kind: GoalKind) -> Reading | None:
+    """원문에 있는 것을 확인한(confirmed) 실적을 목표와 견줄 수 있게 읽습니다. 단위가 다르면 없습니다."""
+    text, places = _plain(source), _places(actual.quote, source)
+    cell = read_cell(actual.value, actual.unit)
+    if not cell or not places:
+        return None
+    q = _read_at(places[0], text)
+    unit = cell[1] or (q.unit if q else "")
+    # 단위를 모르면 목표와 같은 단위인지 사용자에게 묻습니다.
+    unknown = bool(goal_unit) and not unit
+    value = cell[0] if unknown else _in_unit(cell[0], unit, goal_unit)
+    if value is None:
+        return None
+    sure = (
+        bool(confirmed(actual.value, actual.unit, actual.quote, source))
+        and not unknown
+        # 같은 표현이 여러 번 나오면 하나를 빠뜨렸을 수 있습니다.
+        and len(places) == 1
+        and q is not None
+        and _written_kind(q, text) == kind
+    )
+    found = quantities(text)
+    starts = [
+        next((q.start for q in found if q.start < end and start < q.end), start)
+        for start, end in places
+    ]
+    return Reading(value, sure, starts, bool(_GOAL.search(text[: starts[0]])))
+
+
+def comparable(source: str, goal_unit: str) -> list[Quantity]:
+    """목표와 단위가 같은 수치입니다. 목표로 적은 수치와 '10명 중'처럼 견주는 기준은 뺍니다."""
+    text = _plain(source)
+    return [
+        q
+        for q in _undated(text)
+        if (q.unit or token(read_unit(text[q.end :]))) == _unit_name(goal_unit)
+        and not _GOAL.search(text[: q.start])
+        and not _BASELINE.match(text, q.end)
+    ]
+
+
+def find_actuals(source: str, goal_unit: str) -> list[tuple[str, str, GoalKind, str]]:
+    """규칙으로 읽은 실적의 (수, 단위, 종류, 표현)입니다. 목표와 단위가 같은 수치가 하나일 때만 읽습니다."""
+    text, found = _plain(source), comparable(source, goal_unit)
+    if len(found) != 1 or not _is_whole(found[0], text):
+        return []
+    q = found[0]
+    number, unit = _as_written(q, text)
+    unlisted = "" if unit else read_unit(text[q.end :])
+    quote = text[q.start : q.end] + unlisted
+    return [
+        (
+            number,
+            unit or unlisted,
+            _written_kind(q, text),
+            # '이틀'처럼 숫자로 바꿔 읽은 표현은 원문에 없으므로 줄 전체를 표현으로 씁니다.
+            quote if _places(quote, source) else source,
+        )
+    ]
+
+
+# '3시간에서 2시간 이하로', '기준 3시간'처럼 이름에 남은 기준값과 목표값입니다.
+_VALUE_END_RE = re.compile(
+    r"[^\d\n]{0,8}?(?:이상|초과|이하|이내|미만)(?:으로|로|까지|을|를|의)?(?![가-힣])"
+    r"|\s*(?:에서|→|->|~)"
+)
+
+_VALUE_LABEL_RE = re.compile(r"(?:기준|목표)(?:값|치)?\s*:?\s*$")
+
+
+def name_without_values(name: str, target: str, unit: str) -> str:
+    """AI에 보낼 목표 이름입니다. 규칙으로 읽은 목표는 이름이 원문 그대로라 목표값이 들어 있습니다."""
+    text = whole = _plain(name)
+    known = _amount(target, unit)[0] if target else None
+    for q in reversed(quantities(whole)):
+        before = _VALUE_LABEL_RE.sub("", whole[: q.start])
+        end = _VALUE_END_RE.match(whole, q.end)
+        labeled = before != whole[: q.start]
+        # 앱이 일부만 읽은 수도 목표값입니다.
+        if not (q.value == known or end or labeled) and _is_whole(q, whole):
+            continue
+        stop = end.end() if end else q.end + len("" if q.unit else read_unit(whole[q.end :]))
+        rest = re.sub(r"^(?:으로|로|까지|을|를|의)(?![가-힣])", "", text[stop:])
+        text = f"{before} {rest}"
+    text = _DIRECTION_WORD_RE.sub(" ", text)
+    return " ".join(re.sub(r"\(\s*\)", " ", text).split()).strip(" ,:·-")
 
 
 def _written_direction(target: Quantity, text: str) -> tuple[str, Direction | Literal[""]]:
@@ -336,7 +474,7 @@ def _checked_target(
 
 
 def _target_text(goal: Goal) -> str:
-    return f"{goal.target}{goal.unit} {goal.direction}{_CHANGE_WORDS[goal.kind]}"
+    return f"{goal.target}{goal.unit} {goal.direction}{CHANGE_WORDS[goal.kind]}"
 
 
 def goal_text(goal: Goal) -> str:
@@ -398,7 +536,7 @@ def _parse_line(line: str) -> Goal | None:
             return None
         goal.target, goal.unit = target
         goal.direction = _DIRECTIONS[words[2]]
-        goal.kind = next(kind for kind, word in _CHANGE_WORDS.items() if word == (words[3] or ""))
+        goal.kind = next(kind for kind, word in CHANGE_WORDS.items() if word == (words[3] or ""))
     return goal
 
 

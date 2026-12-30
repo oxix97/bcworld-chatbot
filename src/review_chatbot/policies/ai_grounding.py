@@ -668,13 +668,16 @@ def written_actual(x, text: str) -> str:
     return x.actual if unit in ("", token(x.unit) or goal[1]) else x.actual + unit
 
 
+def written_text(x) -> str:
+    """업무 하나에 대해 사용자가 적은 글입니다. 앱이 만든 목표·실적 문장은 넣지 않습니다(#306)."""
+    return "\n".join(filter(None, (*x.said, *x.unread, x.contribution)))
+
+
 def user_text(x) -> str:
-    """업무 하나에 대해 사용자가 적은 글입니다. 기록이 없으면 빈 문자열입니다."""
+    """사용자가 적은 글과 앱이 만든 목표·실적 문장입니다. 기록이 없으면 빈 문자열입니다."""
     if not (x.said or x.unread):
         return ""
-    return "\n".join(
-        filter(None, (*x.said, *x.unread, x.contribution, shortfall.goal_actual_sentence(x)))
-    )
+    return "\n".join(filter(None, (written_text(x), shortfall.goal_actual_sentence(x))))
 
 
 # 정정

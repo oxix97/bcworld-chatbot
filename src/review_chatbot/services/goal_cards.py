@@ -26,7 +26,8 @@ from ..domain.models import (
     Performance,
     WorkLine,
 )
-from ..policies import goal_items, safety
+from ..policies import goal_items, safety, shortfall
+from ..policies.ai_grounding import FactError
 
 if TYPE_CHECKING:
     from .review import ReviewService
@@ -38,9 +39,7 @@ NOT_SORTED = "AI로 나누지 못했습니다. 한 일마다 목표를 골라 �
 LINES_TEXT_MAX = 10_000
 GOAL_CELLS = ("text", "name", "baseline", "target", "unit", "due")
 # 바뀌면 판정과 앱이 만든 문장이 달라지는 칸입니다.
-JUDGED_CELLS = ("target", "unit", "direction", "kind")
-# AI가 줄과 답에서 읽어 채우는 칸입니다. 줄이 바뀌면 다시 읽습니다.
-READ_CELLS = ("situation", "task", "team_action", "action", "result", "cause", "response", "plan")
+JUDGED_CELLS = ("target", "unit", "direction", "kind", "guessed")
 
 
 def run(
@@ -176,11 +175,35 @@ def _replace_goals(s: ReviewService, goals: list[Goal]) -> None:
 def _judge_again(s: ReviewService, goal: Goal) -> None:
     """목표값이나 방향을 고친 성과의 문장을 다시 만듭니다. AI는 부르지 않습니다."""
     x = _work_of(s, goal.id)
+    before = x.model_copy()
     _fill_goal(x, goal)
+    if x.analysis and (
+        (x.unit, x.goal_kind) != (before.unit, before.goal_kind) or not (x.goal and x.actual)
+    ):
+        # 단위나 종류가 달라지면 저장해 둔 실적 후보에서 다시 고릅니다.
+        goal_items.fill_actual(before, x)
+    if shortfall.goal_actual_sentence(before) == shortfall.goal_actual_sentence(x) and (
+        goal_items.may_claim(before) == goal_items.may_claim(x)
+    ):
+        return
     s._recheck(x)
+    if x.analysis:
+        goal_items.drop_claims(x)
+        goal_items.use_own_words(x, goal_items.dropped_lines(x), downward=s.downward)
     if not x.conflict or x.analysis:
-        for key in s._used_by(x):
-            s.render(key, x)
+        try:
+            _render_all(s, x)
+        except FactError:
+            if not x.analysis:
+                raise
+            # AI를 부르지 않는 길이므로 새 판정과 맞지 않는 AI 문장은 사용자의 문장으로 바꿉니다.
+            goal_items.use_own_words(x, range(1, len(x.memo_units) + 1), downward=s.downward)
+            _render_all(s, x)
+
+
+def _render_all(s: ReviewService, x: Experience) -> None:
+    for key in s._used_by(x):
+        s.render(key, x)
 
 
 # 한 일
@@ -309,6 +332,7 @@ def _new_work(s: ReviewService, owner: str) -> Experience:
 def _fill_goal(x: Experience, goal: Goal | None) -> None:
     if goal:
         x.goal, x.unit, x.direction = goal.target, goal.unit, goal.direction
+        x.goal_kind, x.goal_guessed = goal.kind, goal.guessed
 
 
 def sync(s: ReviewService) -> None:
@@ -382,14 +406,18 @@ def _put_lines(
         quote = quotes[x.short_number - 1]
         x.short_number = texts.index(quote) + 1 if quote in texts else 0
         if not x.short_number:
-            x.actual = ""
+            x.actual, x.actual_guessed = "", False
     x.memo_units = [memo_unit(text) for text in texts]
     x.said = [*(said.get(text, text) for text in texts), periods, *answers] if texts else answers
     x.source_quote = "\n".join(texts)
-    x.items, x.analysis = [], None
-    # Mock은 답을 이 칸에만 남기므로 지우지 않습니다.
+    if x.analysis and not s.ai.uses_user_text:
+        # Mock은 이유로 받은 답을 칸에만 남기므로 줄에서 옮긴 칸만 지웁니다.
+        for cell in goal_items.WORK_CELLS:
+            setattr(x, cell, "")
+    x.items, x.actuals, x.analysis = [], [], None
     if s.ai.uses_user_text:
-        for cell in READ_CELLS:
+        # AI가 줄과 답에서 읽은 칸은 줄이 바뀌면 다시 읽습니다.
+        for cell in goal_items.READ_CELLS:
             setattr(x, cell, "")
         x.empty_response = x.conflict = False
         _fill_goal(x, goal)

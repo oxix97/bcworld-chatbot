@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..ai.schemas import Analysis, MemoUnit, WorkItem
+from ..ai.schemas import ActualValue, Analysis, MemoUnit, WorkItem
 from .enums import Action, Direction, EvidenceSource, GoalKind, Quality, Status
 
 DATA = Path(__file__).resolve().parents[3] / "data"
@@ -132,8 +132,18 @@ class Experience(Model):
     memo_units: list[MemoUnit] = Field(default_factory=list, exclude=True)
     # AI가 준 번호 그대로입니다. 읽을 때는 goal_items.used를 씁니다.
     items: list[WorkItem] = Field(default_factory=list, exclude=True)
-    # 목표 미달을 적은 원문 번호입니다. 없으면 0입니다.
+    # 목표 미달을 적은 원문 번호입니다. 없으면 0입니다. 목표 카드에서는 실적을 읽은 줄 번호입니다.
     short_number: int = Field(default=0, exclude=True)
+    # 목표 카드의 칸입니다(#306). 목표값은 목표 목록에서 채우고 AI의 답으로 바꾸지 않습니다.
+    goal_kind: GoalKind = Field(default="도달할 값", exclude=True)
+    # 원문에 있는 것을 확인한 실적 후보입니다. 하나일 때만 actual에 채웁니다.
+    actuals: list[ActualValue] = Field(default_factory=list, exclude=True)
+    actual_by_user: bool = Field(default=False, exclude=True)
+    # 사용자의 확인을 기다리는 값입니다. 하나라도 참이면 판정하지 않습니다.
+    goal_guessed: bool = Field(default=False, exclude=True)
+    actual_guessed: bool = Field(default=False, exclude=True)
+    # 사용자가 적은 '목표 달성'을 초안에서 뺐습니다.
+    claim_dropped: bool = Field(default=False, exclude=True)
     # Mock이 읽은 본인의 맡은 업무 문장입니다. 값은 목표 미달 문장의 업무 이름으로 쓰는지입니다(#268).
     duties: dict[str, bool] = Field(default_factory=dict, exclude=True)
 

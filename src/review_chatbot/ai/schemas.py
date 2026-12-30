@@ -70,6 +70,34 @@ class GoalAnalysis(BaseModel):
     reject: bool
 
 
+class ActualValue(BaseModel):
+    """목표가 재는 값으로 보이는 실적 하나입니다. 어느 값을 쓸지는 앱과 사용자가 정합니다(#306)."""
+
+    number: int  # 읽은 줄 번호입니다. 답에서 읽었으면 0입니다.
+    value: str
+    unit: str
+    kind: str
+    quote: str  # value를 읽은 표현을 그 줄에서 그대로 옮긴 것입니다.
+
+
+class CardAnalysis(BaseModel):
+    """목표 카드의 줄을 번호마다 정리한 AI의 답입니다. 목표값과 판정은 앱이 정합니다(#306)."""
+
+    items: list[WorkItem]
+    actuals: list[ActualValue]
+    situation: str
+    cause: str
+    response: str
+    empty_response: bool
+    plan: str
+    contribution: str
+    title: str
+    competencies: dict[str, CompetencyNote]
+    feedback: str
+    conflict: bool
+    reject: bool
+
+
 class Message(BaseModel):
     body: str = Field(min_length=1)
 
