@@ -91,7 +91,7 @@ def test_goal_messages_stay_on_screen():
 def test_goal_app_keeps_expiry_notice_and_rescued_text():
     app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
     # 만료되면 단계를 옮겨도 막힌 까닭이 보여야 합니다.
-    assert 'if (!keepNotice && !expired) msg("");' in app
+    assert "if (!keepNotice && !expired) clear();" in app
     # 갈 곳이 없어진 글은 사용자가 '지우기'를 누를 때만 지웁니다.
     assert app.count('rescue("")') == 1
     assert 'onClick={() => rescue("")}' in app
@@ -100,7 +100,7 @@ def test_goal_app_keeps_expiry_notice_and_rescued_text():
 def test_goal_app_shows_refusal_on_top_when_the_form_is_gone():
     app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
     # 고치는 칸이 닫혔으면 거절된 까닭을 화면 위에 보여 줍니다.
-    assert "if (!refuse?.(reason)) tell(refusedText(op, reason));" in app
+    assert "if (!refuse?.(reason)) tell(refusedText(latest.current!, key, job.body, reason));" in app
     # 덧붙인 안내는 까닭 아래 줄에 나옵니다.
     css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
     assert "white-space: pre-line" in css.split(".goal-messages {", 1)[1].split("}", 1)[0]
@@ -117,4 +117,31 @@ def test_number_refusal_hint_matches_the_server_message():
     reason = "수치의 항목과 기간을 입력한 근거 그대로"
     server = WEB.parents[1] / "src" / "review_chatbot" / "policies" / "grounding.py"
     assert reason in server.read_text(encoding="utf-8")
-    assert f'reason.includes("{reason}")' in (WEB / "goal" / "model.ts").read_text(encoding="utf-8")
+    model = (WEB / "goal" / "model.ts").read_text(encoding="utf-8")
+    assert f'reason.indexOf("{reason}")' in model
+    # 실제 AI를 쓸 때는 다른 문구로 거절합니다.
+    reason = "입력하지 않은 수치입니다: "
+    assert f'ValueError(f"{reason}' in server.with_name("ai_grounding.py").read_text(encoding="utf-8")
+    assert f'reason.includes("{reason}")' in model
+
+
+def test_goal_app_keeps_live_regions_in_place():
+    # 상자와 글이 함께 생기면 읽지 않는 화면 읽기 프로그램이 있어, 상자는 늘 두고 글만 바꿉니다.
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    assert '<div className="goal-messages"> <div role="alert"> {told && ' in app
+    assert '<div role="status"> {busy && ' in app
+    # 응답이 이어져도 안내가 쌓이지 않게, 마지막으로 지운 때와 견주어 새로 씁니다.
+    assert "change(changeNotice(base.current!, next, " in app
+
+
+def test_refused_goal_cells_match_the_server_message():
+    # 서버의 문구가 바뀌면 화면이 고칠 칸을 조용히 놓칩니다.
+    server = WEB.parents[1] / "src" / "review_chatbot" / "services" / "goal_cards.py"
+    source = server.read_text(encoding="utf-8")
+    assert 'raise ValueError(f"{name}에는 숫자만 적어 주세요. {advice}")' in source
+    model = (WEB / "goal" / "model.ts").read_text(encoding="utf-8")
+    for cell, name in (("target", "목표값"), ("baseline", "기준값")):
+        assert f'("{cell}", "{name}", ' in source
+        assert f'["{name}에는", "{cell}"]' in model
+    assert 'raise ValueError(f"실적에는 숫자만 적어 주세요.{unit}")' in source
+    assert '["실적에는", "actual"]' in model

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Data } from "../api";
 import { CompetencyStep } from "./CompetencyStep";
-import { COMPETENCIES, entry, recommend, samples, withEntries } from "./sample";
+import { COMPETENCIES, controlNames, entry, recommend, samples, withEntries } from "./sample";
 
 const chips = { default: [{ label: "예시 답", text: "예시 답입니다." }] };
 const render = (data: Data, over: object = {}) =>
@@ -87,4 +87,45 @@ it("하향은 평가자의 문구를 쓴다", () => {
   expect(html).toContain("등급은 평가자가 선택합니다.");
   expect(html).not.toContain("셀프 코멘트");
   expect(render(drafted)).toContain("등급은 본인이 선택합니다.");
+});
+
+it("근거로 쓴 성과에 목표 이름을 붙인다", () => {
+  expect(render(drafted)).toContain("근거: 성과 1 (월 마감 처리 시간 줄이기)");
+  expect(render(found)).toContain("성과 1 (월 마감 처리 시간 줄이기)에서 근거를 찾았습니다");
+});
+
+it("적은 경험으로 초안을 만들지 못했으면 적은 글과 까닭을 보여 준다", () => {
+  const turns = [
+    { message: "후배에게 정산을 알려 줬습니다", reply: question, action: "ASK" },
+    { message: "건너뛰기", reply: "추가 작성하거나 현재 근거를 검토하세요.", action: "PARTIAL" },
+  ];
+  const html = render(withEntries(samples.performancesDone, { [talk]: entry({ source: "w9", turns }) }));
+  expect(html).toContain("후배에게 정산을 알려 줬습니다");
+  expect(html).toContain("적은 내용만으로는 초안을 만들지 못했습니다.");
+  expect(html).toContain("이 역량을 보여 준 경험을 적어 주세요");
+  expect(html).toMatch(/<details[^>]*open/);
+  expect(render(samples.performancesDone)).not.toContain("초안을 만들지 못했습니다");
+});
+
+it("버튼마다 어느 역량인지 이름에 들어 있다", () => {
+  const skipped = withEntries(drafted, {
+    [COMPETENCIES[3]]: entry({ status: "SKIPPED" }),
+    [COMPETENCIES[4]]: entry({ status: "SKIPPED" }),
+    [COMPETENCIES[5]]: entry({ source: "w5", status: "CONFIRMED", body: "글" }),
+    [COMPETENCIES[6]]: entry({ source: "w6", status: "CONFIRMED", body: "글" }),
+  });
+  const revising = { [solving]: { revise: "짧게" }, [expert]: {} };
+  for (const [data, drafts] of [[found, {}], [skipped, {}], [drafted, revising]] as const) {
+    const names = controlNames(render(data, { drafts }));
+    expect(names.length).toBeGreaterThan(7);
+    expect(names.filter((name, i) => names.indexOf(name) !== i)).toEqual([]);
+  }
+  // 직접 고치는 칸, 질문, AI 수정 칸은 묶음의 이름으로 어느 역량인지 알립니다.
+  expect(render(drafted, { drafts: revising })).toContain(
+    `role="group" aria-label="${solving} AI 수정"`,
+  );
+  expect(render(drafted, { drafts: { [solving]: { body: "고치던 글" } } })).toContain(
+    `role="group" aria-label="${solving} 직접 고치기"`,
+  );
+  expect(render(drafted)).toContain(`role="group" aria-label="${expert} 질문"`);
 });

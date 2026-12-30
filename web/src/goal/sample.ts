@@ -203,3 +203,9 @@ export const recommend = (
     })),
   },
 });
+// 화면 읽기 프로그램의 목록에 나오는 버튼, 고르기, 펼치기의 이름입니다.
+export const controlNames = (html: string) =>
+  [...html.matchAll(/<(button|select|summary)([^>]*)>(.*?)<\/\1>/gs)].map(
+    ([, , attributes, inner]) =>
+      attributes.match(/aria-label="([^"]*)"/)?.[1] ?? inner.replace(/<[^>]*>/g, "").trim(),
+  );
