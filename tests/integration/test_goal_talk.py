@@ -1141,6 +1141,41 @@ def test_only_a_whole_app_sentence_is_replaced(old):
         assert goal_items.with_card_result(f"{mine} {HELD}", FULL) == f"{FULL} {mine} {HELD}"
 
 
+@both
+@stages
+@pytest.mark.parametrize("told", [
+    "28명인데 홍보 지연으로", "28명이고 모집 기간 부족으로", "28명으로, 홍보가 늦어진 것으로", "28명(온라인 참여 포함)으로",
+])  # fmt: skip
+def test_words_added_to_the_app_sentence_stay(told, stage, mock):
+    """앱 문장에 까닭을 더해 저장하면 앱 문장으로 되돌리지 않는다."""
+    s, _ = staged(stage, mock, MISSED_ANSWER)
+    placed(s, [TRAINING], [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "actual", "28")
+    mine = MISSED.replace("28명으로", told)
+    s.run(FIRST, "edit", f"{mine} {GUIDE}")
+    assert s.r.entries[FIRST].body == f"{mine} {GUIDE}"
+    # 다음 명령도 되돌리지 않는다
+    s.run(FIRST, "accept")
+    assert s.r.entries[FIRST].body == f"{mine} {GUIDE}"
+
+
+@pytest.mark.parametrize("unit", [
+    "만 원", "억 원", "근무 시간", "건(누적)", "건 (누적)", "%p", "만원", "점/5점", "m²", "",
+])  # fmt: skip
+@pytest.mark.parametrize("kind", ["도달할 값", "줄인 양", "늘린 양"])
+def test_card_sentence_is_known_in_any_unit(unit, kind):
+    """단위 칸에는 빈칸이나 괄호가 든 말도 적을 수 있다. 실적을 고치면 앱 문장이 하나만 남는다."""
+    s = ReviewService()
+    placed(s, [{"text": "가상 목표", "name": "가상 목표", "target": "1,200", "unit": unit, "kind": kind}], [["안내문을 새로 만듦"]])
+    s.run(FIRST, "analyze")
+    for value in ("1100", "1300.5"):
+        s.run(FIRST, "actual", value)
+        app = shortfall.goal_actual_sentence(work(s, FIRST))
+        assert goal_items.is_card_result(app), app
+        assert results_in(s.r.entries[FIRST].body) == [app]
+
+
 def test_every_card_sentence_is_known_as_the_apps():
     for goal, value in ((TRAINING, "28"), (TRAINING | {"direction": "초과"}, "43"), (COST, "25"), (COST | {"kind": "늘린 양"}, "3"),
                         (CLOSING, "2.5"), (CLOSING | {"direction": "미만"}, "1.5"), (TRAINING | {"target": "1,200"}, "1100")):  # fmt: skip
