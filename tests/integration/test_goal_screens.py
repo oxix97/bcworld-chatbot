@@ -42,11 +42,19 @@ def test_goal_screens_tell_provider_only_when_live():
     assert not re.search("openai|gemini", source, re.IGNORECASE)
 
 
-def test_goal_screens_open_only_with_query():
+def test_goal_screens_open_by_default_except_preview():
     main = " ".join((WEB / "main.tsx").read_text(encoding="utf-8").split())
     assert re.search(
-        r"showsGoalScreens\(window\.location\.search\) \? \( <GoalApp [^>]*/> \) : \( <App /> \)", main
+        r'import\.meta\.env\.MODE !== "preview" && showsGoalScreens\(window\.location\.search\)'
+        r" \? \( <GoalApp [^>]*/> \) : \( <App /> \)",
+        main,
     )
+
+
+def test_goal_app_moves_to_current_screens_on_old_server():
+    # 화면이 서버보다 먼저 올라가면 새 명령이 없는 서버를 만납니다.
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    assert 'if (isOldServer(opened)) return window.location.replace("?ui=old");' in app
 
 
 def test_goal_styles_do_not_touch_current_screens():

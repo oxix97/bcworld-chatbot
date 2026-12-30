@@ -30,7 +30,7 @@ import {
 import { card, entry, samples } from "./sample";
 
 it.each([
-  ["", false],
+  ["", true],
   ["?ui=goal", true],
   ["?ui=old", false],
 ])("showsGoalScreens(%s)", (search, shown) => {

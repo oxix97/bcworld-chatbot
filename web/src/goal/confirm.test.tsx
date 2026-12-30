@@ -58,6 +58,7 @@ const goalsStep = (goal: Partial<Goal>, fix?: object, over: object = {}) => (
       data={withGoal(goal)}
       goalsOnly={false}
       drafts={{ goals: "", work: "", fix: fix as never }}
+      unsent={() => false}
       busy={false}
       expired={false}
       onDraft={nothing}
@@ -314,4 +315,20 @@ it("확인을 요청한 목표를 고치면 목표값 칸부터 연다", () => {
     )!.props.value;
   expect(focused({ guessed: true })).toBe("2");
   expect(focused({})).toBe("월 마감 처리 시간 줄이기");
+});
+
+it("보내지 않은 글이 있는 목표 외 업무가 있으면 다시 정리하기 전에 묻는다", () => {
+  const ask = vi.fn(() => false);
+  vi.stubGlobal("confirm", ask);
+  const sort = (unsent: boolean) => {
+    const send = vi.fn(async () => undefined);
+    const drafts = { goals: "", work: "점검표를 만듦" };
+    press(draw(goalsStep({}, undefined, { drafts, send, unsent: () => unsent })), "목표별로 정리하기");
+    return send;
+  };
+  expect(sort(true)).not.toHaveBeenCalled();
+  expect(ask).toHaveBeenCalledOnce();
+  expect(sort(false)).toHaveBeenCalledOnce();
+  expect(ask).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
 });
