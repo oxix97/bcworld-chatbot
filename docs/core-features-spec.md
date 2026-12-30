@@ -11,6 +11,22 @@
 
 ---
 
+## 0. 기본 화면이 바뀐 뒤의 대응 (#308)
+
+기본 화면은 목표를 먼저 적는 새 화면(`web/src/goal/`)입니다. 아래 1~4절의 정의와 `web/src/main.tsx` 근거는 주소에 `?ui=old`를 붙여 여는 옛 화면을 기준으로 적었으며, 새 화면에서는 다음 파일이 같은 기능을 맡습니다.
+
+| 기능 | 새 화면 | 달라진 점 |
+|---|---|---|
+| F1 (`SP-01`~`SP-04`) | `StartStep.tsx`, `GoalsStep.tsx` | 메모를 업무로 나누는 대신 목표를 5개까지 적고 한 일을 목표마다 나눕니다. 줄마다 목표를 바꿀 수 있습니다. |
+| F2 (`SP-05`~`SP-08`) | `CardStep.tsx`, `EntryParts.tsx`, `ReviseBox.tsx` | 목표 하나가 카드 하나입니다. 읽은 실적을 사용자가 확인한 뒤 목표와 견줍니다. |
+| F3 (`SP-09`~`SP-13`) | `CompetencyStep.tsx`, `FinishStep.tsx` | 역량을 한 화면에서 정하고, 쓰지 않을 역량은 적지 않음으로 둡니다. 종합과 복사를 한 화면에서 합니다. |
+| 공통 (`SP-14`, `SP-15`) | `GoalApp.tsx`, `model.ts` | 셀프, 하향 1차, 하향 2차가 같은 다섯 단계를 씁니다. |
+
+- **테스트:** `web/src/goal/`의 Vitest, `tests/integration/test_goal_screens.py`
+- **한계:** [사용 가이드의 알아 둘 점](user-guide.md#알아-둘-점)
+
+---
+
 ## 1. 핵심 기능 F1~F3 정의
 
 ### F1. 경험 입력·자동 분류 (Experience Input & Auto-Classification)
