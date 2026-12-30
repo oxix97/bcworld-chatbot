@@ -405,6 +405,18 @@ def test_several_actuals_wait_for_the_user():
     assert "12건" in written(s) and "20건" in written(s) and "목표" not in written(s)
 
 
+def test_same_unit_in_another_line_is_asked():
+    """AI가 두 줄 가운데 하나만 실적으로 답했다. 틀린 미달을 쓰지 않고 확인을 기다린다."""
+    goal = {"text": "신규 계약 30건 이상", "name": "신규 계약", "target": "30", "unit": "건"}
+    s, _ = cards([goal], [["상반기 12건 계약함", "하반기 20건 계약함"]], answer(
+        item(1, achievement="상반기에 12건을 계약했습니다."), item(2, achievement="하반기에 20건을 계약했습니다."),
+        actuals=[actual(2, "20", "건", "20건")],
+    ))  # fmt: skip
+    s.run(FIRST, "analyze")
+    assert judged(s) == ("20", True, "")
+    assert "12건" in written(s) and "20건" in written(s) and "목표" not in written(s)
+
+
 def test_blocked_line_falls_back_to_its_own_words():
     """문장을 두 번 다 '2.5시간'으로 바꿔 썼다. 그 줄만 원문으로 쓰고 다른 줄과 카드는 그대로 쓴다."""
     lines = ("월 마감을 두 시간 반에 끝냄", "전표 점검표를 새로 만듦")

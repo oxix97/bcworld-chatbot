@@ -288,6 +288,29 @@ def test_one_actual_is_filled_several_are_not():
     assert outcome(x) == "" and len(x.actuals) == 2
 
 
+HALVES = ("상반기 12건 계약함", "하반기 20건 계약함")
+SECOND_HALF = actual(2, "20", "건", "20건")
+
+
+@pytest.mark.parametrize("lines, answers, expected", [
+    (HALVES, [SECOND_HALF], ("20", True, 2)),
+    (HALVES, [actual(1, "12", "건", "12건")], ("12", True, 1)),
+    # AI가 둘 다 답하면 사용자가 고른다
+    (HALVES, [actual(1, "12", "건", "12건"), SECOND_HALF], ("", False, 0)),
+    # 목표와 단위가 다른 수와, 목표로 적은 수는 묻지 않는다
+    (("재고표 3종을 만듦", HALVES[1]), [SECOND_HALF], ("20", False, 2)),
+    (("올해 목표 30건으로 잡음", HALVES[1]), [SECOND_HALF], ("20", False, 2)),
+    # AI가 다른 종류라고 답한 수는 빠뜨린 것이 아니다
+    (("반려를 5건 줄임", HALVES[1]), [actual(1, "5", "건", "5건", kind="줄인 양"), SECOND_HALF], ("20", False, 2)),
+    # 답에서 읽은 실적도 줄에 남은 수를 본다
+    ((HALVES[0], "계약서를 정리함"), [actual(0, "20", "건", "20건")], ("20", True, 0)),
+])  # fmt: skip
+def test_same_unit_in_another_line_is_asked(lines, answers, expected):
+    x = card(*lines, goal="30", unit="건", direction="이상", answers=["하반기에는 20건 계약했습니다."])
+    assert filled(x, *answers) == expected
+    assert outcome(x) == ("미달" if expected[0] and not expected[1] else "")
+
+
 def test_same_number_in_two_lines_is_not_one_actual():
     x = card("상반기 12건", "하반기 12건", goal="20", unit="건", direction="이상")
     assert filled(x, actual(1, "12", "건", "12건"), actual(2, "12", "건", "12건"))[0] == ""
