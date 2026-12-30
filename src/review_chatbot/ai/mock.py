@@ -1,7 +1,7 @@
 import re
 
 from ..domain.models import DOWNWARD_STAGES, SELF_STAGE, C, Experience, Feedback
-from ..policies import safety
+from ..policies import ai_grounding, goal_items, safety
 from ..policies import shortfall as shortfall_policy
 from ..policies.grounding import (
     LIST_MARK,
@@ -28,7 +28,8 @@ from ..policies.writing import (
     polite_sentence,
     unique_sentences,
 )
-from .schemas import Draft, SplitResult
+from .goal_reading import find_actuals, read_goal
+from .schemas import ActualValue, Analysis, Draft, LinePlace, SplitResult
 from .splitter import (
     CONCRETE_VERB_RE,
     NOT_MODIFYING,
@@ -935,13 +936,76 @@ class MockAIClient:
     def split_memo(self, text: str, *, stage=SELF_STAGE) -> SplitResult:
         return split_memo_text(text, downward=stage in DOWNWARD_STAGES)
 
+    def read_goals(self, lines):
+        return [read_goal(line) for line in lines]
+
+    def sort_lines(self, goals, lines, *, stage=SELF_STAGE):
+        """목표 이름과 겹치는 낱말이 가장 많은 목표를 고릅니다. 없거나 여럿이면 -1입니다."""
+        names = [ai_grounding._words(goal.name) for goal in goals]
+        places = []
+        for number, line in enumerate(lines, 1):
+            shared = [len(name & ai_grounding._words(line)) for name in names]
+            best = max(shared)
+            sure = best and shared.count(best) == 1
+            places.append(LinePlace(number=number, goal=shared.index(best) + 1 if sure else -1))
+        return places
+
     def needs_analysis(self, x):
-        return False
+        return bool(x.goal_id and x.memo_units) and x.analysis is None
 
     def analyze_case(self, x, *, stage=SELF_STAGE):
+        """목표 카드의 줄을 정중한 문장으로만 바꿔 정리합니다. 답은 마지막 줄에 잇습니다(#306)."""
+        if not (x.goal_id and x.memo_units):
+            return x
+        before = x.model_copy()
+        downward = stage in DOWNWARD_STAGES
+        units = len(x.memo_units)
+        lines, answers = x.said[:units], [*filter(None, x.said[units + 1 :])]
+        # 답에서 읽은 실적은 줄 번호가 0입니다.
+        sources = [*enumerate(lines, 1), *((0, answer) for answer in answers)]
+        x.actuals = [
+            ActualValue(
+                number=n, value=value, unit=unit, kind=kind, of="이룬 값", quote=quote
+            )
+            for n, source in sources
+            for value, unit, kind, quote in find_actuals(source, x.unit)
+        ]
+        x.actual_guessed = False
+        # 실적을 읽은 줄인지에 따라 문장을 쓰는 칸이 다릅니다.
+        goal_items.fill_actual(before, x)
+        x.items = [goal_items.own_words(x, n, downward=downward) for n in range(1, units + 1)]
+        for answer in answers:
+            goal_items.add_to_item(x.items[-1], goal_items.own_item(x, 0, answer, downward=downward))
+        x.analysis = Analysis(
+            situation="", task="", action="", result="", conflict=False, multiple=False,
+            reject=False, competencies={}, title="", achievement="", comment="", feedback="",
+        )  # fmt: skip
+        goal_items.join_items(x)
+        x.analysis.title = _derive_title(x)
         return x
 
     def extract_evidence(self, x, text, *, stage=SELF_STAGE):
+        if not x.goal_id:
+            return self._read_answer(x, text, stage)
+        before = x.model_copy(deep=True)
+        x = self._read_answer(x, text, stage)
+        # 목표는 목표 목록의 것만 씁니다(#306).
+        kept = ["goal", "unit", "direction"]
+        if before.memo_units:
+            kept += ["situation", "task", "team_action", "action", "result", "actual"]
+        for cell in kept:
+            setattr(x, cell, getattr(before, cell))
+        reasons = ("cause", "response", "empty_response", "plan")
+        if (
+            not before.memo_units
+            or x.conflict
+            or any(getattr(x, cell) != getattr(before, cell) for cell in reasons)
+        ):
+            return x
+        x.said = ai_grounding.said_after(before, x, text, downward=stage in DOWNWARD_STAGES)
+        return self.analyze_case(x, stage=stage)
+
+    def _read_answer(self, x, text, stage):
         raw = text.strip()
         action, result, task = x.action, x.result, x.task
         if has_multiple_tasks(raw):
@@ -1166,6 +1230,8 @@ class MockAIClient:
 
     def generate_performance(self, x, *, stage=SELF_STAGE):
         downward = stage in DOWNWARD_STAGES
+        if x.goal_id and x.items:
+            return goal_items.draft(x, downward=downward)
         if is_shortfall(x):
             return shortfall_policy.draft(x, _shortfall_title(x), downward=downward)
         if downward:
@@ -1229,7 +1295,7 @@ class MockAIClient:
             )
         )
 
-    def generate_overall(self, items, *, stage=SELF_STAGE):
+    def generate_overall(self, items, *, stage=SELF_STAGE, goals=False):
         return Draft(
             body=" ".join(dict.fromkeys(items)).replace(_OWN_INTRO, "")
         )
@@ -1259,7 +1325,7 @@ class MockAIClient:
             stage=stage,
         )
 
-    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE, goals=False):
         return Draft(
             body=body.replace(_OWN_INTRO, "", 1).replace("했습니다.", "하였습니다.")
         )

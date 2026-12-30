@@ -10,7 +10,7 @@ from ..ai.config import ProviderError
 from ..ai.goal_sections import GoalSection, goal_sections, unused_lines
 from ..ai.mock import MockAIClient
 from ..ai.prompts import DOWNWARD_FOLLOWUPS, DOWNWARD_QUESTIONS, QUESTIONS
-from ..ai.schemas import Draft, SplitCase, SplitResult
+from ..ai.schemas import Draft, SplitCase, SplitResult, WorkItem
 from ..ai.splitter import (
     NoWorkError,
     heading_periods,
@@ -52,6 +52,7 @@ from ..policies.ai_grounding import (
     said_after,
     unnumbered,
     user_text,
+    written_text,
 )
 from ..policies.grounding import LIST_MARK
 from ..policies.role_questions import explicit_lead_action, role_question
@@ -63,6 +64,7 @@ from ..policies.writing import (
     polite_sentence,
     unique_sentences,
 )
+from . import goal_cards
 
 T = TypeVar("T")
 
@@ -77,10 +79,14 @@ GOAL_WORK_MESSAGE = (
     "목표로 정리한 성과에는 다른 업무를 합치거나 묶을 수 없습니다."
     " 메모에서 그 목표 아래로 옮겨 다시 붙여넣어 주세요."
 )
+# 목표를 적은 리뷰에서는 쓰지 않는 붙여넣기 명령입니다(#306).
+PASTE_OPS = ("import", "assign", "merge", "group", "goal")
+PASTE_MESSAGE = "목표를 적은 리뷰에서는 쓸 수 없는 기능입니다. 목표와 한 일을 고쳐 주세요."
+# 적지 않음으로 둔 항목에 다시 적는 명령입니다.
+WRITING_OPS = ("chat", "link", "new", "skip", "edit", "apply", "revise")
 # 사용자가 글을 적어 보내는 요청입니다.
 SCREENED = ("chat", "import", "edit", "reference", "goal", "contribution", "revise")
-# 붙여넣기 안내에 이름과 줄을 몇 개까지 적을지입니다.
-NOTICE_NAMES = 3
+DRAFT_REPLY = "확인된 내용만 검토해 주세요."
 KEPT_REPLY = "답변은 받았지만 초안에 반영하지 못했습니다. 기존 초안은 그대로입니다. "
 TITLE_GUIDE = (
     "피평가자가 한 일이면 ‘피평가자가’로 적어 주세요."
@@ -88,6 +94,9 @@ TITLE_GUIDE = (
 )
 SAME_DRAFT = "바꿀 내용을 찾지 못했습니다. 다른 방법으로 요청하거나 한 일을 더 적어 주세요."
 SAME_DRAFT_KEPT = "새로 바꿀 내용을 찾지 못했습니다. 이전 제안은 그대로 있습니다."
+NOTHING_TO_REVISE = "고칠 문장이 없습니다."
+GOAL_TALK_KEPT = "목표가 든 문장은 바꾸지 않았습니다."
+EMPTY_OVERALL = "종합 글을 만들지 못했습니다. 다시 시도해 주세요."
 CONFLICT_REPLY = "수치가 충돌합니다. 맞는 값을 ‘누락은 9건으로 정정합니다.’처럼 입력하세요."
 
 _ACTIVITY_LIST = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)\S")
@@ -106,12 +115,6 @@ def chat_intent(e: Entry, text: str) -> str:
     ):
         return "revise"
     return "chat"
-
-
-def _listed(names: list[str]) -> str:
-    shown = ", ".join(goal_items.clipped(name).rstrip(".") for name in names[:NOTICE_NAMES])
-    more = len(names) - NOTICE_NAMES
-    return f"{shown} 외 {more}건" if more > 0 else shown
 
 
 def activity_only(text):
@@ -159,6 +162,11 @@ def confirm_facts(x, *, downward=False):
 
 
 def has_performance_evidence(x) -> bool:
+    if x.goal_id and x.items:
+        return goal_items.has_text(x)
+    if x.goal_id and x.memo_units and not x.analysis:
+        # 다시 분석할 카드의 앱 문장만 초안으로 보여 주지 않습니다(#306).
+        return bool(x.action)
     # 붙여넣기 메모의 목표 미달 줄은 목표·실적 절을 본인 행동에 넣지 않으므로(#152) 메모 원문에서
     # 확인한 목표·실적만으로도 성과 초안을 만듭니다. 대화 경로(원문 없음)는 지금처럼 원인·대응·계획을 기다립니다.
     # 결과만 적은 붙여넣기 줄은 결과 문장 초안을 보여 주고 본인 행동은 계속 묻습니다(#156).
@@ -236,6 +244,10 @@ class ReviewService:
     def confirmed(self, keys):
         return [k for k in keys if self.r.entries[k].status == "CONFIRMED"]
 
+    def settled(self, k: str) -> bool:
+        """확정했거나 적지 않기로 한 항목입니다(#306)."""
+        return self.r.entries[k].status in ("CONFIRMED", "SKIPPED")
+
     def works(self, k: str) -> list[Experience]:
         """항목이 쓰는 업무입니다. 성과는 대표 업무가 먼저이고 함께 묶은 업무가 뒤에 옵니다."""
         e = self.r.entries[k]
@@ -243,7 +255,7 @@ class ReviewService:
         return [self.r.experiences[i] for i in ids if i in self.r.experiences]
 
     def _slot_of(self, exp_id: str) -> str | None:
-        return next((p for p in P if exp_id in [x.id for x in self.works(p)]), None)
+        return next((p for p in self.r.slots if exp_id in [x.id for x in self.works(p)]), None)
 
     def _used_by(self, x: Experience) -> list[str]:
         return [k for k in self.r.entries if x.id in [w.id for w in self.works(k)]]
@@ -262,12 +274,15 @@ class ReviewService:
         x = self.r.experiences.get(e.source)
         if not x or k == O or e.status == "CONFIRMED":
             return 0
+        if self._is_card(x) and not x.analysis:
+            # 분석하기 전에는 무엇을 물을지 모릅니다(#306).
+            return 0
         return evidence_policy.remaining_questions(
             x,
             k if k in C else None,
             self.ai.recommend_competencies(x),
             active_ask=bool(e.turns and e.turns[-1].action == "ASK"),
-            ask_contribution=self.asks_contribution and k in P,
+            ask_contribution=self.asks_contribution and k in self.r.slots,
         )
 
     def achievement_rate(self, k: str) -> questions.AchievementRate | None:
@@ -277,7 +292,7 @@ class ReviewService:
         return questions.achievement_rate(x) if x else None
 
     def draft_segments(self, k: str) -> list[shortfall_policy.DraftSegment] | None:
-        if k not in P:
+        if k not in self.r.slots:
             return None
         e = self.r.entries[k]
         x = self.r.experiences.get(e.source)
@@ -289,7 +304,11 @@ class ReviewService:
         o = cast(Overall, self.r.entries[O])
         if not o.sources:
             return None
-        pending = [k for k in P + C if k not in o.sources]
+        pending = [
+            k
+            for k in self.r.slots + C
+            if k not in o.sources and self.r.entries[k].status != "SKIPPED"
+        ]
         return {
             "items": list(o.sources),
             "pending": pending,
@@ -297,15 +316,17 @@ class ReviewService:
         }
 
     def competency_recommendations(self) -> dict | None:
-        """성과를 모두 확정하면 활성 역량 전체의 연결 추천과 상태를 한 번에 계산합니다(#39).
+        """성과를 모두 확정하거나 적지 않기로 하면 활성 역량 전체의 연결 추천과 상태를 한 번에 계산합니다(#39).
 
         역량마다 그 역량을 추천한 확정 성과 중 근거 필드가 가장 많은 사례 하나를 고릅니다(같으면 성과 순서).
         질문 한도(사례당 3번)는 같은 사례를 고른 역량끼리 공유하므로, `link_all`과 같은 순서(C)로
         질문을 배정하고 한도를 넘는 역량은 질문 없이 부분 초안(`partial`)으로 둡니다.
         """
-        if len(self.confirmed(P)) < len(P):
+        if not (self.confirmed(self.r.slots) and all(map(self.settled, self.r.slots))):
             return None
-        cases = [(p, self.r.experiences[self.r.entries[p].source]) for p in P]
+        cases = [
+            (p, self.r.experiences[self.r.entries[p].source]) for p in self.confirmed(self.r.slots)
+        ]
         recs = {x.id: self.ai.recommend_competencies(x) for _, x in cases}
         planned = {x.id: list(x.asked) for _, x in cases}
         items = []
@@ -397,8 +418,22 @@ class ReviewService:
             if k in chosen:
                 self.change(k, "link", "", rows[k]["source"])
 
-    def run(self, k, op="chat", text="", source=""):
+    def run(self, k, op="chat", text="", source="", *, goals=None, lines=None):
         self.notice = ""
+        if (
+            op == "chat"
+            and chat_intent(self.r.entries[k], text) == "chat"
+            and (added := goal_cards.lines_with_answer(self, k, text)) is not None
+        ):
+            op, lines = ("lines", added) if added else ("skip", None)
+        if op in goal_cards.OPS:
+            work = ReviewService(self.r.model_copy(deep=True), self.ai)
+            goal_cards.run(work, k, op, text, goals, lines)
+            goal_cards.settle_results(work)
+            self.notice, self.r = work.notice, work.r
+            return
+        if op in PASTE_OPS and self.r.uses_goals:
+            raise ValueError(PASTE_MESSAGE)
         if op == "role":
             if text not in WRITING_ROLES:
                 raise ValueError("팀원 또는 직책자 작성 역할을 선택하세요.")
@@ -436,10 +471,7 @@ class ReviewService:
             and safety.trait_claim(text)
         ):
             raise ValueError(safety.TRAIT_MESSAGE)
-        # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
-        if self.downward and new_work and safety.enters_reference(text, self.r.reference):
-            raise ValueError(safety.REFERENCE_MESSAGE)
-        guide = TITLE_GUIDE if self.downward and new_work and names_by_title(text) else ""
+        guide = self.work_guide(text) if new_work else ""
         work = ReviewService(self.r.model_copy(deep=True), self.ai)
         try:
             result = work.change(k, op, text.strip(), source)
@@ -457,9 +489,19 @@ class ReviewService:
             work = ReviewService(self.r.model_copy(deep=True), self.ai)
             reason = f"{error}. {error.advice}" if error.advice else str(error)
             result = work._keep_answer(k, text.strip(), reason)
+        goal_cards.settle_results(work)
         self.notice = " ".join(filter(None, (self.notice, work.notice, guide)))
         self.r = work.r
         return result
+
+    def work_guide(self, text: str) -> str:
+        """하향 평가에 새로 적은 업무 글에 1차 의견이 있으면 막고, 직급으로 적은 주어가 있으면 안내합니다."""
+        if not self.downward:
+            return ""
+        # 행동과 결과로 나눈 뒤에는 같은 문장이 남지 않아 나누기 전에 대조합니다(#262).
+        if safety.enters_reference(text, self.r.reference):
+            raise ValueError(safety.REFERENCE_MESSAGE)
+        return TITLE_GUIDE if names_by_title(text) else ""
 
     def _keep_answer(self, k: str, text: str, reason: str) -> str:
         e = self.r.entries[k]
@@ -483,7 +525,7 @@ class ReviewService:
         return goal_items.missing_items(x, f"{e.achievement}\n{e.proposal or e.body}")
 
     def imports_view(self) -> list[dict]:
-        slot_by_id = {x.id: p for p in P for x in self.works(p)}
+        slot_by_id = {x.id: p for p in self.r.slots for x in self.works(p)}
         items: list[dict] = []
         for exp_id in self.r.import_ids:
             x = self.r.experiences.get(exp_id)
@@ -493,14 +535,14 @@ class ReviewService:
             recs = self.ai.recommend_competencies(x)
             entry_title = (
                 getattr(self.r.entries[slot], "title", "")
-                if slot in P
+                if slot in self.r.slots
                 else ""
             )
             # 분석 전의 목표 단위 성과는 원문만 알아 무엇을 물을지 아직 모릅니다(#289).
             waiting = bool(x.memo_units) and x.analysis is None
             if waiting:
                 expected_questions = 0
-            elif slot not in P:
+            elif slot not in self.r.slots:
                 expected_questions = evidence_policy.remaining_questions(
                     x,
                     None,
@@ -709,32 +751,64 @@ class ReviewService:
             if self._slot_of(x.id) is None
         ]:
             # 빈 성과가 있으면 자리가 모자라서 빠진 것이 아닙니다.
-            full = all(self.works(p) for p in P)
-            reason = f"성과는 {len(P)}개까지 쓸 수 있어 " if full else ""
-            notices.append(
-                f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {_listed(unused)}."
-            )
+            full = all(self.works(p) for p in self.r.slots)
+            reason = f"성과는 {len(self.r.slots)}개까지 쓸 수 있어 " if full else ""
+            names = goal_items.listed(unused)
+            notices.append(f"{reason}{len(unused)}건은 '{UNUSED_SLOT}'에 두었습니다: {names}.")
         if lines := unused_lines(sent, quotes):
-            notices.append(f"업무로 정리하지 못한 줄 {len(lines)}건: {_listed(lines)}.")
+            notices.append(f"업무로 정리하지 못한 줄 {len(lines)}건: {goal_items.listed(lines)}.")
         return " ".join(notices)
 
     def pending_analysis(self) -> list[str]:
-        """붙여넣은 업무 가운데 AI 분석이 남은 성과입니다. Mock은 항상 비어 있습니다."""
+        """붙여넣은 업무와 목표 카드 가운데 분석이 남은 성과입니다. Mock은 목표 카드만 분석합니다."""
         waiting = set(self.pending_works())
-        return [p for p in P if any(x.id in waiting for x in self.works(p))]
+        return [p for p in self.r.slots if any(x.id in waiting for x in self.works(p))]
 
     def pending_works(self) -> list[str]:
         """AI 분석이 남은 업무 ID입니다. 묶은 업무도 하나씩 따로 분석합니다(#242)."""
         return [
             x.id
-            for p in P
+            for p in self.r.slots
             for x in self.works(p)
-            if x.id in self.r.import_ids and self.ai.needs_analysis(x)
+            if self._is_pasted(x)
+            and self.r.entries[p].status != "SKIPPED"
+            and self.ai.needs_analysis(x)
         ]
+
+    def _is_pasted(self, x: Experience) -> bool:
+        """붙여넣은 글로 만든 업무인지 봅니다. 목표 카드는 한 일이 있어야 합니다(#306)."""
+        return x.id in self.r.import_ids or bool(x.goal_id and x.memo_units)
+
+    def _is_card(self, x: Experience | None) -> bool:
+        """줄이 있는 목표 카드인지 봅니다(#306)."""
+        return bool(x and x.goal_id and x.memo_units)
 
     def _basis(self, x: Experience, facts: str) -> str:
         """초안과 대조할 근거입니다. AI가 쓴 글은 사용자가 적은 글과 대조합니다(#231)."""
-        return (user_text(x) if self.ai.uses_user_text else "") or facts
+        known = (user_text(x) if self.ai.uses_user_text else "") or facts
+        if x.goal_id and (judged := shortfall_policy.goal_actual_sentence(x)):
+            # 앱 문장에는 이름이 없지만 사용자는 목표 이름과 함께 적을 수 있습니다.
+            known += f"\n{x.goal_name}: {judged}"
+        if self._is_card(x):
+            known += f"\n{self._polite(x)}"
+        return known
+
+    def _polite(self, x: Experience) -> str:
+        """카드에 적은 글을 정중한 문장으로 바꾼 것입니다. 끝맺음만 바꾼 문장이 막히지 않게 근거에 더합니다."""
+        text = goal_items.own_sentences(x, downward=self.downward)
+        if not self.ai.uses_user_text:
+            # Mock은 이유로 받은 답을 said가 아니라 칸에 적힌 그대로 남깁니다.
+            text = closed(text, *map(polite_sentence, (x.cause, x.response, x.plan)))
+        return text
+
+    def _written(self, x: Experience) -> str:
+        """AI가 정리한 글과 대조할 근거입니다. 카드에서는 앱 문장을 빼야 목표값을 실적으로 쓴 글이 막힙니다(#306)."""
+        if not self._is_card(x):
+            return user_text(x)
+        written = [written_text(x), self._polite(x)]
+        if not self.ai.uses_user_text:
+            written += [x.cause, x.response, x.plan]
+        return "\n".join(filter(None, written))
 
     def _ask(
         self,
@@ -762,9 +836,11 @@ class ReviewService:
         if error:
             where = f"원문 {error.number}번 문장: " if error.number else ""
             reasons.insert(0, f"{where}{error}")
-        if reasons and self.ai.retry(
-            FactError("\n".join(reasons), error.text if error else "")
-        ):
+        rejected = error.text if error else ""
+        if self.r.uses_goals:
+            # 다시 쓰게 할 때도 앱 문장과 목표가 든 문장은 보내지 않습니다(#306).
+            rejected = goal_items.take_goal_talk(rejected, self._goal_results())[0]
+        if reasons and self.ai.retry(FactError("\n".join(reasons), rejected)):
             try:
                 second, second_error, (still_dropped, still_lost) = attempt()
             except ProviderError:
@@ -783,6 +859,50 @@ class ReviewService:
             raise error from None
         return cast(T, first)
 
+    def _ask_case(
+        self, call: Callable[[], Experience], check: Callable[[Experience], object]
+    ) -> Experience:
+        """업무 하나를 정리합니다. 카드는 다시 물어도 막히거나 빠진 줄만 사용자의 문장으로 씁니다(#306)."""
+        answers: list[Experience] = []
+
+        def remembered() -> Experience:
+            answers.append(call())
+            return answers[-1]
+
+        error = None
+        try:
+            x = self._ask(remembered, check, self._gaps)
+        except FactError as caught:
+            if not (answers and self._is_card(answers[-1])):
+                raise
+            x, error = answers[-1], caught
+        if not self._is_card(x) or x.conflict:
+            return x
+        fixed = x.model_copy(deep=True)
+        if self._use_own_words(fixed):
+            try:
+                check(fixed)
+                return fixed
+            except FactError as caught:
+                # 처음 답도 막혔으면 줄을 바꾼 뒤에도 남은 이유를 알립니다.
+                if error:
+                    error = caught
+        if error:
+            raise error from None
+        return x
+
+    def _use_own_words(self, x: Experience) -> bool:
+        """막히거나 빠진 줄은 사용자의 문장으로 바꾸고, 막힌 역량 문안은 비웁니다."""
+        lines = {*goal_items.dropped_lines(x)}
+        lines |= {i.number for i in goal_items.used(x) if self._line_error(x, i)}
+        goal_items.use_own_words(x, lines, downward=self.downward)
+        facts = self._written(x)
+        blocked = False
+        for note in x.analysis.competencies.values() if x.analysis else ():
+            if not all(self._is_grounded(x, text, facts) for text in (note.reason, note.comment)):
+                note.reason, note.comment, blocked = "", "", True
+        return bool(lines) or blocked
+
     def _gaps(self, x: Experience) -> tuple[int, list[str]]:
         """목표 단위 성과의 초안에서 빠진 것입니다. 다른 업무는 빠진 것을 찾지 않습니다."""
         if not x.memo_units:
@@ -795,9 +915,15 @@ class ReviewService:
     def _validate(
         self, x: Experience | None, text: str, facts: str, **checks: Any
     ) -> None:
-        """글을 근거와 대조합니다. x가 없으면 종합평가입니다.
+        """글을 근거와 대조합니다. x가 없으면 종합평가이고, 그 맨 앞의 앱 문장은 보지 않습니다(#306).
 
         목표 단위면 다른 원문에서 이룬 목표는 미달과 견주지 않습니다(#289)."""
+        if not x:
+            text = text.replace(self._goal_results(), "")
+        if not self.ai.uses_user_text:
+            # Mock은 원문 번호를 읽지 않습니다. 줄이 있는 목표 카드도 업무 전체와 대조합니다(#306).
+            self.ai.validate(text, facts, **checks)
+            return
         works = [x] if x else self._overall_works()
         if reached := {
             sentence
@@ -831,6 +957,13 @@ class ReviewService:
         x.said, x.unread = said, unread
         if x.conflict:
             return
+        if self._is_card(x):
+            goal_items.fill_actual(before, x, heard)
+            if self.ai.uses_user_text:
+                told = self._told(before, heard)
+                goal_items.use_user_words(before, x, told, downward=self.downward)
+                self._keep_competencies(before, x, heard)
+            goal_items.drop_claims(x)
         if x.memo_units:
             self._clear_unusable(before, x, heard)
         known = x.model_copy(update={"contribution": before.contribution})
@@ -840,13 +973,14 @@ class ReviewService:
                 error = FactError(f"앞서 정정한 수치가 빠졌습니다: {value}")
                 error.advice = goal_items.drop_advice(value)
                 raise error
-        facts = user_text(known)
+        facts = self._written(known)
         self._check_facts(x, facts)
         a = x.analysis
         if a is None:
             return
-        for text in (a.title, a.achievement, a.comment, a.feedback):
+        for text in (a.title, a.achievement, a.comment):
             self._validate(x, text, facts, **self.checks())
+        self._validate(x, a.feedback, facts, **self.checks())
         for note in a.competencies.values():
             self._validate(x, note.reason, facts, **self.checks())
             self._validate(x, note.comment, facts, **self.checks())
@@ -854,27 +988,72 @@ class ReviewService:
             # 초안에 쓸 수 없는 답도 다시 쓰게 하려고 미리 만들어 봅니다.
             self._performance_draft(x)
 
+    def _keep_competencies(self, before: Experience, x: Experience, heard: str) -> None:
+        """새 답만 더한 분석에서 AI가 빠뜨린 역량은 앞에서 찾은 근거를 남깁니다(#306).
+
+        줄이 바뀌면 앞의 정리를 지우므로 남길 것도 없습니다. 정정하는 답이면 앞의 근거가 틀렸을 수 있어 남기지 않습니다."""
+        if not (before.analysis and x.analysis) or _CORRECTING.search(heard):
+            return
+        teams = {item.number for item in goal_items.used(before) if item.team_action}
+        if any(item.team_action and item.number not in teams for item in goal_items.used(x)):
+            # 새 답으로 다른 팀이 한 일이 된 줄이 있으면 앞의 근거도 틀렸을 수 있습니다.
+            return
+        facts = self._written(x.model_copy(update={"contribution": before.contribution}))
+        notes = x.analysis.competencies
+        for key, note in before.analysis.competencies.items():
+            missing = key not in notes or not notes[key].reason
+            if missing and all(self._is_grounded(x, t, facts) for t in (note.reason, note.comment)):
+                notes[key] = note.model_copy()
+
+    def _told(self, x: Experience, heard: str) -> dict[str, str]:
+        """{물은 칸: 그 질문에 바로 이어 적은 답}입니다. heard는 아직 대화에 없는 이번 답입니다."""
+        told: dict[str, str] = {}
+        for key in self._used_by(x):
+            turns = self.r.entries[key].turns
+            answers = [*(turn.message for turn in turns[1:]), heard]
+            told |= {t.gap: answer for t, answer in zip(turns, answers, strict=False) if t.gap}
+        return told
+
     def _check_items(self, x: Experience) -> None:
         """세부 실적의 글을 자기 원문하고만 대조해 다른 원문과 섞인 답을 찾습니다(#289)."""
         for i in goal_items.used(x):
-            source = goal_items.source_of(x, i.number)
-            for text in (i.action, i.result, i.team_action, i.achievement, i.comment):
-                try:
-                    self._validate(x, text, source, **self.checks())
-                except FactError as error:
-                    error.number = i.number
-                    raise
+            if error := self._line_error(x, i):
+                error.number = i.number
+                raise error
+
+    def _line_error(self, x: Experience, i: WorkItem) -> FactError | None:
+        source = goal_items.source_of(x, i.number)
+        card = self._is_card(x)
+        if card:
+            source += f"\n{goal_items.own_sentence(x, i.number, downward=self.downward)}"
+        for cell in goal_items.LINE_CELLS:
+            text = getattr(i, cell)
+            if card:
+                # 쓸 수 없는 달성 표현은 초안에서 빼므로 보지 않습니다.
+                text = goal_items.without_claims(x, text)
+            try:
+                self._validate(x, text, source, **self.checks())
+            except FactError as error:
+                return error
+        return None
 
     def _clear_unusable(self, before: Experience, x: Experience, heard: str) -> None:
         """없어도 초안을 쓸 수 있는 칸이 근거와 맞지 않으면 다시 묻지 않고 그 칸만 비웁니다(#289).
 
-        미달의 원인·대응·계획은 앞서 확인한 내용이 있으면 되돌리고, 없으면 질문이 다시 묻습니다.
+        미달의 원인·대응·계획과 카드의 상황·기여는 앞서 확인한 내용이 있으면 되돌리고, 없으면 질문이 다시 묻습니다.
         정정하는 답이면 앞의 내용이 틀렸을 수 있으므로 되돌리지 않습니다.
         AI 제목은 목표 이름이 있으면 쓰지 않습니다."""
-        if questions.is_shortfall(x):
-            source = goal_items.source_of(x, x.short_number)
+        names = ["cause", "response", "plan"]
+        source = goal_items.source_of(x, x.short_number)
+        if x.goal_id:
+            # 카드의 이유는 판정과 관계없이 모든 줄에서 읽습니다. AI가 이번에 채운 기여는 근거가 아닙니다(#306).
+            names += ["situation", "contribution"]
+            source = self._written(x.model_copy(update={"contribution": before.contribution}))
+            if x.analysis and not self._is_grounded(x, x.analysis.feedback, source):
+                x.analysis.feedback = ""
+        if x.goal_id or questions.is_shortfall(x):
             fixing = _CORRECTING.search(heard)
-            for name in ("cause", "response", "plan"):
+            for name in names:
                 if not self._is_grounded(x, getattr(x, name), source):
                     known = "" if fixing else getattr(before, name)
                     kept = known if self._is_grounded(x, known, source) else ""
@@ -890,7 +1069,7 @@ class ReviewService:
             return False
         return True
 
-    def _check_facts(self, x: Experience, facts: str, **correction: str) -> None:
+    def _check_facts(self, x: Experience, facts: str, **correction: Any) -> None:
         for fact in (
             x.situation,
             x.task,
@@ -909,25 +1088,27 @@ class ReviewService:
 
     def _analyze_import(self, k: str, exp_id: str = "") -> None:
         waiting = [x.id for x in self.works(k) if x.id in self.pending_works()]
-        if exp_id and exp_id not in self.r.import_ids:
+        named = self.r.experiences.get(exp_id)
+        if exp_id and not (named and self._is_pasted(named)):
             raise ValueError("분류된 업무를 찾을 수 없습니다.")
         if not waiting or (exp_id and exp_id not in waiting):
             return
         before = self.r.experiences[exp_id or waiting[0]]
-        x = self._ask(
+        x = self._ask_case(
             lambda: self.ai.analyze_case(
                 before.model_copy(deep=True), **self.stage_kw()
             ),
             lambda answer: self._check_analysis(
                 before, answer, before.said, before.unread
             ),
-            self._gaps,
         )
         self.r.experiences[x.id] = x
         used = self._used_by(x)
         for key in used:
             self.invalidate(key)
         if x.conflict:
+            if self._is_card(x):
+                self.ask_next(k)
             reply = CONFLICT_REPLY
             if x.id != self.r.entries[k].source:
                 self.render(k, x)
@@ -944,6 +1125,8 @@ class ReviewService:
         x.revision += 1
         for key in used:
             self.render(key, x)
+        if self._is_card(x):
+            self.ask_next(k)
 
     def _assign_import(self, target_slot: str, exp_id: str) -> None:
         if target_slot not in IMPORT_SLOTS:
@@ -997,7 +1180,7 @@ class ReviewService:
             self._share_goal(slot, *goals.pop())
 
     def _merge_imports(self, k: str, keep_id: str, absorb_id: str) -> None:
-        if k not in P:
+        if k not in self.r.slots:
             raise ValueError("성과 항목에서 업무를 합치세요.")
         if not keep_id or not absorb_id or keep_id == absorb_id:
             raise ValueError("합칠 서로 다른 두 업무를 선택하세요.")
@@ -1118,7 +1301,7 @@ class ReviewService:
         self.r.reference = text
 
     def _performance_case(self, k: str) -> Experience:
-        x = self.r.experiences.get(self.r.entries[k].source) if k in P else None
+        x = self.r.experiences.get(self.r.entries[k].source) if k in self.r.slots else None
         if x is None:
             raise ValueError("성과에 업무를 먼저 적어 주세요.")
         return x
@@ -1155,7 +1338,7 @@ class ReviewService:
             e = self.r.entries[key]
             if not e.body:
                 continue
-            if key in P and (len(self.works(key)) > 1 or x.memo_units):
+            if key in self.r.slots and (len(self.works(key)) > 1 or x.memo_units):
                 # 묶은 초안은 업무별로, 목표 단위 초안은 원문별로 다시 만듭니다. 직접 고친 문안은 그대로 둡니다.
                 body, proposal = e.body, e.proposal
                 # 앱이 만든 초안과 다르면 적용한 AI 수정입니다(#289).
@@ -1280,9 +1463,7 @@ class ReviewService:
     def _revised(
         self,
         x: Experience | None,
-        body: str,
-        facts: str,
-        request: str,
+        revise: Callable[[], Any],
         basis: str,
         check: Callable[[str], None],
     ) -> Draft:
@@ -1292,12 +1473,45 @@ class ReviewService:
                 reason = safety.edit_reason(revision.reason)
                 self._validate(x, reason, basis, **self.checks())
 
-        return self._ask(
-            lambda: Draft.model_validate(
-                self.ai.revise_draft(body, facts, request, **self.stage_kw())
-            ),
-            checked,
-        )
+        return self._ask(lambda: Draft.model_validate(revise()), checked)
+
+    def _revise_beside_goals(
+        self, k: str, x: Experience | None, request: str, basis: str, check: Callable[[str], None]
+    ) -> Draft | None:
+        """목표가 든 문장은 AI에 보내지 않고 고친 글의 제자리에 되돌립니다(#306). 보낼 문장이 없으면 None입니다."""
+        body = self.r.entries[k].body
+        works = [x] if x else self._overall_works()
+        app = shortfall_policy.goal_actual_sentence(x) if x else self._goal_results()
+        draft, held = goal_items.take_goal_talk(body, app)
+        if not draft:
+            return None
+        source = "\n".join((draft, *map(written_text, works)))
+        if x:
+            facts = goal_items.facts(x) or written_text(x)
+        else:
+            facts = "\n".join(self._confirmed_texts().values())
+        # 실적이 바뀌기 전에 넣은 앱 문장은 되돌리지 않고 지금 앱 문장으로 바꿉니다.
+        stale = [pair for pair in held if x and goal_items.is_card_result(pair[1])]
+        held = [pair for pair in held if pair not in stale]
+        had_app = bool(app) and (app in body or bool(stale))
+
+        def revise() -> Draft:
+            revision = Draft.model_validate(
+                self.ai.revise_draft(draft, facts, request, **self.stage_kw(), goals=True)
+            )
+            text, reason = formal(revision.body), revision.reason
+            if self.ai.uses_user_text:
+                text = goal_items.without_goal_talk(text, source, works)
+                reason = goal_items.without_goal_talk(reason, source, works)
+            if not text:
+                return Draft(body=body)
+            text = goal_items.put_back(text, held)
+            return Draft(body=f"{app} {text}" if had_app else text, reason=reason)
+
+        revision = self._revised(x, revise, basis, check)
+        if held:
+            revision.reason = " ".join(filter(None, (revision.reason, GOAL_TALK_KEPT)))
+        return revision
 
     def _revise_group(self, k: str, body: str, request: str) -> tuple[str, str]:
         """묶은 초안은 업무마다 따로 AI에 보내 서로의 내용이 섞이지 않게 합니다."""
@@ -1309,9 +1523,7 @@ class ReviewService:
             facts = confirm_facts(x, downward=self.downward)
             revision = self._revised(
                 x,
-                text,
-                facts,
-                request,
+                partial(self.ai.revise_draft, text, facts, request, **self.stage_kw()),
                 self._basis(x, facts),
                 partial(self._check_work, x),
             )
@@ -1325,6 +1537,33 @@ class ReviewService:
         """종합평가의 근거가 된 업무입니다."""
         keys = cast(Overall, self.r.entries[O]).sources
         return list({x.id: x for key in keys for x in self.works(key)}.values())
+
+    def _goal_results(self) -> str:
+        """종합의 맨 앞에 두는 앱 문장입니다. 종합에 쓴 성과만 셉니다(#306)."""
+        keys = [k for k in cast(Overall, self.r.entries[O]).sources if k in self.r.slots]
+        works = [x for k in keys for x in self.works(k)]
+        return goal_items.overall_results(works, sum(bool(goal.target) for goal in self.r.goals))
+
+    def _confirmed_texts(self) -> dict[str, str]:
+        """종합의 근거로 AI에 보낼 업무별 확정한 글입니다. 목표 카드의 앱 문장은 뺍니다(#306)."""
+        items: dict[str, str] = {}
+        for key in cast(Overall, self.r.entries[O]).sources:
+            entry = self.r.entries[key]
+            x = self.r.experiences[entry.source]
+            if key in C and x.id in items:
+                body = self._beside_result(x, entry.body)
+                if x.analysis and body:
+                    items[x.id] += f"\n{key} · {body}"
+            else:
+                texts = self._overall_items(key)
+                items |= {i: self._beside_result(x, text) for i, text in texts.items()}
+        return {i: text for i, text in items.items() if text.strip() or not self.r.uses_goals}
+
+    def _beside_result(self, x: Experience, text: str) -> str:
+        """목표 카드면 지금과 앞서 넣은 앱 문장을 뺀, AI에 보낼 글입니다(#306)."""
+        if not x.goal_id:
+            return text
+        return goal_items.with_card_result(text, "")
 
     def _team_sources(self, k: str) -> list[tuple[str, str, str]]:
         """종합평가에 팀이 한 일이 빠졌는지 볼 (팀 행동, 결과, 주요 실적)입니다."""
@@ -1388,6 +1627,8 @@ class ReviewService:
         r = self.r
         e = r.entries[k]
         x = r.experiences.get(e.source)
+        if e.status == "SKIPPED" and op in WRITING_OPS:
+            e.status = "EDITING"
         if op == "keep":
             if e.status == "NEEDS_REVIEW":
                 raise ValueError("정정된 근거를 반영하거나 문안을 직접 편집하세요.")
@@ -1397,76 +1638,97 @@ class ReviewService:
             e.grade = t or None
             return
         if op == "overall":
-            keys = self.confirmed(P + C)
-            if not self.confirmed(P) or not self.confirmed(C):
+            keys = self.confirmed(self.r.slots + C)
+            if not self.confirmed(self.r.slots) or not self.confirmed(C):
                 raise ValueError("성과와 역량을 각각 하나 이상 확인하세요.")
-            items = {}
-            for key in keys:
-                entry = r.entries[key]
-                if key in C and entry.source in items:
-                    if r.experiences[entry.source].analysis:
-                        items[entry.source] += f"\n{key} · {entry.body}"
-                else:
-                    items |= self._overall_items(key)
-            facts = "\n".join(items.values())
             # 막히면 run이 바뀐 내용을 모두 버립니다.
             e.sources = keys
+            items = self._confirmed_texts()
+            facts = "\n".join(items.values())
             overall_checks = {
                 **self.checks(),
                 "off_goal": any(
                     r.experiences[r.entries[key].source].off_goal for key in keys
                 ),
             }
-            d = self._ask(
-                lambda: Draft.model_validate(
-                    self.ai.generate_overall(list(items.values()), **self.stage_kw())
-                ),
+
+            def summarized() -> str:
+                options: dict[str, Any] = self.stage_kw()
+                if r.uses_goals:
+                    options["goals"] = True
+                texts = list(items.values())
+                body = Draft.model_validate(self.ai.generate_overall(texts, **options)).body
+                if r.uses_goals and self.ai.uses_user_text:
+                    # 역량 문안은 앞에 역량 이름을 붙여 보내므로 문안을 따로 더합니다.
+                    source = "\n".join((facts, *(r.entries[key].body for key in keys if key in C)))
+                    return goal_items.without_goal_talk(body, source, self._overall_works())
+                return body
+
+            def check_summary(body: str) -> None:
                 # Mock은 지금처럼 팀 문장까지 더한 뒤 한 번만 봅니다.
-                lambda answer: self.ai.uses_user_text
-                and self._validate(None, answer.body, facts, **overall_checks),
-            )
-            d.body = unique_sentences(d.body)
-            for key in self.confirmed(P):
+                if self.ai.uses_user_text:
+                    self._validate(None, body, facts, **overall_checks)
+
+            body = unique_sentences(self._ask(summarized, check_summary)) if items else ""
+            for key in self.confirmed(self.r.slots):
                 for team_action, result, achievement in self._team_sources(key):
                     # 실적은 정중체로 바꿔 두므로 팀 문장도 같은 문체로 비교합니다.
                     team = formal(team_action)
                     if (
                         team
                         and team in achievement
-                        and not contains_result(d.body, team)
+                        and not contains_result(body, team)
                         and not any(
-                            actor in d.body
+                            actor in body
                             for actor in ("팀이", "팀에서", "팀은", "팀의")
                         )
                     ):
                         missing = team
-                        if result and not contains_result(d.body, result):
+                        if result and not contains_result(body, result):
                             missing = achievement
-                        d.body = missing + " " + d.body
-            self._validate(None, d.body, facts, **overall_checks)
+                        body = missing + " " + body
+            self._validate(None, body, facts, **overall_checks)
+            body = " ".join(filter(None, (self._goal_results(), body)))
+            if not body:
+                raise ValueError(EMPTY_OVERALL)
             e.status = "EDITING"
             e.quality = "PARTIAL" if self.overall_scope()["partial"] else "SUFFICIENT"
-            return self.offer(e, formal(d.body))
+            return self.offer(e, formal(body))
         if op in ("confirm", "accept", "edit", "apply", "revise"):
             if k == O and e.status == "NEEDS_REVIEW":
                 raise ValueError("종합을 다시 생성하세요.")
             if k != O and x is None:
                 raise ValueError("근거를 먼저 추가하세요.")
+            app = "" if x else self._goal_results()
             facts = (
                 confirm_facts(x, downward=self.downward)
                 if x
-                else " ".join(evidence(r.entries[i]) for i in e.sources)
+                else " ".join((*(evidence(r.entries[i]) for i in e.sources), app))
             )
+            if x and self._is_card(x):
+                # 분석하지 못한 카드도 적은 줄을 근거로 직접 쓸 수 있습니다(#306).
+                facts = facts or written_text(x)
             basis = self._basis(x, facts) if x else facts
             checks = {**self.checks(), "off_goal": bool(x and x.off_goal)}
 
+            works = self.works(k) if x else self._overall_works()
+            written = "\n".join((*map(written_text, works), "" if x else facts))
+
             def check(text):
-                if k in P:
+                if k in self.r.slots:
                     self._check_performance(k, text)
                 else:
                     self._validate(x, text, basis, **checks)
 
+            def check_accepted(text):
+                """사용자가 받아들일 글입니다. 이미 있던 글의 수는 직접 고칠 때만 다시 봅니다."""
+                known = written if op == "edit" else f"{written}\n{e.body}"
+                goal_items.check_goal_talk(text, works, known)
+                check(text)
+
             if op in ("confirm", "accept"):
+                if k in self.r.slots and self._is_card(x) and not (x.analysis or e.edited):
+                    raise ValueError("분석이 끝난 뒤 확정하세요.")
                 if e.quality == "EMPTY":
                     raise ValueError("근거를 먼저 추가하세요.")
                 if any(w.conflict for w in self.works(k)[1:]):
@@ -1474,7 +1736,7 @@ class ReviewService:
                         "함께 묶은 업무에 서로 맞지 않는 수치가 있습니다. 그 업무를 대표로 바꿔 맞는 값을 알려 주세요."
                     )
                 completion.check(e, x, op == "accept")
-                check(e.body)
+                check_accepted(e.body)
                 if e.status != "CONFIRMED":
                     self.invalidate(k)
                 e.status = "CONFIRMED"
@@ -1486,9 +1748,17 @@ class ReviewService:
                     # 묶은 초안은 업무 안의 줄바꿈을 공백으로 바꿔 돌려주므로 공백 차이는 보지 않습니다.
                     same = t.split() in [text.split() for text in before]
                 else:
-                    if x and x.memo_units:
-                        facts = goal_items.facts(x)
-                    revision = self._revised(x, e.body, facts, t, basis, check)
+                    beside_goals = x.goal_id if x else r.uses_goals
+                    if beside_goals:
+                        revision = self._revise_beside_goals(k, x, t, basis, check)
+                        if not revision:
+                            self.notice = NOTHING_TO_REVISE
+                            return "REVISE"
+                    else:
+                        if x and x.memo_units:
+                            facts = goal_items.facts(x) or facts
+                        revise = partial(self.ai.revise_draft, e.body, facts, t, **self.stage_kw())
+                        revision = self._revised(x, revise, basis, check)
                     t, reason = formal(revision.body), revision.reason
                     same = t in before
                 if same:
@@ -1498,18 +1768,27 @@ class ReviewService:
                 return "REVISE"
             if op == "apply":
                 t = e.proposal
+            if op == "edit" and x and x.goal_id:
+                # 화면에 있던 옛 앱 문장을 그대로 두고 고친 글은 막지 않습니다.
+                t = goal_cards.settled(x, t, e.body)
             if not t or not facts:
                 raise ValueError("먼저 근거를 작성하세요.")
-            check(t)
+            check_accepted(t)
+            if op == "edit" and (
+                told := goal_items.goal_talk_notice(t, e.body, works, written, app)
+            ):
+                self.notice = told
             self.invalidate(k)
             e.body = t
+            if e.quality == "EMPTY" and self._is_card(x):
+                e.quality = "PARTIAL"
             e.edited = op == "edit"
             e.proposal = ""
             return
         if k == O:
             raise ValueError("성과나 역량에서 근거를 수정하세요.")
         if op == "link":
-            if k not in C or source not in self.confirmed(P):
+            if k not in C or source not in self.confirmed(self.r.slots):
                 raise ValueError("확인된 성과를 선택하세요.")
             x = r.experiences[r.entries[source].source]
             if e.source == x.id and (
@@ -1600,11 +1879,13 @@ class ReviewService:
                         unread = []
                     self._check_analysis(before, answer, said, unread, heard)
 
-                x = self._ask(extract, check_answer, self._gaps)
+                x = self._ask_case(extract, check_answer)
             else:
                 x = Experience.model_validate(
                     self.ai.extract_evidence(x, t, **self.stage_kw())
                 )
+                if self._is_card(x) and x.analysis:
+                    goal_items.fill_actual(before, x, t)
             if (
                 isinstance(self.ai, MockAIClient)
                 and r.user.role == "직책자"
@@ -1614,7 +1895,7 @@ class ReviewService:
                 x.action = explicit_lead_action(t)
             if not self.ai.uses_user_text:
                 previous = experience_facts(before)
-                evidence_input = "\n".join(filter(None, (previous, t)))
+                evidence_input = "\n".join(filter(None, (self._basis(before, previous), t)))
                 if before.duties and x.task == before.task:
                     # 바꾸지 않은 업무의 수치는 '6건으로 정정합니다'가 가리킬 후보가 아닙니다(#268).
                     previous = experience_facts(before.model_copy(update={"task": ""}))
@@ -1673,7 +1954,7 @@ class ReviewService:
             x, k if k in C else None, self.ai.recommend_competencies(x)
         )
         action = "PARTIAL" if gap else "DRAFT"
-        reply = "확인된 내용만 검토해 주세요."
+        reply = DRAFT_REPLY
         # 목표 단위에서 이번에 비운 칸은 정정했다는 안내보다 먼저 다시 묻습니다(#289).
         emptied = x.memo_units and {
             "원인": before.cause, "대응": before.response, "계획": before.plan
@@ -1696,16 +1977,23 @@ class ReviewService:
         elif op == "feedback":
             # 묶은 초안은 대표 업무의 문안만 봅니다.
             sections = self._sections(k, e.body)
-            body = sections[0][2] if sections else e.body
-            e.feedback = self._ask(
-                lambda: self.ai.review_feedback(x, body, k, **self.stage_kw()),
-                lambda feedback: self._check_feedback(feedback, x),
-            )
+            body = self._beside_result(x, sections[0][2] if sections else e.body)
+
+            def reviewed() -> Feedback:
+                feedback = self.ai.review_feedback(x, body, k, **self.stage_kw())
+                if x.goal_id and self.ai.uses_user_text:
+                    said = goal_items.without_goal_talk(feedback.suggestion, written_text(x), [x])
+                    feedback.suggestion = said or DRAFT_REPLY
+                return feedback
+
+            e.feedback = self._ask(reviewed, lambda feedback: self._check_feedback(feedback, x))
             action, reply = "FEEDBACK", e.feedback.suggestion
         elif (
             changed
             and gap not in C
             and not emptied
+            # 카드에서는 정정했다는 안내보다 다음 질문이 먼저입니다(#306).
+            and not x.goal_id
             and (
                 (
                     before.action
@@ -1719,7 +2007,7 @@ class ReviewService:
         ):
             action, reply = "REVISE", "정정된 근거와 연결 문안을 확인하세요."
             if (
-                k in P
+                k in self.r.slots
                 and not revised_shortfall
                 and before.action != x.action
                 and x.action.startswith(polite_sentence(before.action))
@@ -1741,13 +2029,11 @@ class ReviewService:
                 reply = self.ask_skill(gap, x, before.action)
             else:
                 x.asked = [*x.asked, gap]
-                reply = role_question(
-                    r.user.role, gap, t, e.turns, stage=r.user.evaluation_type
-                )
+                reply = self.gap_question(x, gap, t, e.turns)
         elif (
             not gap
             and op == "chat"
-            and k in P
+            and k in self.r.slots
             and self.asks_contribution
             and not x.contribution
             and "기여" not in x.asked
@@ -1755,13 +2041,11 @@ class ReviewService:
         ):
             x.asked = [*x.asked, "기여"]
             action = "ASK"
-            reply = role_question(
-                r.user.role, "기여", t, e.turns, stage=r.user.evaluation_type
-            )
+            reply = self.gap_question(x, "기여", t, e.turns)
         elif gap:
             reply = "추가 작성하거나 현재 근거를 검토하세요."
-        # 충돌 안내의 예시 수치는 근거가 아닌 고정 문구라 대조하지 않습니다(#263).
-        if reply != CONFLICT_REPLY:
+        # 충돌 안내의 예시 수치(#263)와 카드의 질문에 넣은 목표값(#306)은 앱이 만든 문구라 대조하지 않습니다.
+        if reply != CONFLICT_REPLY and not (x.goal_id and action == "ASK"):
             self._validate(
                 x, reply, self._basis(x, experience_facts(x)), **self.checks()
             )
@@ -1775,9 +2059,45 @@ class ReviewService:
                 }.get(op, op),
                 action=action,
                 reply=reply,
+                gap=x.asked[-1] if action == "ASK" else "",
             )
         )
         return action
+
+    def gap_question(self, x: Experience, gap: str, latest: str, turns: list[Turn]) -> str:
+        """빠진 항목 하나를 묻는 문장입니다. 목표 카드의 이유와 계획은 목표와 실적을 짚어 묻습니다(#306)."""
+        user = self.r.user
+        pointed = goal_cards.question(x, gap, downward=self.downward) if x.goal_id else ""
+        return pointed or role_question(
+            user.role, gap, latest, turns, stage=user.evaluation_type
+        )
+
+    def ask_next(self, k: str) -> None:
+        """목표 카드가 지금 물을 것 하나를 마지막 대화로 남깁니다(#306).
+
+        답하지 않은 질문은 판정이 바뀌면 거두거나 고쳐 쓰고, 거둔 질문은 세 번 한도에 세지 않습니다."""
+        e = self.r.entries[k]
+        x = self.r.experiences[e.source]
+        # 반영하지 못한 답 앞의 질문은 화면에 그대로 있습니다.
+        turn = next((t for t in reversed(e.turns) if not t.reply.startswith(KEPT_REPLY)), None)
+        if turn and turn.action != "ASK":
+            turn = None
+        if turn:
+            x.asked = [item for item in x.asked if item != turn.gap]
+        gap = None
+        if x.analysis and not x.conflict:
+            gap = questions.missing(x, None, self.ai.recommend_competencies(x))
+            if not gap and turn and turn.gap == "기여" and not x.contribution:
+                gap = "기여"
+        if gap and gap not in x.asked and len(x.asked) < evidence_policy.MAX_QUESTIONS:
+            x.asked = [*x.asked, gap]
+            if not turn:
+                turn = Turn(message="업무 분석", action="ASK", reply="")
+                e.turns.append(turn)
+            turn.gap = gap
+            turn.reply = self.gap_question(x, gap, x.source_quote, e.turns)
+        elif turn:
+            turn.action, turn.gap, turn.reply = "DRAFT", "", DRAFT_REPLY
 
     def needs_question(self, k, x):
         return (
@@ -1805,7 +2125,7 @@ class ReviewService:
 
     def render(self, k, x):
         e = self.r.entries[k]
-        if k in P:
+        if k in self.r.slots:
             # 묶은 업무가 바뀌어도 질문과 피드백은 대표 업무를 기준으로 합니다.
             x = self.r.experiences[e.source]
         rec = self.ai.recommend_competencies(x)
@@ -1813,20 +2133,20 @@ class ReviewService:
         e.feedback = self.ai.generate_feedback(x, gap, **self.stage_kw())
         self._check_feedback(e.feedback, x)
         e.quality = "PARTIAL" if gap else "SUFFICIENT"
-        has_evidence = has_performance_evidence(x) if k in P else bool(x.action)
+        has_evidence = has_performance_evidence(x) if k in self.r.slots else bool(x.action)
         if not has_evidence or (k in C and k not in rec) or self.needs_question(k, x):
+            if x.goal_id and isinstance(e, Performance):
+                # 근거가 없어진 실적 문장이 카드에 남지 않게 합니다(#306).
+                e.achievement = ""
             if e.edited:
-                e.quality = "EMPTY"
+                e.quality = "PARTIAL" if k in self.r.slots and self._is_card(x) else "EMPTY"
                 e.proposal = ""
                 return
             e.quality = "EMPTY"
             e.body = e.proposal = ""
             return
         if k in C:
-            d = Draft.model_validate(
-                self.ai.generate_competency(x, k, **self.stage_kw())
-            )
-            return self.offer(e, self._checked_draft(x, d).body)
+            return self.offer(e, self.competency_draft(k, x).body)
         works = self.works(k)
         if len(works) == 1:
             d = self._performance_draft(x)
@@ -1845,6 +2165,10 @@ class ReviewService:
         )
         self.offer(e, "\n\n".join(f"{h}\n{d.body}" for h, _, d in drafts))
 
+    def competency_draft(self, k: str, x: Experience) -> Draft:
+        d = Draft.model_validate(self.ai.generate_competency(x, k, **self.stage_kw()))
+        return self._checked_draft(x, d)
+
     def _performance_draft(self, x: Experience) -> Draft:
         """업무 하나로 만든 성과 초안입니다."""
         d = Draft.model_validate(self.ai.generate_performance(x, **self.stage_kw()))
@@ -1854,13 +2178,14 @@ class ReviewService:
     def _checked_draft(self, x: Experience, d: Draft, *, performance=False) -> Draft:
         if x.off_goal:
             d = self._without_goal_claims(x, d)
-        if performance and x.contribution:
-            added = unique_sentences(polite_sentence(x.contribution), exclude=d.body)
+        contribution = goal_items.without_claims(x, x.contribution)
+        if performance and contribution:
+            added = unique_sentences(polite_sentence(contribution), exclude=d.body)
             d.body = f"{d.body} {added}".strip()
         facts = self._basis(x, experience_facts(x))
         checks = {**self.checks(), "off_goal": x.off_goal}
         # 목표 이름은 사용자가 적은 말이라 제목으로 쓸 때만 근거와 대조하지 않습니다(#289).
-        if not (x.memo_units and d.title == x.goal_name):
+        if not ((x.memo_units or x.goal_id) and d.title == x.goal_name):
             self._validate(x, d.title, facts, **checks)
         shortfall = shortfall_policy.required_values(x) if performance else None
         self._validate(x, d.body, facts, shortfall=shortfall, **checks)

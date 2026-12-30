@@ -1,12 +1,12 @@
 from typing import Any, Protocol
 
-from ..domain.models import SELF_STAGE, Experience, Feedback
+from ..domain.models import SELF_STAGE, Experience, Feedback, Goal
 from ..policies.ai_grounding import FactError
-from .schemas import Draft, SplitResult
+from .schemas import Draft, LinePlace, SplitResult
 
 
 class AIClient(Protocol):
-    """stage는 하향 평가에서만 넘깁니다. 셀프 평가 호출은 stage 없이 기존 형태를 유지합니다."""
+    """stage는 하향 평가에서만, goals는 목표를 적은 리뷰에서만 넘깁니다. 다른 호출은 기존 형태를 유지합니다."""
 
     # AI가 쓴 글을 정리한 칸이 아니라 사용자가 적은 글과 대조하는지(#231)
     uses_user_text: bool
@@ -14,6 +14,10 @@ class AIClient(Protocol):
     def validate(self, text: str, facts: str, **checks: Any) -> None: ...
     def retry(self, error: FactError) -> bool: ...
     def split_memo(self, text: str, *, stage: str = SELF_STAGE) -> SplitResult: ...
+    def read_goals(self, lines: list[str]) -> list[Goal]: ...
+    def sort_lines(
+        self, goals: list[Goal], lines: list[str], *, stage: str = SELF_STAGE
+    ) -> list[LinePlace]: ...
     def extract_evidence(
         self, x: Experience, text: str, *, stage: str = SELF_STAGE
     ) -> Experience: ...
@@ -24,7 +28,9 @@ class AIClient(Protocol):
     def generate_competency(
         self, x: Experience, key: str, *, stage: str = SELF_STAGE
     ) -> Draft: ...
-    def generate_overall(self, items: list[str], *, stage: str = SELF_STAGE) -> Draft: ...
+    def generate_overall(
+        self, items: list[str], *, stage: str = SELF_STAGE, goals: bool = False
+    ) -> Draft: ...
     def review_feedback(
         self, x: Experience, body: str, key: str, *, stage: str = SELF_STAGE
     ) -> Feedback: ...
@@ -32,5 +38,11 @@ class AIClient(Protocol):
         self, x: Experience, gap: str | None, *, stage: str = SELF_STAGE
     ) -> Feedback: ...
     def revise_draft(
-        self, body: str, facts: str = "", instruction: str = "", *, stage: str = SELF_STAGE
+        self,
+        body: str,
+        facts: str = "",
+        instruction: str = "",
+        *,
+        stage: str = SELF_STAGE,
+        goals: bool = False,
     ) -> Draft: ...
