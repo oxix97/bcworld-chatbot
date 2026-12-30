@@ -257,6 +257,16 @@ def comparable(source: str, goal_unit: str) -> list[Quantity]:
     ]
 
 
+def unread(source: str, goal_unit: str, quotes: list[str]) -> list[Quantity]:
+    """목표와 단위가 같은 수치 가운데 읽은 표현(quotes)에 들지 않은 것입니다."""
+    places = [place for quote in quotes for place in _places(quote, source)]
+    return [
+        q
+        for q in comparable(source, goal_unit)
+        if not any(q.start < end and start < q.end for start, end in places)
+    ]
+
+
 def find_actuals(source: str, goal_unit: str) -> list[tuple[str, str, GoalKind, str]]:
     """규칙으로 읽은 실적의 (수, 단위, 종류, 표현)입니다. 목표와 단위가 같은 수치가 하나일 때만 읽습니다."""
     text, found = _plain(source), comparable(source, goal_unit)

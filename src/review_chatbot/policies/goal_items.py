@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..ai.goal_reading import Reading, comparable, confirmed, read_actual
+from ..ai.goal_reading import Reading, confirmed, read_actual, unread
 from ..ai.schemas import ActualValue, Draft, WorkItem
 from ..domain.models import Experience
 from . import safety, shortfall
@@ -423,9 +423,7 @@ def fill_actual(before: Experience, x: Experience, heard: str = "") -> None:
         return
     number, reading = single
     x.actual, x.short_number = reading.value, number
-    x.actual_guessed = (
-        unsure or not reading.sure or reading.is_goal or _left_unread(x, number, reading)
-    )
+    x.actual_guessed = unsure or not reading.sure or reading.is_goal or _left_unread(x)
 
 
 def _distinct(found: list[tuple[int, Reading]]) -> list[tuple[int, Reading]]:
@@ -442,11 +440,15 @@ def _distinct(found: list[tuple[int, Reading]]) -> list[tuple[int, Reading]]:
     return [v for (value, number, _), v in kept.items() if number or value not in in_lines]
 
 
-def _left_unread(x: Experience, number: int, reading: Reading) -> bool:
-    """같은 줄에 목표와 단위가 같은 다른 수치가 있는지 봅니다. AI가 실적 하나를 빠뜨렸을 수 있습니다."""
-    if not number:
-        return False
-    return any(q.start not in reading.starts for q in comparable(x.said[number - 1], x.unit))
+def _left_unread(x: Experience) -> bool:
+    """카드의 줄에 AI가 말하지 않은 같은 단위의 수치가 있는지 봅니다. AI가 실적 하나를 빠뜨렸을 수 있습니다."""
+    # 답에서 읽은 실적은 정정한 줄에도 같은 수치로 남아 있습니다.
+    known = [] if x.short_number else _cell(x.actual, x.unit)
+    return any(
+        not _has(q, known)
+        for n in range(1, len(x.memo_units) + 1)
+        for q in unread(x.said[n - 1], x.unit, [a.quote for a in x.actuals if a.number == n])
+    )
 
 
 def _still_written(before: Experience, x: Experience, heard: str) -> bool:
