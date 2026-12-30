@@ -160,6 +160,20 @@ def test_competency_and_its_reason_have_no_goal_talk():
     assert s.r.entries[SHARING].body == shown.comment == GUIDE and "목표" not in shown.reason
 
 
+def test_old_target_in_the_name_is_not_an_actual():
+    """목표값 칸만 고치면 이름에는 옛 목표값이 남는다. 그 수도 실적처럼 쓰지 못한다."""
+    named = TRAINING | {"name": "신입 교육 참여 40명 이상"}
+    revision = {"body": f"{GUIDE} 교육에 40명이 참여했습니다.", "reason": "표현을 다듬었습니다."}
+    s, _ = cards([named], [REACHED_LINES], REACHED_ANSWER, revision, revision)
+    finished(s, FIRST)
+    edited_goal(s, target="20")
+    for key in (FIRST, SHARING):
+        s.run(key, "revise", "다듬어 주세요")
+        assert "교육에 40명이 참여했습니다." not in on_screen(s)
+    with pytest.raises(ValueError, match="목표값을 실적처럼 적었습니다"):
+        s.run(FIRST, "edit", f"{GUIDE} 교육에 40명이 참여했습니다.")
+
+
 def test_verdict_words_need_the_same_word_from_the_user():
     """'목표'가 없어도 달성, 미달, 충족은 사용자가 적었을 때만 둔다."""
     first = answer(item(1, "요건 충족 여부를 확인했습니다. 인원 미달을 막았습니다."), item(2, "기준을 충족했습니다."))
