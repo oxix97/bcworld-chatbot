@@ -263,6 +263,20 @@ def test_typed_actual_settles_a_conflict(typed, again, outcome):
     assert len(sent) == 3 and s.pending_analysis() == [] and f"실적은 {typed}명" in written(s)
 
 
+def test_confirmed_actual_ends_the_conflict():
+    """적은 실적은 AI에 보내지 않아 AI가 또 충돌이라고 답할 수 있다. 새 답이 없으면 적은 실적으로 쓴다."""
+    conflict = {**MISSED_ANSWER, "conflict": True}
+    s, sent = cards([TRAINING], [MISSED_LINES], conflict, conflict, conflict)
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "actual", "28")
+    s.run(FIRST, "analyze")
+    assert len(sent) == 2 and s.pending_analysis() == [] and not work(s, FIRST).conflict
+    assert judged(s)[:2] == ("28", "미달") and MISSED in written(s) and "안내문을 새로 만들었습니다." in written(s)
+    # 새 답을 보낸 요청의 충돌은 알린다
+    s.run(FIRST, text="참여한 사람은 35명이었습니다.")
+    assert work(s, FIRST).conflict and s.r.entries[FIRST].turns[-1].reply == CONFLICT_REPLY
+
+
 def test_answers_of_a_card_keep_the_questions_going():
     """AI가 답마다 한 일을 다시 써도 다음 질문을 묻는다."""
     again = {
@@ -429,7 +443,68 @@ def test_number_that_cannot_be_replaced_is_told():
     ))  # fmt: skip
     s.run(FIRST, "actual", "1.5")
     assert judged(s)[:2] == ("1.5", "이룸") and s.r.lines[0].text == line and len(sent) == 1
-    assert "한 일에 적은 수치는 바꾸지 못했습니다" in s.notice
+    assert "옛 수치가 남아 있습니다" in s.notice
+
+
+@pytest.mark.parametrize("second, texts", [
+    ("28명에게만 안내 메일이 갔습니다.", ["신입 교육에 28명이 참여했습니다.", "28명에게만 안내 메일이 갔습니다."]),
+    ("안내 메일이 늦게 갔습니다.", ["신입 교육에 31명이 참여했습니다.", "안내 메일이 늦게 갔습니다."]),
+])  # fmt: skip
+def test_only_one_text_is_renumbered(second, texts):
+    """실적을 답에서 읽었고 같은 수가 답 둘에 있으면 어느 것이 실적인지 몰라 둘 다 둔다."""
+    read = MADE_ANSWER | {"actuals": [actual(0, "28", "명", "28명")]}
+    s, _ = analyzed(TRAINING, MADE, MADE_ANSWER, read, read)
+    s.run(FIRST, text="신입 교육에 28명이 참여했습니다.")
+    s.run(FIRST, text=second)
+    assert judged(s)[:2] == ("28", "미달")
+    s.run(FIRST, "actual", "31")
+    assert work(s, FIRST).said[-2:] == texts and judged(s)[:2] == ("31", "미달")
+    assert ("옛 수치가 남아 있습니다" in s.notice) == ("28" in str(texts))
+
+
+@pytest.mark.parametrize("mock", [True, False])
+def test_old_actual_left_in_a_text_is_told(mock):
+    why = "홍보가 늦어 28명만 참여했습니다."
+    again = {**MISSED_ANSWER, "cause": why}
+    s = ReviewService() if mock else live(MISSED_ANSWER, again, again)[0]
+    placed(s, [TRAINING], [(MISSED_LINES[0], "안내문을 작성함")] if mock else [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, text=why)
+    s.run(FIRST, "actual", "31")
+    # 실적을 읽은 줄만 바꾸고, 이유에 남은 28명은 알린다
+    assert s.r.lines[0].text == "신입 교육에 31명이 참여함" and why in str(work(s, FIRST)) and "옛 수치가 남아 있습니다" in s.notice
+
+
+@pytest.mark.parametrize("when", ["분석 전", "분석 뒤"])
+def test_line_that_says_another_actual_is_noted(when):
+    """줄에 다른 실적이 적혀 있으면 다시 분석하고 맞다고 확인한 뒤에도 카드에서 알린다."""
+    line = "신입 교육에 28명 신청, 28명 참여"
+    first = answer(item(1, achievement="신입 교육에 28명이 신청하고 28명이 참여했습니다."), actuals=[actual(1, "28", "명", "28명 참여")])
+    again = {**first, "items": [*first["items"], item(2, "안내문을 새로 만들었습니다.")]}
+    s, _ = cards([TRAINING], [[line]], *([first] if when == "분석 뒤" else []), again)
+    if when == "분석 뒤":
+        s.run(FIRST, "analyze")
+    s.run(FIRST, "actual", "31")
+    # 분석하기 전에는 줄의 실적을 아직 읽지 않았다
+    assert ("옛 수치가 남아 있습니다" in s.notice) == (when == "분석 뒤") and s.r.lines[0].text == line
+    note = "한 일에는 실적이 28명으로 적혀 있습니다"
+    s.run(FIRST, "lines", lines=[*s.r.lines, WorkLine(text="안내문을 새로 만듦", place=s.r.goals[0].id)])
+    s.run(FIRST, "analyze")
+    assert note in card(s)["notes"] and card(s)["actual"] == "31"
+    s.run(FIRST, "actual", "31")
+    assert note in card(s)["notes"] and judged(s)[:2] == ("31", "미달")
+    # 줄의 값으로 되돌리면 알릴 것이 없다
+    s.run(FIRST, "actual", "28")
+    assert card(s)["notes"] == []
+
+
+def test_place_that_is_not_the_actual_is_not_noted():
+    """AI가 정원이라고 답한 40명은 한 일에 적은 실적이 아니다."""
+    s, _ = analyzed(TRAINING, ["정원 40명 강의실을 예약함"], answer(
+        item(1, "정원 40명 강의실을 예약했습니다."), actuals=[actual(1, "40", "명", "40명", of="대상이나 정원")],
+    ))  # fmt: skip
+    s.run(FIRST, "actual", "28")
+    assert card(s)["notes"] == []
 
 
 def test_doubtful_reading_never_rewrites_the_line():
@@ -438,7 +513,7 @@ def test_doubtful_reading_never_rewrites_the_line():
     assert card(s)["actual_guessed"] and card(s)["actual"] == "20"
     s.run(FIRST, "actual", "32")
     assert [line.text for line in s.r.lines] == [*HALVES] and work(s, FIRST).said[:2] == [*HALVES]
-    assert judged(s)[:2] == ("32", "이룸") and "바꾸지 못했습니다" in s.notice
+    assert judged(s)[:2] == ("32", "이룸") and "옛 수치가 남아 있습니다" in s.notice
     assert s.pending_analysis() == [] and len(sent) == 1
     assert "12건" in written(s) and "20건" in written(s)
     # 확인을 마친 값을 다시 고치는 것은 정정이 아니라 새로 적는 것이다
@@ -540,7 +615,10 @@ def test_choosing_a_choice_needs_no_ai():
     s.run(FIRST, "actual", "32")
     assert judged(s) == ("32", "이룸", "목표를 이뤘습니다", "달성률 106.7%")
     assert "실적은 32건" in s.r.entries[FIRST].body and s.pending_analysis() == [] and len(sent) == 1
-    # 고른 뒤에도 바꿔 고를 수 있다
+    # 고른 뒤에도 바꿔 고를 수 있다. 고르는 것은 고치는 것이 아니라 알리지 않는다
+    s.run(FIRST, "actual", "12")
+    s.run(FIRST, "actual", "20")
+    assert s.notice == ""
     s.run(FIRST, "actual", "12")
     assert card(s)["choices"] == before and judged(s)[:2] == ("12", "미달") and "18건 적었던" in shown(s)
     s.run(FIRST, "actual", "32")

@@ -22,6 +22,7 @@ from review_chatbot.domain.models import (
     O,
     WorkLine,
 )
+from review_chatbot.policies.questions import outcome
 from review_chatbot.policies.safety import REFERENCE_MESSAGE, TRAIT_MESSAGE
 from review_chatbot.services.goal_cards import READ_WITHOUT_AI
 from review_chatbot.services.review import TITLE_GUIDE, ReviewService
@@ -354,11 +355,67 @@ def test_reading_the_actual_follows_its_line():
     assert (x.goal, x.unit, x.actual, x.short_number) == ("40", "명", "", 0)
 
 
-def test_actual_written_by_the_user_stays():
-    s, _ = written()
-    work(s, FIRST).actual = "12"
-    moved(s, "재고표를 정비함", UNUSED_SLOT)
-    assert work(s, FIRST).actual == "12"
+def test_actual_goes_with_its_lines():
+    """합계를 고른 줄이나 카드의 마지막 줄이 빠지면 실적도 없다. 상관없는 줄이 빠지면 남는다."""
+    halves, made = ("상반기 12건 계약함", "하반기 20건 계약함"), "안내문을 새로 만듦"
+    contract = {"text": "신규 계약 30건 이상", "name": "신규 계약", "target": "30", "unit": "건"}
+    first = {
+        **analysis("안내문을 새로 만들었습니다."),
+        "items": [
+            {"number": n, "action": "", "result": text, "team_action": "", "achievement": text, "comment": "", "unfinished": False}
+            for n, text in enumerate(("상반기에 12건을 계약했습니다.", "하반기에 20건을 계약했습니다.", "안내문을 새로 만들었습니다."), 1)
+        ],
+        "actuals": [
+            {"number": n, "value": v, "unit": "건", "kind": "도달할 값", "of": "이룬 값", "quote": f"{v}건"} for n, v in ((1, "12"), (2, "20"))
+        ],
+    }  # fmt: skip
+
+    def chosen(value):
+        s, _ = live(first)
+        goals = [Goal(**contract), Goal(text="안내 자료 품질", name="안내 자료 품질")]
+        s.run(FIRST, "goals", goals=goals)
+        s.run(FIRST, "lines", lines=[WorkLine(text=t, place=s.r.goals[0].id) for t in (*halves, made)])
+        if value == "32":
+            s.run(FIRST, "analyze")
+        s.run(FIRST, "actual", value)
+        assert outcome(work(s, FIRST)) == "이룸"
+        return s, s.r.goals[1].id
+
+    s, other = chosen("32")
+    moved(s, made, other)
+    assert (work(s, FIRST).actual, outcome(work(s, FIRST))) == ("32", "이룸")
+    # 다시 분석하기 전에 줄이 또 빠지면 합계에 든 줄인지 모르므로 맞는지 묻는다
+    moved(s, halves[0], other)
+    assert (work(s, FIRST).actual, work(s, FIRST).actual_guessed) == ("32", True)
+
+    s, other = chosen("32")
+    moved(s, halves[0], other)
+    assert (work(s, FIRST).actual, outcome(work(s, FIRST))) == ("", "")
+
+    # 분석하기 전에 직접 적은 실적
+    s, other = chosen("35")
+    for text in (*halves, made):
+        moved(s, text, other)
+    assert (work(s, FIRST).actual, work(s, FIRST).actual_by_user) == ("", False)
+
+
+@pytest.mark.parametrize("mock", [True, False])
+@pytest.mark.parametrize("text", ["모르겠습니다", "잘 모르겠어요.", "없음", "해당 없습니다."])
+def test_unknown_answer_is_not_a_line(text, mock):
+    s, sent = (ReviewService(), []) if mock else live()
+    s.run(FIRST, "goals", goals=goals_of("재고 정리"))
+    s.run(FIRST, text=text)
+    assert s.r.lines == [] and s.pending_analysis() == [] and sent == []
+    turn = s.r.entries[FIRST].turns[-1]
+    assert (turn.message, turn.action) == (text, "PARTIAL")
+
+
+@pytest.mark.parametrize("text", ["모르는 고객에게 안내함", "누락이 없음을 확인함", "모르겠습니다\n안내문을 만듦"])
+def test_answer_with_an_unknown_word_is_a_line(text):
+    s, _ = live()
+    s.run(FIRST, "goals", goals=goals_of("재고 정리"))
+    s.run(FIRST, text=text)
+    assert [line.text for line in s.r.lines] == text.split("\n")
 
 
 def test_linked_competency_is_checked_again():
