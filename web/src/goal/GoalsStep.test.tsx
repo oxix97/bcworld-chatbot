@@ -78,5 +78,32 @@ it("평가 쓰기에서는 줄마다 고치기가, 목표마다 한 일 더하�
   const html = render(samples.toCheck);
   for (const { text } of samples.toCheck.review.lines!)
     expect(html).toContain(`aria-label="한 일 고치기: ${text}"`);
-  expect(html.match(/한 일 더하기/g)).toHaveLength(2);
+  expect(html.match(/>한 일 더하기</g)).toHaveLength(2);
+});
+
+it("적는 방법은 글을 적어도 사라지지 않게 칸 위에 둔다", () => {
+  const html = render(samples.empty, { drafts: { goals: "목표", work: "한 일" } });
+  const fixed = html.replace(/placeholder="[^"]*"/g, "");
+  expect(fixed).toContain("한 줄에 하나씩, 5개까지 적어 주세요.");
+  expect(fixed.match(/한 줄에 하나씩/g)).toHaveLength(2);
+});
+
+it("목표마다 한 일 더하기의 이름이 다르다", () => {
+  expect(render(samples.toCheck)).toContain('aria-label="한 일 더하기: 신입 교육 참여 늘리기"');
+});
+
+it("목표가 없으면 어느 목표인지 묻지 않고 목표부터 적으라고 한다", () => {
+  const { review } = samples.toCheck;
+  const html = render({ ...samples.toCheck, cards: {}, review: { ...review, goals: [] } });
+  expect(html).not.toContain("어느 목표인지 확인해 주세요");
+  expect(html).toContain("먼저 목표를 적어 주세요");
+});
+
+it("목표가 다 찼으면 0개까지 적으라고 하지 않는다", () => {
+  const goal = samples.goalsOnly.review.goals![0];
+  const goals = [1, 2, 3, 4, 5].map((n) => ({ ...goal, id: `g${n}` }));
+  const data = { ...samples.goalsOnly, review: { ...samples.goalsOnly.review, goals } };
+  const html = render(data, { drafts: { goals: "적던 목표", work: "" } });
+  expect(html).not.toContain("0개까지");
+  expect(html).toContain("목표는 5개까지 적을 수 있습니다.");
 });

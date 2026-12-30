@@ -78,12 +78,82 @@ export const goneNotice = (data: Data, had: boolean) =>
 // 같은 안내가 거듭 오면 한 번만 보여 줍니다.
 export const addNotice = (now: string, text?: string) =>
   text && now.includes(text) ? now : joinNotice(now, text);
-// 실적을 고친 뒤 내 글에 옛 수가 남으면 서버가 이 까닭으로 거절합니다.
-export const refusedText = (op: string | undefined, reason: string): string =>
-  ["confirm", "accept", "confirm_all", "edit"].includes(op ?? "") &&
-  reason.includes("수치의 항목과 기간을 입력한 근거 그대로")
-    ? `${reason}\n글에 고치기 전 수치가 남아 있는지 확인해 주세요.`
-    : reason;
+// 기다리는 동안 무엇을 하는지입니다. 목록을 바꾸는 명령은 함수라 이름이 없습니다.
+const BUSY: Record<string, string> = {
+  goals_read: "목표를 읽고 있습니다…",
+  sort: "한 일을 목표별로 나누고 있습니다…",
+  actual: "실적을 반영하고 있습니다…",
+  chat: "답을 읽고 초안을 쓰고 있습니다…",
+  revise: "초안을 고치고 있습니다…",
+  link_all: "역량 초안을 쓰고 있습니다…",
+  overall: "종합을 쓰고 있습니다…",
+};
+export const busyText = (body: object) =>
+  BUSY[(body as { op?: string }).op ?? ""] ?? "요청을 처리하고 있습니다…";
+
+// 줄 앞의 번호는 서버처럼 수치로 보지 않습니다.
+const numbersIn = (text: string) =>
+  text
+    .replace(/^\s*\d+[.)]\s+/gm, "")
+    .match(/(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g) ?? [];
+const plain = (number: string) => Number(number.replaceAll(",", ""));
+// 글에는 있지만 이 항목에 적은 목표, 한 일, 실적, 답에는 없는 수치입니다.
+function unknownNumbers(data: Data, key: string, text: string): string[] {
+  const { entries, goals = [], lines = [] } = data.review;
+  const works = performances(data);
+  // 역량은 성과의 글을 근거로 씁니다.
+  const keys = works.includes(key) ? [key] : [...works, key];
+  const written = keys.flatMap((name) => {
+    const { title, achievement, turns } = entries[name];
+    const card = data.cards?.[name];
+    const goal = goals.find(({ id }) => id === card?.goal_id);
+    const placed = lines.filter(({ place }) => place === card?.goal_id);
+    return [
+      title,
+      achievement,
+      ...turns.map(({ message }) => message),
+      goal?.text,
+      goal?.name,
+      goal?.due,
+      card?.goal_text,
+      card?.gap_text,
+      card?.rate_text,
+      card?.actual,
+      ...(card?.lines ?? []).flatMap((line) => [line.quote, line.text]),
+      ...placed.flatMap((line) => [line.text, line.periods]),
+    ];
+  });
+  const known = new Set(numbersIn(written.join("\n")).map(plain));
+  return [...new Set(numbersIn(text))].filter((number) => !known.has(plain(number)));
+}
+// 수치 때문에 거절됐으면 할 일을 함께 알립니다. 실제 AI를 쓰는 서버는 어느 수치인지 짚어 주지만,
+// Mock을 쓰는 서버는 짚어 주지 않아 적은 적이 없는 수치를 화면에서 찾습니다.
+export function refusedText(
+  data: Data,
+  key: string,
+  { op = "", text = "" }: { op?: string; text?: string },
+  reason: string,
+): string {
+  if (!["confirm", "accept", "confirm_all", "edit"].includes(op)) return reason;
+  const work = stageOf(data) === SELF_STAGE ? "한 일" : "확인한 일";
+  const todo = `${work}이나 실적을 먼저 고치거나, 글에서 이 수치를 빼 주세요.`;
+  if (reason.includes("입력하지 않은 수치입니다: ")) return `${reason}\n${todo}`;
+  const at = reason.indexOf("수치의 항목과 기간을 입력한 근거 그대로");
+  if (at < 0) return reason;
+  // 묶어 확정하면 서버가 거절한 역량의 이름을 까닭 앞에 붙입니다.
+  const prefix = reason.slice(0, at);
+  const name = prefix.replace(/: $/, "") || key;
+  const item = data.review.entries[name];
+  // 종합의 첫 문장에는 앱이 센 목표 수가 있어, 적은 적이 없는 수치로 잘못 짚습니다.
+  const unknown =
+    item && name !== OVERALL
+      ? unknownNumbers(data, name, op === "edit" ? text : item.body)
+      : [];
+  // 실적을 고친 뒤 내 글에 옛 수가 남았을 때입니다.
+  if (!unknown.length)
+    return `${reason}\n글에 고치기 전 수치가 남아 있는지 확인해 주세요.`;
+  return `${prefix}적은 ${work}이나 답에 없는 수치가 있습니다: ${unknown.join(", ")}\n${todo}`;
+}
 
 // 새로고침했을 때 돌아갈 단계입니다.
 export function stepOf(data: Data): Step {
@@ -275,6 +345,14 @@ export const moveGoalUp = (id: string) => (data: Data) => {
   if (at > 0) goals.splice(at - 1, 0, ...goals.splice(at, 1));
   return goalsBody(goals);
 };
+// 서버가 거절한 까닭의 앞머리와 고칠 칸입니다(services/goal_cards.py). 연결 실패처럼 값과 상관없는 까닭은 없습니다.
+const REFUSED_FIELDS = [
+  ["목표값에는", "target"],
+  ["기준값에는", "baseline"],
+  ["실적에는", "actual"],
+] as const;
+export const refusedField = (reason: string) =>
+  REFUSED_FIELDS.find(([start]) => reason.startsWith(start))?.[1];
 const linesBody = (lines: WorkLine[]) => ({ op: "lines" as const, lines });
 const changeLine = (id: string, changed: Partial<WorkLine>) => (data: Data) =>
   linesBody(
@@ -304,7 +382,7 @@ export const sortReplacesText = (data: Data) =>
 export const askBeforeSort = (work: string) =>
   `성과에 쓴 글이나 답이 있습니다. 다시 정리하면 ${work}이 새 글로 바뀌고, 성과에 쓴 글과 답과 등급은 지워집니다. 정리할까요?`;
 export const askBeforeRemove = (name: string, work: string) =>
-  `'${name}' 목표로 쓴 글이 있습니다. 목표를 지우면 그 글도 지워지고, ${work}은 '어느 목표인지 확인해 주세요'로 돌아갑니다. 지울까요?`;
+  `'${name}' 목표로 쓴 글이 있습니다. 목표를 지우면 그 글도 지워지고, ${work}은 목표를 다시 골라야 합니다. 지울까요?`;
 export const ASK_BEFORE_DROP = `'${OFF_GOAL}'에 쓴 글이 있습니다. 마지막 줄을 옮기거나 지우면 그 글도 지워집니다. 계속할까요?`;
 // 목표 외 업무의 성과는 줄이 하나도 없으면 서버가 지웁니다.
 export const emptiesOffGoal = (
@@ -332,6 +410,46 @@ export const hasText = (data: Data, goalId: string, counts = isWritten) =>
 // 성과 카드입니다. 순서는 목표 순서와 같습니다.
 export const cardKeys = (data: Data) =>
   performances(data).filter((key) => data.cards?.[key]);
+// 목표 순서가 바뀌어도 같은 카드를 찾도록 목표 id로 찾습니다.
+export const keyOfGoal = (data: Data, goalId?: string) =>
+  cardKeys(data).find((key) => data.cards![key].goal_id === goalId);
+// 보내고 나서 다시 봐야 할 항목입니다. 누른 곳과 떨어진 곳이 바뀌어 눈으로도 귀로도 놓치기 쉽습니다.
+// revised는 방금 AI 수정을 받은 항목입니다. 다른 항목에 남아 있던 제안은 글이 바뀌어도 새 제안이 아닙니다.
+export function changeNotice(before: Data, after: Data, revised?: string): string {
+  const { entries } = after.review;
+  const changed = Object.keys(entries).flatMap((key) => {
+    const card = after.cards?.[key];
+    const oldKey = card ? keyOfGoal(before, card.goal_id) : key;
+    const old = oldKey && before.review.entries[oldKey];
+    return old ? [{ key, old, item: entries[key] }] : [];
+  });
+  const proposed = changed.filter(
+    ({ key, old, item }) =>
+      item.proposal &&
+      (!old.proposal || (key === revised && item.proposal !== old.proposal)),
+  );
+  const wasConfirmed = changed.filter(
+    ({ old, item }) => !item.proposal && old.status === "CONFIRMED",
+  );
+  // 종합은 글만 고쳤으면 EDITING이고, 근거가 바뀌었으면 NEEDS_REVIEW라 확정할 수 없습니다.
+  const recheck = wasConfirmed.filter(({ key, item }) =>
+    key === OVERALL
+      ? item.status === "EDITING" && item.body
+      : item.status === "NEEDS_REVIEW",
+  );
+  const remake = changed.some(
+    ({ key, old, item }) =>
+      key === OVERALL && old.status !== item.status && item.status === "NEEDS_REVIEW",
+  );
+  const names = (items: typeof changed) => items.map(({ key }) => key).join(", ");
+  return [
+    proposed.length && `새 글을 제안했습니다: ${names(proposed)}. 적용하거나 거절해 주세요.`,
+    recheck.length && `다시 확인할 항목이 있습니다: ${names(recheck)}.`,
+    remake && "종합은 다시 만들어 주세요.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 // 이 카드 다음에 쓸, 아직 끝나지 않은 카드입니다. 없으면 역량으로 갑니다.
 export function nextCard(data: Data, key: string): string | undefined {
   const keys = cardKeys(data);
@@ -387,16 +505,23 @@ export function askedTopic(data: Data, key: string): string {
   );
 }
 // 사용자가 적은 말이 아니라 앱이 대화에 남기는 이름입니다.
-const NOT_ANSWERS = ["건너뛰기", "업무 분석"];
+const NOT_ANSWERS = ["건너뛰기", "업무 분석", "기존 사례 활용", "연결된 사례 정정"];
 export const answered = ({ turns }: Entry) =>
-  turns.flatMap(({ message }, index) => {
+  turns.flatMap((turn, index) => {
+    const { message } = turn;
+    // 반영하지 못한 마지막 답은 까닭과 함께 따로 보여 줍니다.
+    if (NOT_ANSWERS.includes(message) || (isKept(turn) && turn === turns.at(-1))) return [];
     const before = lastTurn(turns.slice(0, index));
-    return before &&
-      ["ASK", "PARTIAL"].includes(before.action) &&
-      !NOT_ANSWERS.includes(message)
+    // 역량의 경험은 묻기 전에 먼저 적습니다. 반영하지 못했으면 질문 없이 다시 적습니다.
+    if (!before)
+      return [{ question: index ? "다시 적은 글" : "처음 적은 글", answer: message }];
+    return ["ASK", "PARTIAL"].includes(before.action)
       ? [{ question: before.reply, answer: message }]
       : [];
   });
+// 답 예시(chips.ts)의 빈칸(…)을 채우지 않았는지입니다. 말줄임표로 쓴 글은 막지 않게, 틀에서 빈칸 뒤에 오는 말만 봅니다.
+export const hasBlank = (text: string) =>
+  /…\s?(?:이고|입니다|였고|했습니다|하는 방법|에서 원인|해서 해결|에 맞춰|하겠)/.test(text);
 
 // 서버는 근거가 모두 찬 글만 confirm으로 받습니다.
 export const confirmOp = (data: Data, key: string) =>
@@ -439,6 +564,12 @@ export const LIST_KEY = "성과 1";
 export const ALL_COMPETENCIES = "역량 전체";
 export const settledAll = (data: Data, keys: string[]) =>
   keys.every((key) => isSettled(data.review.entries[key]));
+// 번호만으로는 어느 목표인지 떠올리기 어려워 목표 이름을 붙입니다.
+export function workName(data: Data, key: string): string {
+  const goalId = data.cards?.[key]?.goal_id;
+  const goal = data.review.goals?.find(({ id }) => id === goalId);
+  return goal ? `${key} (${goal.name})` : key;
+}
 // 이 역량이 근거로 쓰는 성과입니다. 따로 적은 경험이면 없습니다.
 export const sourceOf = (data: Data, key: string) => {
   const { entries } = data.review;

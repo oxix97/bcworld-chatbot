@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Data, Entry, Experience } from "../api";
 import {
+  KEPT_REPLY,
   answered,
   cardKeys,
   cardState,
@@ -90,6 +91,23 @@ it("지금까지의 답은 질문과 그 답을 짝지으며 건너뛴 것과 �
     { question: "질문 4", answer: "답 4" },
   ]);
   expect(answered(entry())).toEqual([]);
+});
+
+it("질문 없이 처음 적은 글도 지금까지의 답에 남기고, 앱이 남긴 이름은 뺀다", () => {
+  const first = ask("점검표를 만들었습니다", "직접 한 일은 무엇인가요?");
+  const skipped = { message: "건너뛰기", reply: "추가 작성하거나 검토하세요.", action: "PARTIAL" };
+  expect(answered(entry({ turns: [first, skipped] }))).toEqual([
+    { question: "처음 적은 글", answer: "점검표를 만들었습니다" },
+  ]);
+  // 반영하지 못한 마지막 답은 바로 아래 안내에 따로 보입니다.
+  const kept = (message: string) => ({ message, reply: `${KEPT_REPLY}까닭`, action: "PARTIAL" });
+  expect(answered(entry({ turns: [kept("글 1")] }))).toEqual([]);
+  expect(answered(entry({ turns: [kept("글 1"), kept("글 2"), kept("글 3")] }))).toEqual([
+    { question: "처음 적은 글", answer: "글 1" },
+    { question: "다시 적은 글", answer: "글 2" },
+  ]);
+  for (const name of ["기존 사례 활용", "연결된 사례 정정", "업무 분석"])
+    expect(answered(entry({ turns: [ask(name, "질문")] }))).toEqual([]);
 });
 
 it("다음 카드는 아직 끝나지 않은 카드이고 끝까지 가면 앞으로 돌아온다", () => {

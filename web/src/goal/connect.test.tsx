@@ -228,7 +228,7 @@ describe("쓴 글을 묻지 않고 지우지 않는다", () => {
     const item = entry({ source: "w", quality: "SUFFICIENT", body: "초안" });
     const html = renderCard(item, { lines: [line()] }, { draft: { answer: "적던 답" } });
     expect(html).toContain(">적던 답</textarea>");
-    expect(html).toMatch(/class="goal-primary" disabled/);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>확정하고/);
   });
 
   it("질문이 바뀌면 앞 질문에 적던 글이라고 알린다", () => {

@@ -54,12 +54,14 @@ const primaries = (html: string) =>
   [...html.matchAll(/<button[^>]*class="goal-primary"[^>]*>([^<]*)/g)].map(
     ([, label]) => label,
   );
+const confirmButton = (html: string) => html.match(/<button[^>]*>확정하고 다음 목표/)![0];
 const pending = { pending_analysis: [KEY] };
 const failed = { failed: new Map([[KEY, "AI 요청 한도를 다 썼습니다."]]) };
 const visible = (html: string) => html.replace(/<details.*?<\/details>/gs, "");
 
 it.each<[string, Data, object, string]>([
-  ["질문", at(asked), {}, "확정하고 다음 목표"],
+  ["질문", at(asked), {}, "보내기"],
+  ["질문 없음", at({ ...asked, turns: [] }), {}, "확정하고 다음 목표"],
   ["분석 중", at(entry({ source: "w" }), read, pending), {}, "확정하고 다음 목표"],
   ["실패", at(entry({ source: "w" }), read, pending), failed, "다시 시도"],
   ["빈 카드", at(entry(), {}), {}, "한 일 정리하기"],
@@ -152,8 +154,8 @@ it("수치가 충돌하면 안내와 답 칸을 보여 준다", () => {
 it("보내지 않은 글이 있으면 보여 주고 확정하지 않는다", () => {
   const html = render(at(asked), { draft: { answer: "쓰던 답" } });
   expect(html).toContain("쓰던 답");
-  expect(html).toMatch(/class="goal-primary" disabled=""/);
-  expect(render(at(asked))).not.toMatch(/class="goal-primary" disabled=""/);
+  expect(confirmButton(html)).toContain("disabled");
+  expect(confirmButton(render(at(asked)))).not.toContain("disabled");
 });
 
 it("수정 제안이 있으면 바꾸기 전후를 바로 보여 준다", () => {
@@ -179,7 +181,7 @@ it("다시 확인할 카드에서도 새 질문을 보여 준다", () => {
 it("직접 고친 글이 있는 카드도 분석이 실패하면 다시 시도할 수 있다", () => {
   const html = render(at({ ...asked, edited: true }, read, pending), failed);
   expect(html).toContain("다시 시도");
-  expect(primaries(html)).toEqual(["확정하고 다음 목표"]);
+  expect(confirmButton(html)).not.toContain("disabled");
 });
 
 it("다시 분석하는 동안에도 고치던 글과 제안을 지우지 않는다", () => {
@@ -193,4 +195,56 @@ it("분석이 실패한 카드에서는 실적을 먼저 묻지 않는다", () =
   const item = { ...asked, edited: true, turns: [] };
   const data = at(item, { ...read, actual: "", needs_actual: true }, pending);
   expect(render(data, failed)).not.toContain("모르겠어요");
+});
+
+it("카드의 상태를 기호와 글자로 함께 보여 준다", () => {
+  const head = (html: string) => html.split("<h1")[0].replace(/<button.*?<\/button>/gs, "");
+  expect(head(render(at(asked)))).toContain("쓰는 중");
+  expect(head(render(at({ ...asked, status: "CONFIRMED" })))).toContain("확정");
+  expect(head(render(at({ ...asked, status: "NEEDS_REVIEW" })))).toContain("다시 확인");
+});
+
+it("목표 고르기에는 목표의 이름과 상태가 있다", () => {
+  expect(render(at(asked))).toContain('aria-label="목표 2 신입 교육 참여 늘리기, 아직 적지 않음"');
+});
+
+it("확정한 카드에서 고친 실적을 보내지 않았으면 넘어가지 못한다", () => {
+  const next = (html: string) => html.match(/<button[^>]*>다음 목표/)![0];
+  const done = at({ ...asked, status: "CONFIRMED" });
+  const html = render(done, { draft: { actual: "3" } });
+  expect(next(html)).toContain("disabled");
+  expect(html).toContain("적던 내용을 보내거나 지워 주세요.");
+  expect(next(render(done))).not.toContain("disabled");
+});
+
+it("보이지 않는 칸에 적던 글로는 막지 않는다", () => {
+  const next = (html: string) => html.match(/<button[^>]*>다음 목표/)![0];
+  const hint = "적던 내용을 보내거나 지워 주세요.";
+  for (const draft of [{ actual: "3" }, { body: "쓰던 글" }]) {
+    const skipped = render(at(entry({ status: "SKIPPED" }), {}), { draft });
+    expect(next(skipped)).not.toContain("disabled");
+    expect(skipped).not.toContain(hint);
+  }
+  // 실적을 고치다가 목표값을 비우면 실적 칸이 사라집니다.
+  const data = at({ ...asked, turns: [], status: "NEEDS_REVIEW" });
+  const [goal, ...rest] = data.review.goals!;
+  data.review = { ...data.review, goals: [{ ...goal, target: "" }, ...rest] };
+  const html = render(data, { draft: { actual: "3" } });
+  expect(html).not.toContain("실적 고치기");
+  expect(confirmButton(html)).not.toContain("disabled");
+  expect(html).not.toContain(hint);
+});
+
+it("보내는 중에는 적던 내용을 보내라고 하지 않는다", () => {
+  const draft = { answer: "쓰던 답" };
+  const hint = "적던 내용을 보내거나 지워 주세요.";
+  expect(render(at(asked), { draft })).toContain(hint);
+  expect(render(at(asked), { draft, busy: true })).not.toContain(hint);
+});
+
+it("큰 제목 다음은 둘째 단계 제목이다", () => {
+  const html = render(at({ ...asked, achievement: "월 마감 2.5시간" }));
+  expect(html).toMatch(/<h2[^>]*>주요 실적/);
+  expect(html).toMatch(/<h2[^>]*>셀프 코멘트/);
+  expect(html).not.toContain("<h3");
 });

@@ -9,14 +9,16 @@ import {
   type Refuse,
   type Send,
 } from "./GoalsStep";
+import { Live } from "./Live";
 import {
   answered,
   askedTopic,
-  cardKeys,
   competencies,
+  hasBlank,
   isConflicted,
   isUnconfirmed,
   keptTurn,
+  keyOfGoal,
   MAX_TEXT,
   sourceOf,
   type CardState,
@@ -66,21 +68,25 @@ export function StateBadge({ state }: { state: CardState }) {
   );
 }
 
-export function Achievement({ text }: { text?: string }) {
+export function Achievement({
+  text,
+  as: Heading = "h3",
+}: {
+  text?: string;
+  as?: "h2" | "h3";
+}) {
   if (!text) return null;
   return (
     <>
-      <h3 className="goal-legend">주요 실적</h3>
+      <Heading className="goal-legend">주요 실적</Heading>
       <p className="goal-written">{text}</p>
     </>
   );
 }
 
-export function UnsentHint() {
+export function UnsentHint({ show }: { show: boolean }) {
   return (
-    <span className="goal-hint" role="status">
-      적던 내용을 보내거나 지워 주세요.
-    </span>
+    <Live className="goal-hint">{show && "적던 내용을 보내거나 지워 주세요."}</Live>
   );
 }
 
@@ -128,7 +134,7 @@ export function losesText(
     (Boolean(reference.trim()) && reference.trim() !== saved.trim()) ||
     Object.entries(writing).some(([id, draft]) => {
       // 성과는 목표 id로 적어 둡니다. 지운 목표의 글은 지울 때 이미 물었습니다.
-      const key = cardKeys(data).find((name) => data.cards![name].goal_id === id) ?? id;
+      const key = keyOfGoal(data, id) ?? id;
       if (!entries[key]) return false;
       const body = isUnsaved(data, key, draft) ? draft.body : "";
       return (
@@ -168,9 +174,10 @@ export function entryTools(
       field: "answer" | "work" | "actual" | "body",
       body: Body,
       to = key,
+      refuse?: Refuse,
     ) {
       const sent = draft[field];
-      if (!(await send([body], undefined, to))) return;
+      if (!(await send([body], undefined, to, refuse))) return;
       onDraft((now) =>
         now[field] === sent ? { ...now, [field]: undefined } : now,
       );
@@ -188,12 +195,17 @@ export function QuestionBox({
   draft,
   tools,
   paused,
+  main = false,
+  autoFocus,
   onSkip,
 }: {
   data: Data;
   entryKey: string;
   label: string;
   hint?: string;
+  // 이 화면에서 지금 할 일이 답하기 하나뿐이면 주 버튼으로 둡니다.
+  main?: boolean;
+  autoFocus?: boolean;
   chips: ChipSet;
   draft: EntryDraft;
   tools: EntryTools;
@@ -208,12 +220,20 @@ export function QuestionBox({
     ? []
     : (chips[askedTopic(data, entryKey)] ?? chips.default);
   const answer = draft.answer ?? "";
+  const blank = hasBlank(answer);
   const write = (text: string) =>
     tools.write({ answer: text, asked: answer.trim() ? draft.asked : label });
   return (
-    <div className="goal-question">
+    // 보내지 않은 한 일의 칸과 모양이 같아, 초점을 옮길 질문을 가리려고 표시를 둡니다(keepFocus.ts).
+    <div
+      className="goal-question"
+      data-question=""
+      role="group"
+      aria-label={`${entryKey} 질문`}
+    >
       {answers.length > 0 && (
-        <details>
+        // 초안이 없으면 적은 글을 볼 곳이 여기뿐이라 펼쳐 둡니다.
+        <details open={!item.body}>
           <summary className="goal-summary">
             지금까지의 답 {answers.length}개
           </summary>
@@ -241,6 +261,7 @@ export function QuestionBox({
         limit={MAX_TEXT}
         // 응답이 오면 칸이 사라질 수 있어 기다리는 동안에는 더 적지 못하게 합니다.
         busy={paused}
+        autoFocus={autoFocus}
         onChange={write}
       />
       {answer.trim() && draft.asked && draft.asked !== label && (
@@ -248,22 +269,28 @@ export function QuestionBox({
           앞 질문에 적던 글입니다. 보내기 전에 고치거나 지워 주세요.
         </p>
       )}
-      <div className="goal-options">
-        {examples.map(({ label: name, text }) => (
-          <button
-            key={name}
-            type="button"
-            className="goal-option"
-            disabled={paused}
-            onClick={() =>
-              write(answer.trim() ? `${answer}\n${text}` : text)
-            }
-          >
-            {name}
-          </button>
-        ))}
-      </div>
+      {examples.length > 0 && (
+        <div className="goal-options" role="group" aria-label="답 예시">
+          <small className="goal-hint">답 예시</small>
+          {examples.map(({ label: name, text }) => (
+            <button
+              key={name}
+              type="button"
+              className="goal-option"
+              disabled={paused}
+              onClick={() =>
+                write(answer.trim() ? `${answer}\n${text}` : text)
+              }
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="goal-form-actions">
+        <Live className="goal-hint">
+          {blank && "'…'을 실제 내용으로 바꾸면 보낼 수 있습니다."}
+        </Live>
         {onSkip && (
           <button
             className="goal-plain"
@@ -274,8 +301,10 @@ export function QuestionBox({
           </button>
         )}
         <button
-          className="goal-second"
-          disabled={paused || !answer.trim() || answer.length > MAX_TEXT}
+          className={main ? "goal-primary" : "goal-second"}
+          disabled={
+            paused || blank || !answer.trim() || answer.length > MAX_TEXT
+          }
           onClick={() =>
             void tools.submit("answer", { op: "chat", text: answer.trim() })
           }
@@ -292,6 +321,7 @@ export function DraftText({
   entryKey,
   label,
   heading = true,
+  as: Heading = "h3",
   draft,
   tools,
   paused,
@@ -303,6 +333,7 @@ export function DraftText({
   entryKey: string;
   label: string;
   heading?: boolean;
+  as?: "h2" | "h3";
   draft: EntryDraft;
   tools: EntryTools;
   paused: boolean;
@@ -320,9 +351,9 @@ export function DraftText({
   const body = draft.body ?? "";
   return (
     <>
-      <Achievement text={item.achievement} />
+      <Achievement text={item.achievement} as={Heading} />
       {editing ? (
-        <>
+        <div role="group" aria-label={`${entryKey} 직접 고치기`}>
           <PasteField
             label={label}
             value={body}
@@ -354,57 +385,59 @@ export function DraftText({
               반영
             </button>
           </div>
-        </>
+        </div>
       ) : (
         <>
-          {heading && <h3 className="goal-legend">{label}</h3>}
+          {heading && <Heading className="goal-legend">{label}</Heading>}
           <p className="goal-written">{item.body}</p>
         </>
       )}
       <MissingItems items={data.missing_items?.[entryKey]} />
       {(fixing === "revise" || item.proposal) && (
-        <ReviseRequest
-          entry={item}
-          options={reviseOptions.filter(
-            ({ needsResult }) =>
-              !needsResult ||
-              (work &&
-                resultCanLead(
-                  [work],
-                  card?.outcome === "미달" || isUnconfirmed(data, entryKey),
-                  card?.lines,
-                )),
-          )}
-          unsaved={unsaved}
-          typed={draft.revise ?? ""}
-          onType={(text) => tools.write({ revise: text })}
-          disabled={paused || locked}
-          onRevise={async (text) =>
-            (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
-              .proposal
-          }
-          applyClass="goal-second"
-          onApply={async () => {
-            if (
-              unsaved &&
-              !confirm("적용하지 않은 편집은 사라집니다. 제안을 적용할까요?")
-            )
-              return;
-            if (await tools.command({ op: "apply" }))
-              tools.write({ body: undefined });
-          }}
-          onKeep={async () => {
-            if (item.status !== "NEEDS_REVIEW") {
-              await tools.command({ op: "keep" });
-              return;
+        <div role="group" aria-label={`${entryKey} AI 수정`}>
+          <ReviseRequest
+            entry={item}
+            options={reviseOptions.filter(
+              ({ needsResult }) =>
+                !needsResult ||
+                (work &&
+                  resultCanLead(
+                    [work],
+                    card?.outcome === "미달" || isUnconfirmed(data, entryKey),
+                    card?.lines,
+                  )),
+            )}
+            unsaved={unsaved}
+            typed={draft.revise ?? ""}
+            onType={(text) => tools.write({ revise: text })}
+            disabled={paused || locked}
+            onRevise={async (text) =>
+              (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
+                .proposal
             }
-            // 확정한 뒤 바뀐 글이면 서버가 keep을 받지 않습니다. 지금 글을 그대로 다시 씁니다.
-            await tools.command(
-              { op: "edit", text: item.body },
-              tools.fixOnRefusal(item.body),
-            );
-          }}
-        />
+            applyClass="goal-second"
+            onApply={async () => {
+              if (
+                unsaved &&
+                !confirm("적용하지 않은 편집은 사라집니다. 제안을 적용할까요?")
+              )
+                return;
+              if (await tools.command({ op: "apply" }))
+                tools.write({ body: undefined });
+            }}
+            onKeep={async () => {
+              if (item.status !== "NEEDS_REVIEW") {
+                await tools.command({ op: "keep" });
+                return;
+              }
+              // 확정한 뒤 바뀐 글이면 서버가 keep을 받지 않습니다. 지금 글을 그대로 다시 씁니다.
+              await tools.command(
+                { op: "edit", text: item.body },
+                tools.fixOnRefusal(item.body),
+              );
+            }}
+          />
+        </div>
       )}
       {item.proposal && item.edited && (
         <p className="goal-warning goal-text">
@@ -420,6 +453,7 @@ export type Fixing = "" | "menu" | "revise";
 export const useFixing = ({ revise }: EntryDraft) =>
   useState<Fixing>(revise ? "revise" : "");
 export function FixButtons({
+  name,
   item,
   draft,
   tools,
@@ -428,6 +462,7 @@ export function FixButtons({
   fixing,
   onFix,
 }: {
+  name: string;
   item: { body: string };
   draft: EntryDraft;
   tools: EntryTools;
@@ -440,6 +475,7 @@ export function FixButtons({
     <>
       <button
         className="goal-plain"
+        aria-label={`고치기: ${name}`}
         aria-expanded={Boolean(fixing)}
         disabled={locked}
         onClick={() => onFix(fixing ? "" : "menu")}
@@ -450,6 +486,7 @@ export function FixButtons({
         <>
           <button
             className="goal-option"
+            aria-label={`직접 고치기: ${name}`}
             disabled={paused || locked || draft.body !== undefined}
             onClick={() => tools.write({ body: item.body })}
           >
@@ -457,6 +494,7 @@ export function FixButtons({
           </button>
           <button
             className="goal-option"
+            aria-label={`AI 수정: ${name}`}
             aria-pressed={fixing === "revise"}
             disabled={locked}
             onClick={() => onFix(fixing === "revise" ? "menu" : "revise")}
@@ -466,6 +504,20 @@ export function FixButtons({
         </>
       )}
     </>
+  );
+}
+
+// 역량의 D는 지금 화면처럼 '개선필요'로 보여 줍니다.
+const gradeName = (data: Data, key: string, code: string) =>
+  code === "D" && competencies(data).includes(key)
+    ? "개선필요"
+    : grades[code as keyof typeof grades];
+export function GradeText({ data, entryKey }: { data: Data; entryKey: string }) {
+  const { grade } = data.review.entries[entryKey];
+  return (
+    <small className="goal-hint">
+      {`등급 ${grade ? gradeName(data, entryKey, grade) : "미선택"}`}
+    </small>
   );
 }
 
@@ -481,7 +533,6 @@ export function GradeSelect({
   tools: EntryTools;
   paused: boolean;
 }) {
-  const skill = competencies(data).includes(entryKey);
   return (
     <label className="goal-grade">
       등급
@@ -496,10 +547,9 @@ export function GradeSelect({
         }
       >
         <option value="">미선택</option>
-        {Object.entries(grades).map(([code, label]) => (
+        {Object.keys(grades).map((code) => (
           <option key={code} value={code}>
-            {/* 역량의 D는 지금 화면처럼 '개선필요'로 보여 줍니다. */}
-            {skill && code === "D" ? "개선필요" : label}
+            {gradeName(data, entryKey, code)}
           </option>
         ))}
       </select>

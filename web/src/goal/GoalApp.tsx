@@ -6,13 +6,13 @@ import {
   type Data,
 } from "../api";
 import { CardStep } from "./CardStep";
+import { chips } from "./chips";
 import { CompetencyStep } from "./CompetencyStep";
 import {
   hasUnsent,
   losesText,
   unsentTexts,
   type ChangeDraft,
-  type Chips,
   type EntryDraft,
 } from "./EntryParts";
 import { FinishStep } from "./FinishStep";
@@ -21,13 +21,16 @@ import { useKeepFocus } from "./keepFocus";
 import {
   addNotice,
   autoCommand,
+  busyText,
   cardKeys,
+  changeNotice,
   defaultChoice,
   goneNotice,
   isGoalsOnly,
   isOldServer,
   isReplaced,
   isSettled,
+  keyOfGoal,
   nextCard,
   reachable,
   refusedText,
@@ -77,16 +80,19 @@ function forgetSent() {
 
 // 카드를 쓰는 단계부터 남은 분석을 보냅니다. 줄을 나누는 동안에는 보내지 않습니다.
 const analyzes = (step: Step) => step !== "start" && step !== "goals";
-// 열어 둔 카드입니다. 목표 순서가 바뀌어도 따라가도록 목표 id로 찾습니다.
-const keyOfGoal = (data: Data, goalId?: string) =>
-  cardKeys(data).find((key) => data.cards![key].goal_id === goalId);
 
-export function GoalApp({ chips }: { chips: Chips }) {
+export function GoalApp() {
   const [data, set] = useState<Data>();
   const [step, show] = useState<Step>("start");
   const [choice, choose] = useState<StartChoice>();
   const [notice, msg] = useState("");
-  const [busy, lock] = useState(false);
+  // 안내를 마지막으로 지운 뒤에 다시 봐야 하게 된 항목입니다. 응답이 이어지면 더하지 않고 새로 씁니다.
+  const [changes, change] = useState("");
+  const base = useRef<Data>(undefined);
+  const told = [notice, changes].filter(Boolean).join("\n");
+  // 보낸 요청이 하는 일입니다. 비었으면 기다리는 요청이 없습니다.
+  const [doing, lock] = useState("");
+  const busy = Boolean(doing);
   const [expired, expire] = useState(false);
   // 정리하기 전의 글입니다. 다른 단계에 다녀와도 남도록 여기에 둡니다.
   const [drafts, draft] = useState(NO_DRAFTS);
@@ -103,7 +109,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
   now.current.leaving =
     Boolean(rescued) || Boolean(data && losesText(data, drafts, writing));
   const page = useRef<HTMLElement>(null);
-  useKeepFocus(page, busy);
+  useKeepFocus(page, busy, told);
   const answers = useRef(
     new Map<Job, { done: (data?: Data) => void; refuse?: Refuse }>(),
   );
@@ -111,6 +117,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
 
   function store(next: Data) {
     latest.current = next;
+    base.current ??= next;
     mark("writing", started(next));
     set(next);
   }
@@ -130,6 +137,11 @@ export function GoalApp({ chips }: { chips: Chips }) {
     });
   }
   const tell = (text?: string) => msg((now) => addNotice(now, text));
+  function clear() {
+    msg("");
+    change("");
+    base.current = latest.current;
+  }
   // 다른 탭에서 새로 시작했습니다. 쓰던 글은 잃지 않게 따로 보여 주고 이 리뷰의 단계로 갑니다.
   function moveToReplaced(next: Data) {
     queue.dropAnalyses();
@@ -177,6 +189,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
         return;
       }
       tell(next.notice);
+      change(changeNotice(base.current!, next, op === "revise" ? key : undefined));
       if (job.kind === "analyze") {
         if (waits())
           fail((map) => map.set(key, "한 일을 끝까지 정리하지 못했습니다."));
@@ -197,8 +210,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
       }
       const refuse = err instanceof SessionExpired ? undefined : answer?.refuse;
       const reason = (err as Error).message;
-      const { op } = job.body as { op?: string };
-      if (!refuse?.(reason)) tell(refusedText(op, reason));
+      if (!refuse?.(reason)) tell(refusedText(latest.current!, key, job.body, reason));
       answer?.done();
     }
   }
@@ -209,7 +221,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     key?: string,
     refuse?: Refuse,
   ): Promise<Data | undefined> {
-    msg("");
+    clear();
     return deliver(bodies, sent, key, refuse);
   }
   async function deliver<T extends Body>(
@@ -218,28 +230,29 @@ export function GoalApp({ chips }: { chips: Chips }) {
     key = LIST_KEY,
     refuse?: Refuse,
   ): Promise<Data | undefined> {
-    lock(true);
     const last = await sendInOrder(
       bodies,
       (body) =>
         new Promise<Data | undefined>((done) => {
+          lock(busyText(body));
           const job: Job = { kind: "user", key, body };
           answers.current.set(job, { done, refuse });
           queue.push(job);
         }),
       sent,
     );
-    lock(false);
+    lock("");
     return last;
   }
   function top() {
     window.scrollTo(0, 0);
-    page.current?.focus();
+    // 그대로 옮기면 제목이 위에 붙은 단계 표시줄에 가립니다.
+    page.current?.focus({ preventScroll: true });
   }
   // 지난 안내는 지웁니다. 방금 보낸 명령의 안내를 들고 갈 때만 남깁니다.
   function go(next: Step, keepNotice = false) {
     // 만료됐으면 어느 단계에서나 막힌 까닭이 보여야 합니다.
-    if (!keepNotice && !expired) msg("");
+    if (!keepNotice && !expired) clear();
     enter(next);
     top();
   }
@@ -324,6 +337,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     choose(undefined);
     draft(NO_DRAFTS);
     write({});
+    keepOpened(undefined);
     go("start");
   }
 
@@ -369,20 +383,15 @@ export function GoalApp({ chips }: { chips: Chips }) {
         </ol>
       </div>
       <main className="goal-page" ref={page} tabIndex={-1}>
-        {(notice || busy) && (
-          <div className="goal-messages">
-            {notice && (
-              <p className="goal-alert" role="alert">
-                {notice}
-              </p>
-            )}
-            {busy && (
-              <p className="goal-status" role="status">
-                요청을 처리하고 있습니다…
-              </p>
-            )}
+        {/* 상자는 늘 두고 글만 바꿉니다. 까닭은 Live.tsx에 있습니다. */}
+        <div className="goal-messages">
+          <div role="alert">
+            {told && <p className="goal-alert">{told}</p>}
           </div>
-        )}
+          <div role="status">
+            {busy && <p className="goal-status">{doing}</p>}
+          </div>
+        </div>
         {rescued && (
           <div className="goal-alert">
             <label className="goal-field">
