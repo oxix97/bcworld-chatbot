@@ -8,6 +8,8 @@ import {
 import { CardStep } from "./CardStep";
 import { CompetencyStep } from "./CompetencyStep";
 import {
+  hasUnsent,
+  losesText,
   unsentTexts,
   type ChangeDraft,
   type Chips,
@@ -21,11 +23,14 @@ import {
   autoCommand,
   cardKeys,
   defaultChoice,
+  goneNotice,
   isGoalsOnly,
+  isOldServer,
   isReplaced,
   isSettled,
   nextCard,
   reachable,
+  refusedText,
   LIST_KEY,
   startCommands,
   started,
@@ -43,8 +48,8 @@ const RESET = { op: "reset" };
 const NO_DRAFTS: Drafts = { goals: "", work: "" };
 
 // 새로고침해도 이어야 하는 표시만 브라우저에 둡니다. 적은 글은 두지 않습니다.
-// goals-only는 '올해 목표 적기'를 골랐다는 것이고, 나머지는 저절로 보내는 명령을 이미 보냈다는 것입니다.
-type Mark = "goals-only" | "linked" | "summarized";
+// goals-only는 '올해 목표 적기'를 골랐다는 것이고, writing은 쓰던 리뷰가 있다는 것이고, 나머지는 저절로 보내는 명령을 이미 보냈다는 것입니다.
+type Mark = "goals-only" | "writing" | "linked" | "summarized";
 // 브라우저가 막았으면 새로고침하기 전까지만 기억합니다.
 const marks = new Set<Mark>();
 function mark(name: Mark, on: boolean) {
@@ -93,8 +98,10 @@ export function GoalApp({ chips }: { chips: Chips }) {
   const [rescued, rescue] = useState("");
   const latest = useRef<Data>(undefined);
   // 기다리는 동안 바뀔 수 있는 값입니다. 큐는 처음 만든 run을 계속 써서 상태를 보지 못합니다.
-  const now = useRef({ step: "start" as Step, failed, opened, unsent: "" });
+  const now = useRef({ step: "start" as Step, failed, opened, unsent: "", leaving: false });
   now.current.unsent = unsentTexts(drafts, writing);
+  now.current.leaving =
+    Boolean(rescued) || Boolean(data && losesText(data, drafts, writing));
   const page = useRef<HTMLElement>(null);
   useKeepFocus(page, busy);
   const answers = useRef(
@@ -104,6 +111,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
 
   function store(next: Data) {
     latest.current = next;
+    mark("writing", started(next));
     set(next);
   }
   function fail(change: (failed: Map<string, string>) => void) {
@@ -189,7 +197,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
       }
       const refuse = err instanceof SessionExpired ? undefined : answer?.refuse;
       const reason = (err as Error).message;
-      if (!refuse?.(reason)) tell(reason);
+      const { op } = job.body as { op?: string };
+      if (!refuse?.(reason)) tell(refusedText(op, reason));
       answer?.done();
     }
   }
@@ -268,7 +277,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
     function open() {
       request()
         .then((opened) => {
-          msg("");
+          if (isOldServer(opened)) return window.location.replace("?ui=old");
+          msg(goneNotice(opened, marked("writing")));
           store(opened);
           // 다른 리뷰에서 남은 표시입니다.
           if (!started(opened)) forgetSent();
@@ -282,6 +292,15 @@ export function GoalApp({ chips }: { chips: Chips }) {
     }
     open();
     return () => window.clearTimeout(timer);
+  }, []);
+
+  // 보내지 않은 글은 이 화면에만 있습니다. 새로고침하거나 닫기 전에 브라우저가 묻게 합니다.
+  useEffect(() => {
+    const ask = (event: BeforeUnloadEvent) => {
+      if (now.current.leaving) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
   }, []);
 
   if (!data) return <p className="goal-loading">{notice || "리뷰 준비 중…"}</p>;
@@ -391,6 +410,10 @@ export function GoalApp({ chips }: { chips: Chips }) {
             data={data}
             goalsOnly={goalsOnly}
             drafts={drafts}
+            unsent={(goalId) => hasUnsent(writing, goalId)}
+            onSorted={(ids) =>
+              ids.forEach((id) => changeDraft(id, ({ goal }) => ({ goal })))
+            }
             busy={busy}
             expired={expired}
             onDraft={(changed) => draft((now) => ({ ...now, ...changed }))}
@@ -417,8 +440,8 @@ export function GoalApp({ chips }: { chips: Chips }) {
               fail((map) => map.delete(cardKey));
               refill();
             }}
-            onSettle={async (body) => {
-              const done = await send([body], undefined, cardKey);
+            onSettle={async (body, refuse) => {
+              const done = await send([body], undefined, cardKey, refuse);
               // 기다리는 동안 다른 카드로 옮겼으면 그대로 둡니다.
               if (done && now.current.opened === cardId) next(true);
             }}

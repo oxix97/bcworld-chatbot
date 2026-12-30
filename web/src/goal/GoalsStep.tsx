@@ -4,13 +4,16 @@ import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
 import {
   addLine,
+  ASK_BEFORE_DROP,
   askBeforeRemove,
   askBeforeSort,
   editGoal,
   editLine,
+  emptiesOffGoal,
   goalSummary,
   guessText,
   hasText,
+  isTouched,
   linesByPlace,
   MAX_GOALS,
   MAX_LINE,
@@ -466,6 +469,8 @@ export function GoalsStep({
   data,
   goalsOnly,
   drafts,
+  unsent,
+  onSorted,
   busy,
   expired,
   onDraft,
@@ -476,6 +481,10 @@ export function GoalsStep({
   data: Data;
   goalsOnly: boolean;
   drafts: Drafts;
+  // 이 목표의 카드에 보내지 않은 글이 있는지입니다.
+  unsent: (goalId: string) => boolean;
+  // 지워진다고 안내한 카드들입니다. 거기에 적던 글을 비웁니다.
+  onSorted: (goalIds: string[]) => void;
   busy: boolean;
   expired: boolean;
   onDraft: (changed: Partial<Drafts>) => void;
@@ -520,6 +529,15 @@ export function GoalsStep({
   const hint = [
     editing && "고치던 내용을 반영하거나 취소해 주세요.",
     opinionUnsent && "적던 1차 의견을 넣거나 지워 주세요.",
+    !goalsOnly &&
+      primary.act === "write" &&
+      groups.ask.length > 0 &&
+      "어느 목표인지 고르지 않은 줄이 있습니다.",
+    !goals.length &&
+      lines.length > 0 &&
+      !drafts.goals.trim() &&
+      !drafts.work.trim() &&
+      "목표를 하나 이상 적어 주세요.",
     canReview &&
       drafts.goals.trim() &&
       "적던 목표를 정리하거나 지워 주세요.",
@@ -534,12 +552,11 @@ export function GoalsStep({
       drafts.goals,
       goalsOnly ? "" : drafts.work.trim() ? drafts.work : sorted,
     );
-    if (
+    const places = [OFF_GOAL, ...goals.map(({ id }) => id)];
+    const drops =
       commands.some(({ op }) => op === "sort") &&
-      sortReplacesText(data) &&
-      !confirm(askBeforeSort(work))
-    )
-      return;
+      (sortReplacesText(data) || places.some(unsent));
+    if (drops && !confirm(askBeforeSort(work))) return;
     // 성공한 칸만 비우고 접습니다. 실패한 칸의 글은 그대로 둡니다.
     await send(commands, ({ op }) => {
       if (op === "goals_read") {
@@ -548,18 +565,26 @@ export function GoalsStep({
       } else {
         onDraft({ work: "" });
         repeat(false);
+        if (drops) onSorted(places);
       }
     });
   }
   async function copy() {
     setCopied({ text: goalsText, ok: await copyText(goalsText) });
   }
+  // 보내도 되는지입니다. 목표 외 업무에 쓴 글이 지워지면 먼저 묻습니다.
+  function maySend(body: Body) {
+    const dropsText =
+      emptiesOffGoal(data, body) && (hasText(data, OFF_GOAL, isTouched) || unsent(OFF_GOAL));
+    return !dropsText || confirm(ASK_BEFORE_DROP);
+  }
   async function change(body: Body, refuse?: Refuse) {
+    if (!maySend(body)) return;
     if (await send([body], undefined, undefined, refuse)) edit("");
   }
   function remove(goal: Goal) {
     if (
-      hasText(data, goal.id) &&
+      (hasText(data, goal.id) || unsent(goal.id)) &&
       !confirm(askBeforeRemove(goal.name, work))
     )
       return;
@@ -574,7 +599,9 @@ export function GoalsStep({
     onEdit: edit,
     onText: (text: string) => onDraft({ fix: { id: editing, text } }),
     onChange: (body: Body) => void change(body),
-    onMove: (body: Body) => void send([body]),
+    onMove: (body: Body) => {
+      if (maySend(body)) void send([body]);
+    },
   };
 
   return (

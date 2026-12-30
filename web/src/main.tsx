@@ -3825,11 +3825,12 @@ function App() {
     </div>
   );
 }
-// 목표를 먼저 적는 화면(#307)은 완성될 때까지 ?ui=goal에서만 엽니다.
+// 목표를 먼저 적는 화면이 기본입니다. ?ui=old와 미리보기는 옛 화면을 엽니다(#308).
 import { GoalApp } from "./goal/GoalApp";
 import { showsGoalScreens } from "./goal/model";
 createRoot(document.getElementById("root")!).render(
-  showsGoalScreens(window.location.search) ? (
+  import.meta.env.MODE !== "preview" &&
+    showsGoalScreens(window.location.search) ? (
     <GoalApp chips={{ self: answerChips, downward: downwardAnswerChips }} />
   ) : (
     <App />

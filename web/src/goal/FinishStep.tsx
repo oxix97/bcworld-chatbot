@@ -10,6 +10,7 @@ import {
   GradeSelect,
   isUnsaved,
   NOT_FAILED,
+  ProposalHint,
   StateBadge,
   UnsentHint,
   useFixing,
@@ -18,9 +19,11 @@ import {
 } from "./EntryParts";
 import type { Send } from "./GoalsStep";
 import {
+  anyConfirmed,
   canSummarize,
   cardState,
   commentLabel,
+  competencies,
   confirmOp,
   copyAll,
   copyNotice,
@@ -28,6 +31,7 @@ import {
   finishButton,
   gradeNote,
   isSettled,
+  NEEDS_BOTH,
   OVERALL,
   performances,
   readingOrder,
@@ -74,6 +78,8 @@ export function FinishStep({
   const stale =
     Boolean(overall.body) &&
     (primary.act === "make" || overall.status === "NEEDS_REVIEW");
+  // 종합을 만들려면 먼저 확정해야 하는 단계입니다.
+  const lacking = anyConfirmed(data, works) ? competencies(data)[0] : works[0];
   const all = copyAll(data).text;
   const recheck = keys.filter(
     (key) => cardState(data, key, NOT_FAILED) === "recheck",
@@ -89,7 +95,11 @@ export function FinishStep({
     Boolean(text) && copied.key === key && copied.text === text;
   const act = {
     make: () => void tools.command({ op: "overall" }),
-    confirm: () => void tools.command({ op: confirmOp(data, OVERALL) }),
+    confirm: () =>
+      void tools.command(
+        { op: confirmOp(data, OVERALL) },
+        tools.fixOnRefusal(overall.body),
+      ),
     copy: () => void copy("", all),
   }[primary.act];
 
@@ -150,9 +160,18 @@ export function FinishStep({
             {key === OVERALL ? (
               <>
                 {!canSummarize(data) && (
-                  <p className="goal-text">
-                    성과와 역량을 하나 이상씩 확정하면 종합을 만들 수 있습니다.
-                  </p>
+                  <div className="goal-alert goal-alert-row">
+                    {NEEDS_BOTH}
+                    <button
+                      className="goal-second"
+                      disabled={busy}
+                      onClick={() => onGo(lacking)}
+                    >
+                      {works.includes(lacking)
+                        ? "성과로 돌아가기"
+                        : "역량으로 돌아가기"}
+                    </button>
+                  </div>
                 )}
                 {stale ? (
                   <p className="goal-warning goal-text">
@@ -227,6 +246,7 @@ export function FinishStep({
           </span>
         )}
         {unsaved && primary.act !== "copy" && <UnsentHint />}
+        {primary.act === "confirm" && <ProposalHint show={Boolean(overall.proposal)} />}
         {primary.act !== "copy" && (
           <button
             className="goal-second"

@@ -2,10 +2,17 @@
 import { useState } from "react";
 import grades from "../../../data/grades.json";
 import { resultCanLead, type Data, type Goal } from "../api";
-import { PasteField, type Body, type Drafts, type Send } from "./GoalsStep";
+import {
+  PasteField,
+  type Body,
+  type Drafts,
+  type Refuse,
+  type Send,
+} from "./GoalsStep";
 import {
   answered,
   askedTopic,
+  cardKeys,
   competencies,
   isConflicted,
   isUnconfirmed,
@@ -19,6 +26,8 @@ import { MissingItems, reviseOptions, ReviseRequest } from "./ReviseBox";
 // 항목마다 아직 보내지 않은 글입니다. 없는 칸은 고치고 있지 않다는 뜻입니다.
 export type EntryDraft = {
   answer?: string;
+  // 답을 적기 시작한 질문입니다.
+  asked?: string;
   work?: string;
   actual?: string;
   // 카드에서 고치던 목표입니다. 있으면 고치는 칸을 엽니다.
@@ -75,6 +84,18 @@ export function UnsentHint() {
   );
 }
 
+export function ProposalHint({ show }: { show: boolean }) {
+  if (!show) return null;
+  return (
+    <span className="goal-hint">
+      제안을 적용하거나 거절하면 확정할 수 있습니다.
+    </span>
+  );
+}
+
+// 한 항목에 적고 보내지 않은 글입니다.
+const entryTexts = ({ answer, work, goal, body, revise }: EntryDraft) =>
+  [answer, work, goal?.name, body, revise].filter((text) => text?.trim());
 // 다른 리뷰로 바뀌어 갈 곳이 없어진, 보내지 않은 글입니다. 정리하기 전의 글은 제 칸에 남습니다.
 export const unsentTexts = (
   { reference, fix }: Drafts,
@@ -84,18 +105,48 @@ export const unsentTexts = (
     reference,
     fix?.text,
     fix?.goal?.name,
-    ...Object.values(writing).flatMap(
-      ({ answer, work, goal, body, revise }) => [
-        answer,
-        work,
-        goal?.name,
-        body,
-        revise,
-      ],
-    ),
+    ...Object.values(writing).flatMap(entryTexts),
   ]
     .filter((text) => text?.trim())
     .join("\n\n");
+
+// 목표를 지우면 그 카드에 적던 글도 갈 곳이 없어집니다.
+export const hasUnsent = (writing: Record<string, EntryDraft>, goalId: string) =>
+  entryTexts(writing[goalId] ?? {}).length > 0;
+
+// 새로고침하면 사라질 글이 있는지입니다. 고치는 칸을 열기만 했으면 없습니다.
+export function losesText(
+  data: Data,
+  { goals, work, reference = "", fix }: Drafts,
+  writing: Record<string, EntryDraft>,
+): boolean {
+  const { entries, reference: saved = "" } = data.review;
+  const changed = (goal: object = {}) => Object.keys(goal).length > 0;
+  return (
+    [goals, work, fix?.text].some((text) => text?.trim()) ||
+    changed(fix?.goal) ||
+    (Boolean(reference.trim()) && reference.trim() !== saved.trim()) ||
+    Object.entries(writing).some(([id, draft]) => {
+      // 성과는 목표 id로 적어 둡니다. 지운 목표의 글은 지울 때 이미 물었습니다.
+      const key = cardKeys(data).find((name) => data.cards![name].goal_id === id) ?? id;
+      if (!entries[key]) return false;
+      const body = isUnsaved(data, key, draft) ? draft.body : "";
+      return (
+        entryTexts({ ...draft, goal: undefined, body }).length > 0 ||
+        Boolean(draft.actual?.trim()) ||
+        changed(draft.goal)
+      );
+    })
+  );
+}
+
+// 서버가 거절하면 까닭은 화면 위에 두고, 바로 고치도록 지금 글로 고치는 칸을 엽니다.
+export const fixOnRefusal =
+  (body: string, onDraft: ChangeDraft): Refuse =>
+  () => {
+    onDraft((now) => ({ ...now, body: now.body ?? body }));
+    return false;
+  };
 
 // 고치던 글이 지금 글과 다릅니다.
 export const isUnsaved = (data: Data, key: string, draft: EntryDraft = {}) =>
@@ -109,7 +160,9 @@ export function entryTools(
 ) {
   return {
     write: (changed: EntryDraft) => onDraft((now) => ({ ...now, ...changed })),
-    command: (body: object) => send([body], undefined, key),
+    command: (body: object, refuse?: Refuse) =>
+      send([body], undefined, key, refuse),
+    fixOnRefusal: (body: string) => fixOnRefusal(body, onDraft),
     // 보낸 글만 비웁니다. 기다리는 동안 더 적었거나 실패했으면 그대로 둡니다.
     async submit(
       field: "answer" | "work" | "actual" | "body",
@@ -155,6 +208,8 @@ export function QuestionBox({
     ? []
     : (chips[askedTopic(data, entryKey)] ?? chips.default);
   const answer = draft.answer ?? "";
+  const write = (text: string) =>
+    tools.write({ answer: text, asked: answer.trim() ? draft.asked : label });
   return (
     <div className="goal-question">
       {answers.length > 0 && (
@@ -186,8 +241,13 @@ export function QuestionBox({
         limit={MAX_TEXT}
         // 응답이 오면 칸이 사라질 수 있어 기다리는 동안에는 더 적지 못하게 합니다.
         busy={paused}
-        onChange={(text) => tools.write({ answer: text })}
+        onChange={write}
       />
+      {answer.trim() && draft.asked && draft.asked !== label && (
+        <p className="goal-warning goal-text">
+          앞 질문에 적던 글입니다. 보내기 전에 고치거나 지워 주세요.
+        </p>
+      )}
       <div className="goal-options">
         {examples.map(({ label: name, text }) => (
           <button
@@ -196,7 +256,7 @@ export function QuestionBox({
             className="goal-option"
             disabled={paused}
             onClick={() =>
-              tools.write({ answer: answer.trim() ? `${answer}\n${text}` : text })
+              write(answer.trim() ? `${answer}\n${text}` : text)
             }
           >
             {name}
@@ -323,6 +383,7 @@ export function DraftText({
             (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
               .proposal
           }
+          applyClass="goal-second"
           onApply={async () => {
             if (
               unsaved &&
@@ -332,8 +393,23 @@ export function DraftText({
             if (await tools.command({ op: "apply" }))
               tools.write({ body: undefined });
           }}
-          onKeep={() => void tools.command({ op: "keep" })}
+          onKeep={async () => {
+            if (item.status !== "NEEDS_REVIEW") {
+              await tools.command({ op: "keep" });
+              return;
+            }
+            // 확정한 뒤 바뀐 글이면 서버가 keep을 받지 않습니다. 지금 글을 그대로 다시 씁니다.
+            await tools.command(
+              { op: "edit", text: item.body },
+              tools.fixOnRefusal(item.body),
+            );
+          }}
         />
+      )}
+      {item.proposal && item.edited && (
+        <p className="goal-warning goal-text">
+          적용하면 직접 고친 글이 이 글로 바뀝니다.
+        </p>
       )}
     </>
   );
