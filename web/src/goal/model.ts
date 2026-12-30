@@ -1,6 +1,7 @@
 // 화면의 계산은 모두 여기 두고 컴포넌트는 그리기만 합니다.
 import {
   joinNotice,
+  type Card,
   type Data,
   type Entry,
   type EvaluationStage,
@@ -28,8 +29,10 @@ export const STEPS = [
 export type Step = (typeof STEPS)[number]["step"];
 
 export function showsGoalScreens(search: string): boolean {
-  return new URLSearchParams(search).get("ui") === "goal";
+  return new URLSearchParams(search).get("ui") !== "old";
 }
+// 화면이 서버보다 먼저 올라가 새 명령이 없는 서버입니다. 옛 화면으로 보냅니다.
+export const isOldServer = (data: Data) => !data.cards;
 
 export const stageOf = (data: Data): EvaluationStage =>
   data.stage ?? data.review.user?.evaluation_type ?? SELF_STAGE;
@@ -67,9 +70,20 @@ export function isReplaced(before: Data | undefined, after: Data): boolean {
   const ids = new Set(after.review.goals?.map(({ id }) => id));
   return had.length > 0 && !had.some(({ id }) => ids.has(id));
 }
+export const GONE_NOTICE =
+  "쓰던 리뷰가 남아 있지 않습니다. 1시간 동안 쓰지 않았거나, 서버가 다시 시작됐거나, 다른 탭에서 새로 시작했습니다. 복사해 둔 글이 있으면 다시 붙여넣어 주세요.";
+// had는 이 탭에서 리뷰를 쓰고 있었는지입니다. 만료된 뒤 새로고침하면 서버는 말없이 빈 리뷰를 줍니다.
+export const goneNotice = (data: Data, had: boolean) =>
+  had && !started(data) ? GONE_NOTICE : "";
 // 같은 안내가 거듭 오면 한 번만 보여 줍니다.
 export const addNotice = (now: string, text?: string) =>
   text && now.includes(text) ? now : joinNotice(now, text);
+// 실적을 고친 뒤 내 글에 옛 수가 남으면 서버가 이 까닭으로 거절합니다.
+export const refusedText = (op: string | undefined, reason: string): string =>
+  ["confirm", "accept", "confirm_all", "edit"].includes(op ?? "") &&
+  reason.includes("수치의 항목과 기간을 입력한 근거 그대로")
+    ? `${reason}\n글에 고치기 전 수치가 남아 있는지 확인해 주세요.`
+    : reason;
 
 // 새로고침했을 때 돌아갈 단계입니다.
 export function stepOf(data: Data): Step {
@@ -194,8 +208,26 @@ export function goalSummary(goal: Goal): string {
 }
 export function guessText(goal: Goal): string {
   const target = targetText(goal);
-  if (!goal.guessed || !target) return "";
-  return `${target}${/[상만]$/.test(target) ? "으로" : "로"} 읽었습니다. 맞나요?`;
+  if (!goal.guessed) return "";
+  return target ? askRead(target) : "목표값을 읽지 못했습니다. 고쳐 적어 주세요.";
+}
+export const actualGuessText = ({ actual, unit, actual_guessed }: Card): string =>
+  actual_guessed && actual ? askRead(actual + unit) : "";
+// 목표나 실적을 확인하기 전에는 견주지 않습니다. 미달일 수도 있습니다.
+export function isUnconfirmed(data: Data, key: string): boolean {
+  const card = data.cards?.[key];
+  const goal = data.review.goals?.find(({ id }) => id === card?.goal_id);
+  return Boolean(
+    goal?.target && card?.actual && (goal.guessed || card.actual_guessed),
+  );
+}
+// 받침이 있으면 '으로'이고, 받침이 ㄹ이면 '로'입니다. 숫자는 0, 3, 6(영, 삼, 육)이 '으로'입니다.
+function askRead(value: string): string {
+  const last = value.at(-1)!;
+  const code = last.charCodeAt(0) - 0xac00;
+  const closed =
+    code >= 0 && code < 11172 ? ![0, 8].includes(code % 28) : "036".includes(last);
+  return `${value}${closed ? "으로" : "로"} 읽었습니다. 맞나요?`;
 }
 
 type OrganizeCommand = { op: "goals_read" | "sort"; text: string };
@@ -260,23 +292,41 @@ export const addLine = (place: string, text: string) => (data: Data) =>
     { id: "", text, place, periods: "" },
   ]);
 
-// 다시 정리하면 바뀔 글, 곧 확정했거나 직접 고친 성과가 있는지입니다.
+// 사용자가 확정하거나 고치거나 답하거나 등급을 고른 항목입니다.
+export const isTouched = ({ status, edited, grade, turns }: Entry) =>
+  status === "CONFIRMED" ||
+  status === "NEEDS_REVIEW" ||
+  Boolean(edited || grade) ||
+  turns.some(({ message }) => message && !NOT_ANSWERS.includes(message));
+// 다시 정리하면 서버가 지울 글이 있는지입니다.
 export const sortReplacesText = (data: Data) =>
-  performances(data).some((key) => {
-    const { status, edited } = data.review.entries[key];
-    return status === "CONFIRMED" || status === "NEEDS_REVIEW" || edited;
-  });
+  performances(data).some((key) => isTouched(data.review.entries[key]));
 export const askBeforeSort = (work: string) =>
-  `확정했거나 직접 고친 글이 있습니다. 다시 정리하면 ${work}이 새 글로 바뀌고, 그 글도 다시 확인해야 합니다. 정리할까요?`;
+  `성과에 쓴 글이나 답이 있습니다. 다시 정리하면 ${work}이 새 글로 바뀌고, 성과에 쓴 글과 답과 등급은 지워집니다. 정리할까요?`;
 export const askBeforeRemove = (name: string, work: string) =>
   `'${name}' 목표로 쓴 글이 있습니다. 목표를 지우면 그 글도 지워지고, ${work}은 '어느 목표인지 확인해 주세요'로 돌아갑니다. 지울까요?`;
+export const ASK_BEFORE_DROP = `'${OFF_GOAL}'에 쓴 글이 있습니다. 마지막 줄을 옮기거나 지우면 그 글도 지워집니다. 계속할까요?`;
+// 목표 외 업무의 성과는 줄이 하나도 없으면 서버가 지웁니다.
+export const emptiesOffGoal = (
+  data: Data,
+  body: object | ((data: Data) => object),
+) => {
+  const next = typeof body === "function" ? body(data) : body;
+  const hasOffGoal = (lines: WorkLine[] = []) =>
+    lines.some(({ place }) => place === OFF_GOAL);
+  return (
+    "lines" in next &&
+    hasOffGoal(data.review.lines) &&
+    !hasOffGoal(next.lines as WorkLine[])
+  );
+};
 // 이 목표로 쓴 글이 있는지입니다. 지우기 전에 묻습니다.
-export const hasText = (data: Data, goalId: string) =>
+export const hasText = (data: Data, goalId: string, counts = isWritten) =>
   Object.entries(data.cards ?? {}).some(
     ([key, card]) =>
       card.goal_id === goalId &&
       data.review.entries[key] &&
-      isWritten(data.review.entries[key]),
+      counts(data.review.entries[key]),
   );
 
 // 성과 카드입니다. 순서는 목표 순서와 같습니다.
@@ -425,10 +475,11 @@ export const linkCommand = (data: Data) => ({
 const isConfirmed = (item: Entry) =>
   item.status === "CONFIRMED" && isSettled(item);
 // 서버는 성과와 역량을 하나 이상씩 확정해야 종합을 만듭니다.
+export const NEEDS_BOTH = "성과와 역량을 하나 이상씩 확정하면 종합을 만들 수 있습니다.";
+export const anyConfirmed = (data: Data, keys: string[]) =>
+  keys.some((key) => data.review.entries[key].status === "CONFIRMED");
 export const canSummarize = (data: Data) =>
-  [performances(data), competencies(data)].every((keys) =>
-    keys.some((key) => data.review.entries[key].status === "CONFIRMED"),
-  );
+  anyConfirmed(data, performances(data)) && anyConfirmed(data, competencies(data));
 const readyForOverall = (data: Data) =>
   settledAll(data, [...performances(data), ...competencies(data)]);
 

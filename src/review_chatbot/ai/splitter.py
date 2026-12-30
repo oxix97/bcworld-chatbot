@@ -13,7 +13,7 @@ from ..policies.grounding import unit as grounding_unit
 from ..policies.questions import compare, read_direction, read_limit, read_unit
 from ..policies.safety import _TITLE, OBSERVED_REDUCTION, guard
 from ..policies.shortfall import CAUSE_RE, CLAUSE_RE, PLAN_RE, RESPONSE_RE
-from ..policies.writing import formal, polite_sentence
+from ..policies.writing import ends_with_memo_verb, formal, polite_sentence
 from .schemas import SplitCase, SplitResult
 from .titles import (
     ACTION_CORE,
@@ -423,7 +423,10 @@ def _split_line_sentences(line: str) -> list[str]:
 def _is_done(text: str) -> bool:
     """이미 한 일을 적은 글이면 참입니다. 끝의 괄호와 문장 부호는 빼고 봅니다."""
     core = re.sub(r"(?:\s*\([^()]*\)|[.!?\s])+$", "", text)
-    return bool(names_own(core) or _DONE_GOAL_RE.search(core)) or formal(core) != core
+    if names_own(core) or _DONE_GOAL_RE.search(core):
+        return True
+    # '참여율 높임'은 목표로도 적는 말이라 한 일로 보지 않습니다(#323).
+    return formal(core) != core and not ends_with_memo_verb(core)
 
 
 def _split_goal_line(line: str) -> tuple[str | None, str]:

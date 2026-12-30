@@ -1,16 +1,19 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { Data, Goal, WorkLine } from "../api";
 import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
 import {
   addLine,
+  ASK_BEFORE_DROP,
   askBeforeRemove,
   askBeforeSort,
   editGoal,
   editLine,
+  emptiesOffGoal,
   goalSummary,
   guessText,
   hasText,
+  isTouched,
   linesByPlace,
   MAX_GOALS,
   MAX_LINE,
@@ -29,12 +32,16 @@ import {
   UNUSED,
 } from "./model";
 
+// 보낸 자리가 이미 닫혀 보여 주지 못했으면 false를 돌려줍니다.
+export type Refuse = (reason: string) => boolean;
 // 목록을 바꾸는 명령은 보내는 순간의 마지막 응답으로 만듭니다.
 export type Body = object | ((data: Data) => object);
 export type Send = <T extends Body>(
   bodies: T[],
   sent?: (body: T) => void,
   key?: string,
+  // 거절된 까닭을 화면 위가 아니라 보낸 자리에 보여 줄 때 줍니다.
+  refuse?: Refuse,
 ) => Promise<Data | undefined>;
 // 보내지 않은 글입니다. 다른 단계에 다녀와도 남도록 GoalApp이 갖고 있습니다.
 export type Drafts = {
@@ -49,8 +56,8 @@ const DIRECTIONS: Goal["direction"][] = ["이상", "초과", "이하", "미만"]
 const KINDS: Goal["kind"][] = ["도달할 값", "줄인 양", "늘린 양"];
 const TEXT_FIELDS = [
   { field: "name", label: "이름", max: 100 },
-  { field: "baseline", label: "기준값", max: 20 },
-  { field: "target", label: "목표값", max: 20 },
+  { field: "baseline", label: "기준값(숫자만)", max: 20 },
+  { field: "target", label: "목표값(숫자만)", max: 20 },
   { field: "unit", label: "단위", max: 20 },
   { field: "due", label: "기한", max: 20 },
 ] as const;
@@ -104,10 +111,53 @@ export function PasteField({
   );
 }
 
-function GoalForm({
+// 앱이 확인하지 못한 목표를 묻는 한 줄입니다. 물을 것이 없으면 보이지 않습니다.
+export function GoalGuess({
+  goal,
+  paused,
+  onConfirm,
+  onFix,
+}: {
+  goal: Goal;
+  paused: boolean;
+  onConfirm: (body: Body) => void;
+  // 고치기 버튼이 가까이에 이미 있으면 주지 않습니다.
+  onFix?: () => void;
+}) {
+  const text = guessText(goal);
+  if (!text) return null;
+  const confirmed = goal.target ? "맞습니다" : "수치 없는 목표입니다";
+  return (
+    <p className="goal-guess">
+      {text}
+      {onFix && (
+        <button
+          className="goal-plain"
+          aria-label={`고치기: ${goal.name}`}
+          disabled={paused}
+          onClick={onFix}
+        >
+          고치기
+        </button>
+      )}
+      <button
+        className="goal-plain"
+        aria-label={`${confirmed}: ${goal.name}`}
+        disabled={paused}
+        // 기다리는 동안 목표가 바뀌어도 화면에서 본 값을 확인합니다.
+        onClick={() =>
+          onConfirm(editGoal(goal.id, { ...goal, guessed: false }))
+        }
+      >
+        {confirmed}
+      </button>
+    </p>
+  );
+}
+
+export function GoalForm({
   goal,
   changed,
-  first,
   paused,
   onChange,
   onSubmit,
@@ -117,17 +167,26 @@ function GoalForm({
 }: {
   goal: Goal;
   changed: Partial<Goal>;
-  first: boolean;
   paused: boolean;
   onChange: (changed: Partial<Goal>) => void;
-  onSubmit: (changed: Partial<Goal>) => void;
-  onUp: () => void;
-  onRemove: () => void;
+  onSubmit: (changed: Partial<Goal>, refuse: Refuse) => void;
+  // 할 수 없는 자리이면 주지 않습니다.
+  onUp?: () => void;
+  onRemove?: () => void;
   onClose: () => void;
 }) {
   const now = { ...goal, ...changed };
+  const [refused, setRefused] = useState("");
+  const form = useRef<HTMLDivElement>(null);
+  function refuse(reason: string) {
+    if (!form.current) return false;
+    setRefused(reason);
+    return true;
+  }
+  // 읽지 못한 목표값이 아직 비어 있으면 계속 묻습니다.
+  const guessed = goal.guessed && !goal.target && !now.target.trim();
   return (
-    <div className="goal-form">
+    <div className="goal-form" ref={form}>
       {TEXT_FIELDS.map(({ field, label, max }) => (
         <label
           className={field === "name" ? "goal-field goal-wide" : "goal-field"}
@@ -138,7 +197,7 @@ function GoalForm({
             className="goal-input"
             value={now[field]}
             maxLength={max}
-            autoFocus={field === "name"}
+            autoFocus={field === (goal.guessed ? "target" : "name")}
             readOnly={paused}
             onChange={(event) =>
               onChange({ ...changed, [field]: event.target.value })
@@ -163,11 +222,18 @@ function GoalForm({
           </select>
         </label>
       ))}
+      {refused && (
+        <p className="goal-alert goal-wide" role="alert">
+          {refused}
+        </p>
+      )}
       <div className="goal-form-actions">
-        <button className="goal-plain" disabled={paused} onClick={onRemove}>
-          목표 지우기
-        </button>
-        {!first && (
+        {onRemove && (
+          <button className="goal-plain" disabled={paused} onClick={onRemove}>
+            목표 지우기
+          </button>
+        )}
+        {onUp && (
           <button className="goal-plain" disabled={paused} onClick={onUp}>
             위로 옮기기
           </button>
@@ -178,7 +244,10 @@ function GoalForm({
         <button
           className="goal-second"
           disabled={paused || !now.name.trim()}
-          onClick={() => onSubmit({ ...changed, guessed: false })}
+          onClick={() => {
+            setRefused("");
+            onSubmit({ ...changed, guessed }, refuse);
+          }}
         >
           고친 내용 반영
         </button>
@@ -400,6 +469,8 @@ export function GoalsStep({
   data,
   goalsOnly,
   drafts,
+  unsent,
+  onSorted,
   busy,
   expired,
   onDraft,
@@ -410,6 +481,10 @@ export function GoalsStep({
   data: Data;
   goalsOnly: boolean;
   drafts: Drafts;
+  // 이 목표의 카드에 보내지 않은 글이 있는지입니다.
+  unsent: (goalId: string) => boolean;
+  // 지워진다고 안내한 카드들입니다. 거기에 적던 글을 비웁니다.
+  onSorted: (goalIds: string[]) => void;
   busy: boolean;
   expired: boolean;
   onDraft: (changed: Partial<Drafts>) => void;
@@ -454,6 +529,15 @@ export function GoalsStep({
   const hint = [
     editing && "고치던 내용을 반영하거나 취소해 주세요.",
     opinionUnsent && "적던 1차 의견을 넣거나 지워 주세요.",
+    !goalsOnly &&
+      primary.act === "write" &&
+      groups.ask.length > 0 &&
+      "어느 목표인지 고르지 않은 줄이 있습니다.",
+    !goals.length &&
+      lines.length > 0 &&
+      !drafts.goals.trim() &&
+      !drafts.work.trim() &&
+      "목표를 하나 이상 적어 주세요.",
     canReview &&
       drafts.goals.trim() &&
       "적던 목표를 정리하거나 지워 주세요.",
@@ -468,12 +552,11 @@ export function GoalsStep({
       drafts.goals,
       goalsOnly ? "" : drafts.work.trim() ? drafts.work : sorted,
     );
-    if (
+    const places = [OFF_GOAL, ...goals.map(({ id }) => id)];
+    const drops =
       commands.some(({ op }) => op === "sort") &&
-      sortReplacesText(data) &&
-      !confirm(askBeforeSort(work))
-    )
-      return;
+      (sortReplacesText(data) || places.some(unsent));
+    if (drops && !confirm(askBeforeSort(work))) return;
     // 성공한 칸만 비우고 접습니다. 실패한 칸의 글은 그대로 둡니다.
     await send(commands, ({ op }) => {
       if (op === "goals_read") {
@@ -482,18 +565,26 @@ export function GoalsStep({
       } else {
         onDraft({ work: "" });
         repeat(false);
+        if (drops) onSorted(places);
       }
     });
   }
   async function copy() {
     setCopied({ text: goalsText, ok: await copyText(goalsText) });
   }
-  async function change(body: Body) {
-    if (await send([body])) edit("");
+  // 보내도 되는지입니다. 목표 외 업무에 쓴 글이 지워지면 먼저 묻습니다.
+  function maySend(body: Body) {
+    const dropsText =
+      emptiesOffGoal(data, body) && (hasText(data, OFF_GOAL, isTouched) || unsent(OFF_GOAL));
+    return !dropsText || confirm(ASK_BEFORE_DROP);
+  }
+  async function change(body: Body, refuse?: Refuse) {
+    if (!maySend(body)) return;
+    if (await send([body], undefined, undefined, refuse)) edit("");
   }
   function remove(goal: Goal) {
     if (
-      hasText(data, goal.id) &&
+      (hasText(data, goal.id) || unsent(goal.id)) &&
       !confirm(askBeforeRemove(goal.name, work))
     )
       return;
@@ -508,7 +599,9 @@ export function GoalsStep({
     onEdit: edit,
     onText: (text: string) => onDraft({ fix: { id: editing, text } }),
     onChange: (body: Body) => void change(body),
-    onMove: (body: Body) => void send([body]),
+    onMove: (body: Body) => {
+      if (maySend(body)) void send([body]);
+    },
   };
 
   return (
@@ -550,31 +643,27 @@ export function GoalsStep({
                   <GoalForm
                     goal={goal}
                     changed={fix?.goal ?? {}}
-                    first={index === 0}
                     paused={paused}
                     onChange={(changed) =>
                       onDraft({ fix: { id: goal.id, goal: changed } })
                     }
-                    onSubmit={(changed) => void change(editGoal(goal.id, changed))}
-                    onUp={() => void send([moveGoalUp(goal.id)])}
+                    onSubmit={(changed, refuse) =>
+                      void change(editGoal(goal.id, changed), refuse)
+                    }
+                    onUp={
+                      index > 0
+                        ? () => void send([moveGoalUp(goal.id)])
+                        : undefined
+                    }
                     onRemove={() => remove(goal)}
                     onClose={() => edit("")}
                   />
                 ) : (
-                  guessText(goal) && (
-                    <p className="goal-guess">
-                      {guessText(goal)}
-                      <button
-                        className="goal-plain"
-                        disabled={paused}
-                        onClick={() =>
-                          void send([editGoal(goal.id, { guessed: false })])
-                        }
-                      >
-                        맞습니다
-                      </button>
-                    </p>
-                  )
+                  <GoalGuess
+                    goal={goal}
+                    paused={paused}
+                    onConfirm={(body) => void send([body])}
+                  />
                 )}
                 <Lines {...lineProps} lines={placed} />
                 {!goalsOnly &&

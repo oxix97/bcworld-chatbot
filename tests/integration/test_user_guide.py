@@ -163,6 +163,15 @@ def test_user_guide_follows_demo_flow_order():
     assert GUIDE.index("## 부록. 대화형으로 시작할 때") < GUIDE.index(TABLE_HEADING)
 
 
+def test_user_guide_new_screen_buttons_exist():
+    """#308 새 화면 절에서 굵게 쓴 버튼 이름은 새 화면 코드에 있다(목록 항목의 제목은 뺀다)."""
+    part = section("## 새 화면으로 쓰기", "## 옛 화면 시연 순서")
+    names = {name for name in re.findall(r"\*\*([^*]+)\*\*", part) if not name.endswith(":")}
+    source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "web/src/goal").glob("*.ts*"))
+    assert len(names) >= 10
+    assert {name for name in names if name not in source} == set()
+
+
 def test_user_guide_table_matches_main_tsx():
     rows = table_rows()
     assert len(rows) >= 100

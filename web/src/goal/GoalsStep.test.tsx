@@ -10,6 +10,8 @@ const render = (data: Data, over: object = {}) =>
       data={data}
       goalsOnly={false}
       drafts={{ goals: "", work: "" }}
+      unsent={() => false}
+      onSorted={() => {}}
       busy={false}
       expired={false}
       onDraft={() => {}}

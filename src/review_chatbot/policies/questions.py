@@ -3,10 +3,12 @@ import unicodedata
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NotRequired, TypedDict
 
-from ..domain.enums import Direction, Outcome
+from ..domain.enums import Direction, GoalKind, Outcome
 from .grounding import UNIT_PATTERN
 
 SHORTFALL_GAPS = ("원인", "대응", "계획")
+# 얼마나 바꿀지를 적은 목표값 뒤에 붙이는 말입니다('20% 이상 줄이기').
+CHANGE_WORDS: dict[GoalKind, str] = {"도달할 값": "", "줄인 양": " 줄이기", "늘린 양": " 늘리기"}
 
 MULTIPLE_TASKS_MESSAGE = (
     "서로 다른 업무가 함께 있습니다. 먼저 작성할 업무 하나를 남겨 보내세요. "
@@ -67,6 +69,9 @@ def _direction(x) -> str:
 
 
 def shortfall_values(x) -> tuple[float, float, str] | None:
+    # 사용자가 확인하지 않은 목표나 실적으로는 판정하지 않습니다(#306). SplitCase에는 이 칸이 없습니다.
+    if getattr(x, "goal_guessed", False) or getattr(x, "actual_guessed", False):
+        return None
     return _values(x.goal, x.actual, x.unit, _direction(x))
 
 
@@ -83,14 +88,17 @@ def reaches(goal: float | Decimal, actual: float | Decimal, direction: str) -> b
 
 def compare(goal: str, actual: str, unit: str, direction: str = "") -> Outcome:
     """단위가 다르거나 수치가 아니면 판정하지 않습니다."""
-    parsed = _values(goal, actual, unit, direction)
-    if parsed is None:
+    return _judge(_values(goal, actual, unit, direction), direction)
+
+
+def _judge(values: tuple[float, float, str] | None, direction: str) -> Outcome:
+    if values is None:
         return ""
-    return "이룸" if reaches(parsed[0], parsed[1], direction) else "미달"
+    return "이룸" if reaches(values[0], values[1], direction) else "미달"
 
 
 def outcome(x) -> Outcome:
-    return compare(x.goal, x.actual, x.unit, _direction(x))
+    return _judge(shortfall_values(x), _direction(x))
 
 
 def is_shortfall(x) -> bool:
@@ -232,6 +240,16 @@ def achievement_rate(x) -> AchievementRate | None:
     return result
 
 
+def knows_work(x) -> bool:
+    """무슨 업무인지 아는지 봅니다. 목표 카드는 목표가 업무입니다(#306)."""
+    return bool(x.goal_id or x.situation or x.action or x.duties)
+
+
+def knows_result(x) -> bool:
+    """결과를 적었는지 봅니다. 목표 카드는 목표와 견줄 실적도 결과입니다(#306)."""
+    return bool(x.result or (x.goal_id and x.goal and x.actual))
+
+
 def missing(x, skill, recs):
     shortfall = is_shortfall(x)
     if shortfall:
@@ -243,7 +261,7 @@ def missing(x, skill, recs):
             return "계획"
         if not skill:
             return None
-    if not (x.situation or x.action or x.duties):
+    if not knows_work(x):
         return "업무"
     if not x.action:
         return "행동"
@@ -263,5 +281,5 @@ def missing(x, skill, recs):
         personal,
     ):
         return skill
-    if not shortfall and not x.result:
+    if not shortfall and not knows_result(x):
         return "결과"

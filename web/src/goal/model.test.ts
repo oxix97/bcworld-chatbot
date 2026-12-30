@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Data, Entry } from "../api";
 import {
+  actualGuessText,
   addLine,
   canWriteCards,
   cardState,
@@ -29,7 +30,7 @@ import {
 import { card, entry, samples } from "./sample";
 
 it.each([
-  ["", false],
+  ["", true],
   ["?ui=goal", true],
   ["?ui=old", false],
 ])("showsGoalScreens(%s)", (search, shown) => {
@@ -214,7 +215,23 @@ describe("목표와 한 일", () => {
     expect(guessText({ ...g2, target: "20", unit: "%", kind: "줄인 양" })).toBe(
       "20% 이상 줄이기로 읽었습니다. 맞나요?",
     );
-    expect(guessText({ ...g2, target: "" })).toBe("");
+    expect(guessText({ ...g2, target: "" })).toBe(
+      "목표값을 읽지 못했습니다. 고쳐 적어 주세요.",
+    );
+    expect(guessText({ ...g2, target: "", guessed: false })).toBe("");
+  });
+
+  it.each([
+    ["2.5", "시간", "2.5시간으로 읽었습니다. 맞나요?"],
+    ["3", "일", "3일로 읽었습니다. 맞나요?"],
+    ["70", "%", "70%로 읽었습니다. 맞나요?"],
+    ["28", "", "28로 읽었습니다. 맞나요?"],
+    ["30", "", "30으로 읽었습니다. 맞나요?"],
+  ])("실적 %s%s은 확인 요청이 있을 때만 묻는다", (actual, unit, text) => {
+    expect(actualGuessText(card({ actual, unit, actual_guessed: true }))).toBe(text);
+    expect(actualGuessText(card({ actual, unit, actual_guessed: false }))).toBe("");
+    // 확인 요청 칸이 없는 서버의 응답입니다.
+    expect(actualGuessText(card({ actual, unit }))).toBe("");
   });
 
   it("목표를 한 줄로 보여 준다", () => {

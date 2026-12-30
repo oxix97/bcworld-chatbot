@@ -5,9 +5,11 @@ from typing import TypedDict, cast
 
 from ..ai.schemas import Draft
 from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
-from .questions import is_shortfall, shortfall_values
+from .questions import CHANGE_WORDS, is_shortfall, outcome, shortfall_values
 from .writing import (
+    ends_with_memo_verb,
     formal,
+    memo_will,
     observed_own_sentences,
     observed_sentences,
     polite_sentence,
@@ -63,7 +65,8 @@ _POLITE_ENDINGS = (
     ("해요", "합니다"),
 )
 _RIEUL_STEMS = {"들", "열", "늘", "걸", "놀", "알", "밀", "풀"}
-_PLAN_PAST = re.compile(r"했(?:습니다|어요)?\.$")
+# '앞당기겠다고 했습니다', '앞당기기로 했습니다'는 이미 계획을 적은 말입니다.
+_PLAN_PAST = re.compile(r"(?<!다고 )(?<!기로 )했(?:습니다|어요)?\.$")
 # formal은 '받음'을 '받았습니다'로 끝맺으므로 계획의 메모체는 먼저 바꿉니다(#261).
 _PLAN_MEMO = re.compile(r"(?:(찾|받|맡|막)음|없앰)\.?$")
 _WILL_END = re.compile(r"겠습니다\.$")
@@ -106,7 +109,11 @@ def polite(sentence: str) -> str:
 
 def plan_sentence(sentence: str) -> str:
     """아직 하지 않은 계획을 완료형이 아닌 '~하겠습니다.'로 씁니다."""
-    text = polite(_PLAN_MEMO.sub(lambda m: f"{m[1] or '없애'}겠습니다.", sentence.strip()))
+    text = _PLAN_MEMO.sub(lambda m: f"{m[1] or '없애'}겠습니다.", sentence.strip())
+    core = text.rstrip(".")
+    if ends_with_memo_verb(core):
+        text = memo_will(core)
+    text = polite(text)
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 
@@ -198,7 +205,7 @@ def own_case(x):
     )
 
 
-def _with_josa(value: str) -> str:
+def with_josa(value: str) -> str:
     """'2.5시간으로', '3%로'처럼 받침에 맞는 조사를 붙입니다."""
     last = value[-1]
     coda = (ord(last) - ord("가")) % 28 if "가" <= last <= "힣" else 0
@@ -209,6 +216,8 @@ def _with_josa(value: str) -> str:
 
 def goal_actual_sentence(x) -> str:
     """구조화된 목표·실적으로 만든 정형 문장. 계산된 달성률은 넣지 않습니다."""
+    if getattr(x, "goal_id", ""):
+        return _card_sentence(x)
     x = own_case(x)
     if not is_shortfall(x):
         return ""
@@ -221,12 +230,37 @@ def goal_actual_sentence(x) -> str:
     if x.direction:
         return (
             f"{prefix}목표 {_number(x.goal)}{unit} {x.direction} 대비 실적은"
-            f" {_with_josa(_number(x.actual) + unit)} 목표에 미치지 못했습니다."
+            f" {with_josa(_number(x.actual) + unit)} 목표에 미치지 못했습니다."
         )
     return (
         f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
         " 목표에 미치지 못했습니다."
     )
+
+
+# 카드의 결과 문장 꼴입니다. 실적이 바뀌면 앞서 글에 넣은 문장은 지금 문장과 글자가 달라 꼴로 찾습니다.
+# 단위에는 '만 원'처럼 빈칸도 들어갑니다. 목표와 실적의 단위가 같을 때만 앱 문장이고, 말을 더했으면 사용자의 글입니다.
+CARD_SENTENCE = re.compile(
+    r"목표 [+-]?\d[\d,.]*(?P<unit>.*) (?:이상|이하|초과|미만)(?: 줄이기| 늘리기)?"
+    r" 대비 실적은 [+-]?\d[\d,.]*(?P=unit)(?:으로|로) 목표(?:를 달성했습니다|에 미치지 못했습니다)\."
+)
+
+
+def _card_sentence(x) -> str:
+    """목표 카드의 결과 문장입니다. 업무명은 제목에 있고, 이룬 목표도 씁니다(#306)."""
+    judged = outcome(x)
+    if not judged:
+        return ""
+    target, actual = card_values(x)
+    end = "목표를 달성했습니다." if judged == "이룸" else "목표에 미치지 못했습니다."
+    return f"목표 {target} 대비 실적은 {with_josa(actual)} {end}"
+
+
+def card_values(x) -> tuple[str, str]:
+    """판정한 카드의 ('2시간 이하', '2.5시간')입니다."""
+    _, _, unit = cast(tuple[float, float, str], shortfall_values(x))
+    target = f"{_number(x.goal)}{unit} {x.direction}{CHANGE_WORDS[x.goal_kind]}"
+    return target, _number(x.actual) + unit
 
 
 def downward_plan(sentence: str) -> str:
@@ -262,16 +296,11 @@ def _activities(x) -> list[str]:
     return [s for s in kept if not _WILL_END.search(s)]
 
 
-def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
-    x = own_case(x)
-    if not is_shortfall(x):
-        return []
-    # 업무명이 따로 끊긴 문장이면 구간 이름을 붙이지 않습니다.
-    *lead, main = _sentences(goal_actual_sentence(x))
-    parts: list[tuple[str | None, str]] = [(None, s) for s in lead] + [("목표·실적", main)]
+def _reasons(x, downward: bool) -> list[tuple[str | None, str]]:
+    """미달의 원인·대응·계획 문장입니다."""
+    parts: list[tuple[str | None, str]]
     if downward:
-        parts += [(None, s) for s in observed_own_sentences(_activities(x))]
-        parts += [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
+        parts = [("원인", polite(strip_actor(s))) for s in _sentences(x.cause)]
         if not x.empty_response:
             parts += [
                 ("대응", s)
@@ -283,12 +312,30 @@ def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
                 downward_plan(plan_sentence(s)) for s in _sentences(x.plan)
             )
         ]
-        return [(label, text) for label, text in parts if text]
-    parts += [(None, s) for s in _activities(x)]
-    parts += [("원인", polite(s)) for s in _sentences(x.cause)]
+        return parts
+    parts = [("원인", polite(s)) for s in _sentences(x.cause)]
     if not x.empty_response:
         parts += [("대응", polite(s)) for s in _sentences(x.response)]
-    parts += [("계획", plan_sentence(s)) for s in _sentences(x.plan)]
+    return parts + [("계획", plan_sentence(s)) for s in _sentences(x.plan)]
+
+
+def draft_parts(x, *, downward: bool = False) -> list[tuple[str | None, str]]:
+    if getattr(x, "goal_id", "") and x.items:
+        # 카드의 활동은 줄마다 쓰므로 여기에 넣지 않습니다(#306).
+        main = goal_actual_sentence(x)
+        reasons = _reasons(x, downward) if is_shortfall(x) else []
+        return [(label, text) for label, text in [("목표·실적", main), *reasons] if text]
+    x = own_case(x)
+    if not is_shortfall(x):
+        return []
+    # 업무명이 따로 끊긴 문장이면 구간 이름을 붙이지 않습니다.
+    *lead, main = _sentences(goal_actual_sentence(x))
+    parts: list[tuple[str | None, str]] = [(None, s) for s in lead] + [("목표·실적", main)]
+    activities = _activities(x)
+    if downward:
+        activities = observed_own_sentences(activities)
+    parts += [(None, s) for s in activities]
+    parts += _reasons(x, downward)
     return [(label, text) for label, text in parts if text]
 
 

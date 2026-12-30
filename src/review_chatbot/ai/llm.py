@@ -25,20 +25,26 @@ from ..policies.questions import MULTIPLE_TASKS_MESSAGE, is_shortfall, updated_d
 from ..policies.safety import guard
 from ..policies.writing import closed, observed, unique_sentences
 from .config import EXTERNAL_MODEL_BLOCKED, ProviderError, Settings
+from .goal_reading import checked_goal, name_without_values, read_goal
 from .mock import MockAIClient
 from .prompts import (
+    APP_RESULTS,
     DOWNWARD_EXTRACT,
     DOWNWARD_OVERALL,
     DOWNWARD_REVISE,
     DOWNWARD_SPLIT,
     DOWNWARD_SYSTEM,
     EXTRACT,
+    EXTRACT_ACTUALS,
     EXTRACT_GOAL,
     EXTRACT_IMPORTED,
+    EXTRACT_ITEMS,
     OVERALL,
+    READ_GOALS,
     RETRY,
     REVISE,
     SELF_SPLIT,
+    SORT_LINES,
     SPLIT,
     SYSTEM,
 )
@@ -47,8 +53,11 @@ from .providers.base import Call
 from .response_format import read_answer, wire_schema
 from .schemas import (
     Analysis,
+    CardAnalysis,
     Draft,
     GoalAnalysis,
+    GoalDrafts,
+    LinePlaces,
     Message,
     Revision,
     SplitResult,
@@ -86,6 +95,8 @@ FACTS = (
     "conflict",
 )
 PREVIOUS = {*FACTS, "contribution", "asked"}
+# 목표 카드에서는 앱이 정하므로 AI에 보내지도, AI의 답으로 바꾸지도 않는 칸입니다(#306).
+CARD_CELLS = {"goal", "actual", "unit"}
 # httpx의 제한 시간은 전체 시간이 아니어서, 별도 스레드에서 보내고 남은 시간만 기다립니다.
 # 웹 서버가 동시에 처리하는 요청 수(40)와 같습니다.
 SENDERS = ThreadPoolExecutor(max_workers=40)
@@ -159,6 +170,27 @@ def short_number(x: Experience, a: GoalAnalysis, text: str) -> int:
             continue
         return number
     return 0
+
+
+def linked_payload(x: Experience) -> dict[str, object]:
+    """AI에 참고로만 보내는 연결 목표입니다. 목표 카드의 목표값과 기준값은 보내지 않습니다(#306)."""
+    goal: dict[str, object] = {"name": x.goal_name, "off_goal": x.off_goal}
+    if x.goal_id and x.goal_name:
+        goal["name"] = name_without_values(x.goal_name, x.goal, x.unit)
+        if x.goal:
+            goal |= {"direction": x.direction, "kind": x.goal_kind}
+    return goal
+
+
+def previous_facts(x: Experience) -> dict[str, object]:
+    return x.model_dump(include=PREVIOUS - CARD_CELLS if x.goal_id else PREVIOUS)
+
+
+def copy_facts(x: Experience, a: Analysis) -> None:
+    """AI가 정리한 사실을 업무에 옮깁니다. 목표 카드의 목표·실적 칸은 앱의 값을 둡니다(#306)."""
+    for attr in FACTS:
+        if not (x.goal_id and attr in CARD_CELLS):
+            setattr(x, attr, getattr(a, attr))
 
 
 def count_daily(limit: int) -> None:
@@ -380,6 +412,37 @@ class LLMClient:
             result, text, downward=downward, ai_written=True
         )
 
+    def read_goals(self, lines):
+        answer = self.ask(
+            READ_GOALS,
+            {"goals": [{"number": n, "text": line} for n, line in enumerate(lines, 1)]},
+            GoalDrafts,
+            purpose="goals",
+        )
+        if answer.reject:
+            raise ValueError("실제 업무의 목표를 입력하세요.")
+        drafts = {draft.number: draft for draft in answer.goals}
+        # 번호가 빠진 줄도 목표에서 빠지지 않게 규칙으로 읽습니다.
+        return [
+            checked_goal(drafts[n], line) if n in drafts else read_goal(line)
+            for n, line in enumerate(lines, 1)
+        ]
+
+    def sort_lines(self, goals, lines, *, stage=SELF_STAGE):
+        return self.ask(
+            SORT_LINES,
+            {
+                "goals": [
+                    {"number": n, "name": name_without_values(goal.name, goal.target, goal.unit)}
+                    for n, goal in enumerate(goals, 1)
+                ],
+                "lines": [{"number": n, "text": line} for n, line in enumerate(lines, 1)],
+            },
+            LinePlaces,
+            purpose="sort",
+            stage=stage,
+        ).places
+
     def needs_analysis(self, x):
         return x.analysis is None
 
@@ -391,11 +454,11 @@ class LLMClient:
             return self._extract_goal(x, "" if imported else text, stage)
         downward = stage in DOWNWARD_STAGES
         payload: dict[str, object] = {
-            "previous": x.model_dump(include=PREVIOUS),
+            "previous": previous_facts(x),
             "input": text,
         }
         if x.goal_name or x.off_goal:
-            payload["linked_goal"] = {"name": x.goal_name, "off_goal": x.off_goal}
+            payload["linked_goal"] = linked_payload(x)
         a = self.ask(
             EXTRACT
             + ("\n" + DOWNWARD_EXTRACT if downward else "")
@@ -430,23 +493,24 @@ class LLMClient:
             raise ProviderError(NO_COMPETENCY_COMMENT)
         before = x.model_copy()
         earlier = ai_grounding.user_text(x)
-        for attr in FACTS:
-            setattr(x, attr, getattr(a, attr))
-        x.direction = updated_direction(before, x, text, earlier)
-        x.actual = ai_grounding.written_actual(x, f"{earlier}\n{text}")
+        copy_facts(x, a)
+        if not x.goal_id:
+            x.direction = updated_direction(before, x, text, earlier)
+            x.actual = ai_grounding.written_actual(x, f"{earlier}\n{text}")
         # 칸에 적은 기여는 이번 답변에 없어도 남깁니다. 지우기는 칸에서만 합니다.
         x.contribution = a.contribution or x.contribution
         x.analysis = a
         return x
 
     def _extract_goal(self, x: Experience, text: str, stage) -> Experience:
-        """목표 하나의 원문을 번호마다 정리합니다(#289)."""
+        """목표 하나의 원문을 번호마다 정리합니다(#289).
+
+        목표 카드의 실적은 후보만 받고, 어느 값을 쓸지는 goal_items.fill_actual이 정합니다(#306)."""
         units = len(x.memo_units)
         # 아직 반영하지 못한 답은 said에도 있지만 이번 답(text)과 함께 보냅니다.
         answers = [a for a in x.said[units + 1 :] if f"\n{a}\n" not in f"\n{text}\n"]
         payload: dict[str, object] = {
-            "previous": x.model_dump(include=PREVIOUS)
-            | {"items": [item.model_dump() for item in x.items]},
+            "previous": previous_facts(x) | {"items": [item.model_dump() for item in x.items]},
             "sources": [
                 {"number": n, "text": source} for n, source in enumerate(x.said[:units], 1)
             ],
@@ -455,26 +519,31 @@ class LLMClient:
             "input": text,
         }
         if x.goal_name or x.off_goal:
-            payload["linked_goal"] = {"name": x.goal_name, "off_goal": x.off_goal}
-        a = self.ask(
+            payload["linked_goal"] = linked_payload(x)
+        a: CardAnalysis | GoalAnalysis = self.ask(
             EXTRACT
             + ("\n" + DOWNWARD_EXTRACT if stage in DOWNWARD_STAGES else "")
             + "\n"
-            + EXTRACT_GOAL,
+            + (f"{EXTRACT_ITEMS}\n{EXTRACT_ACTUALS}" if x.goal_id else EXTRACT_GOAL),
             payload,
-            GoalAnalysis,
+            CardAnalysis if x.goal_id else GoalAnalysis,
             stage=stage,
         )
         if a.reject:
             raise ValueError("실제로 수행한 업무를 입력하세요.")
+        if x.goal_id and x.actual_by_user and not text:
+            # 새 답이 없으면 어느 실적이 맞는지 사용자가 이미 정했습니다. 적은 실적은 보내지 않아 AI는 모릅니다.
+            a.conflict = False
         if a.conflict:
             x.conflict = True
             return x
         if a.empty_response and a.response.strip():
             raise ValueError("별도 대응이 없는 경우 대응 내용을 비워 주세요.")
-        number = short_number(x, a, text)
-        if not number:
-            a.goal = a.actual = a.unit = ""
+        number = 0
+        if isinstance(a, GoalAnalysis):
+            number = short_number(x, a, text)
+            if not number:
+                a.goal = a.actual = a.unit = ""
         x.items = [goal_item(item) for item in a.items]
         items = goal_items.used(x)
         action = closed(*(item.action for item in items))
@@ -482,9 +551,8 @@ class LLMClient:
             note.reason and not note.comment.strip() for note in a.competencies.values()
         ):
             raise ProviderError(NO_COMPETENCY_COMMENT)
-        x.short_number = number
         x.analysis = Analysis(
-            **a.model_dump(exclude={"items", "short_number"}),
+            **a.model_dump(exclude={"items", "short_number", "actuals"}),
             task="",
             team_action=closed(*(item.team_action for item in items)),
             action=action,
@@ -494,11 +562,14 @@ class LLMClient:
             comment="",
         )
         before = x.model_copy()
-        for attr in FACTS:
-            setattr(x, attr, getattr(x.analysis, attr))
-        source = goal_items.source_of(x, number) if number else ""
-        x.direction = updated_direction(before, x, text, source)
-        x.actual = ai_grounding.written_actual(x, f"{source}\n{text}")
+        copy_facts(x, x.analysis)
+        if isinstance(a, CardAnalysis):
+            x.actuals, x.actual_guessed = a.actuals, False
+        else:
+            x.short_number = number
+            source = goal_items.source_of(x, number) if number else ""
+            x.direction = updated_direction(before, x, text, source)
+            x.actual = ai_grounding.written_actual(x, f"{source}\n{text}")
         x.contribution = a.contribution or x.contribution
         if not x.goal_name:
             x.title = a.title
@@ -566,16 +637,20 @@ class LLMClient:
         )
         return Feedback(evidence=x.action, suggestion=answer.body)
 
-    def generate_overall(self, items, *, stage=SELF_STAGE):
+    def generate_overall(self, items, *, stage=SELF_STAGE, goals=False):
         task = OVERALL + ("\n" + DOWNWARD_OVERALL if stage in DOWNWARD_STAGES else "")
+        if goals:
+            task += "\n" + APP_RESULTS
         return Draft(
             body=self.ask(task, items, Message, purpose="overall", stage=stage).body
         )
 
-    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE):
+    def revise_draft(self, body, facts="", instruction="", *, stage=SELF_STAGE, goals=False):
         downward = stage in DOWNWARD_STAGES
         a = self.ask(
-            REVISE + ("\n" + DOWNWARD_REVISE if downward else ""),
+            REVISE
+            + ("\n" + DOWNWARD_REVISE if downward else "")
+            + ("\n" + APP_RESULTS if goals else ""),
             {"draft": body, "facts": facts, "request": instruction},
             Revision,
             purpose="revision",

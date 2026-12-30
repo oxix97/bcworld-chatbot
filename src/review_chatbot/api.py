@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .ai.config import ProviderError, Settings
+from .ai.goal_reading import copied_text
 from .ai.llm import create_client
 from .ai.providers import PROVIDERS
 from .domain.models import (
@@ -20,11 +21,13 @@ from .domain.models import (
     STAGES,
     WRITING_ROLES,
     C,
+    Goal,
     O,
-    P,
+    WorkLine,
     criteria,
 )
 from .examples import examples_for
+from .services import goal_cards
 from .services.review import ReviewService, RoleChangeLocked
 
 # 앱의 INFO 로그는 서버 화면에 나오지 않아 uvicorn의 로그로 남깁니다.
@@ -93,9 +96,20 @@ class Command(BaseModel):
         "group",
         "goal",
         "contribution",
+        "goals_read",
+        "goals",
+        "sort",
+        "lines",
+        "leave",
+        "reopen",
+        "confirm_all",
+        "actual",
     ]
     text: str = Field(default="", max_length=3000)
     source: str = ""
+    # 목록 전체를 바꾸는 명령에만 보냅니다(#306).
+    goals: list[Goal] | None = None
+    lines: list[WorkLine] | None = None
 
 
 def current(req, res, reset=False):
@@ -129,6 +143,7 @@ def current(req, res, reset=False):
 
 
 def view(s, notice=""):
+    slots = s.r.slots
     return {
         "notice": notice,
         "review": s.r,
@@ -144,18 +159,20 @@ def view(s, notice=""):
         "examples": examples_for(s.r.user.evaluation_type),
         "recommendations": {
             p: s.ai.recommend_competencies(s.r.experiences[s.r.entries[p].source])
-            for p in s.confirmed(P)
+            for p in s.confirmed(slots)
         },
-        "evidence_sources": {k: s.evidence_sources(k) for k in P + C},
-        "remaining_questions": {k: s.remaining_questions(k) for k in P + C},
-        "achievement_rates": {k: s.achievement_rate(k) for k in P + C},
-        "draft_segments": {k: s.draft_segments(k) for k in P + C},
+        "evidence_sources": {k: s.evidence_sources(k) for k in slots + C},
+        "remaining_questions": {k: s.remaining_questions(k) for k in slots + C},
+        "achievement_rates": {k: s.achievement_rate(k) for k in slots + C},
+        "draft_segments": {k: s.draft_segments(k) for k in slots + C},
         "overall_scope": s.overall_scope(),
         "competency_recommendations": s.competency_recommendations(),
         "imports": s.imports_view(),
-        "missing_items": {k: s.missing_items(k) for k in P},
+        "missing_items": {k: s.missing_items(k) for k in slots},
         "pending_analysis": s.pending_analysis(),
         "pending_works": s.pending_works(),
+        "goals_text": copied_text(s.r.goals),
+        "cards": goal_cards.cards(s),
     }
 
 
@@ -178,14 +195,18 @@ async def reset(req: Request, res: Response):
 async def update(c: Command, req: Request, res: Response):
     s = current(req, res)
     k, op = c.key, c.op
+    slots = s.r.slots
     if op == "role" and (c.text not in WRITING_ROLES or c.source):
         raise HTTPException(422, "팀원 또는 직책자 작성 역할을 선택하세요.")
     if op == "stage" and (c.text not in STAGES or c.source):
         raise HTTPException(422, "셀프 평가, 하향 1차, 하향 2차 중 평가 단계를 선택하세요.")
     if op == "assign":
         valid_key = k in IMPORT_SLOTS
-    elif op == "link_all":
+    elif op in ("link_all", "confirm_all"):
         valid_key = k == ALL_COMPETENCIES
+    elif op in ("goals_read", "goals", "sort", "lines"):
+        # 리뷰 전체를 바꾸는 명령은 첫 성과로 보냅니다.
+        valid_key = k == slots[0]
     else:
         valid_key = k in s.r.entries
     if (
@@ -206,16 +227,22 @@ async def update(c: Command, req: Request, res: Response):
                 "goal",
                 "contribution",
                 "revise",
+                "goals_read",
+                "sort",
+                "confirm_all",
+                "actual",
             )
         )
+        or (c.goals is not None) != (op == "goals")
+        or (c.lines is not None) != (op == "lines")
         or (c.source and op not in ("link", "assign", "merge", "goal", "group", "analyze"))
         or (op == "overall" and k != O)
         or (op in ("new", "link") and k not in C)
         or (
             op in ("import", "merge", "analyze", "group", "goal", "contribution")
-            and k not in P
+            and k not in slots
         )
-        or (op == "link" and c.source not in P)
+        or (op == "link" and c.source not in slots)
         or (op in ("assign", "group") and not c.source)
         or (op == "merge" and (not c.source or not c.text.strip()))
         or (op == "grade" and c.text not in ["", *"SABCD"])
@@ -224,7 +251,9 @@ async def update(c: Command, req: Request, res: Response):
     sid = req.cookies["bc_review"]
     pending.add(sid)
     try:
-        code = await run_in_threadpool(s.run, k, op, c.text, c.source)
+        code = await run_in_threadpool(
+            s.run, k, op, c.text, c.source, goals=c.goals, lines=c.lines
+        )
     except RoleChangeLocked as e:
         raise HTTPException(409, str(e)) from None
     except ValidationError:

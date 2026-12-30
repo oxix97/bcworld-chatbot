@@ -42,11 +42,26 @@ def test_goal_screens_tell_provider_only_when_live():
     assert not re.search("openai|gemini", source, re.IGNORECASE)
 
 
-def test_goal_screens_open_only_with_query():
+def test_goal_screens_open_by_default_except_preview():
     main = " ".join((WEB / "main.tsx").read_text(encoding="utf-8").split())
     assert re.search(
-        r"showsGoalScreens\(window\.location\.search\) \? \( <GoalApp [^>]*/> \) : \( <App /> \)", main
+        r'import\.meta\.env\.MODE !== "preview" && showsGoalScreens\(window\.location\.search\)'
+        r" \? \( <GoalApp [^>]*/> \) : \( <App /> \)",
+        main,
     )
+
+
+def test_goal_app_asks_before_leaving_with_unsent_text():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    assert "if (now.current.leaving) event.preventDefault();" in app
+    assert 'window.addEventListener("beforeunload", ask);' in app
+    assert 'window.removeEventListener("beforeunload", ask);' in app
+
+
+def test_goal_app_moves_to_current_screens_on_old_server():
+    # 화면이 서버보다 먼저 올라가면 새 명령이 없는 서버를 만납니다.
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    assert 'if (isOldServer(opened)) return window.location.replace("?ui=old");' in app
 
 
 def test_goal_styles_do_not_touch_current_screens():
@@ -80,3 +95,26 @@ def test_goal_app_keeps_expiry_notice_and_rescued_text():
     # 갈 곳이 없어진 글은 사용자가 '지우기'를 누를 때만 지웁니다.
     assert app.count('rescue("")') == 1
     assert 'onClick={() => rescue("")}' in app
+
+
+def test_goal_app_shows_refusal_on_top_when_the_form_is_gone():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    # 고치는 칸이 닫혔으면 거절된 까닭을 화면 위에 보여 줍니다.
+    assert "if (!refuse?.(reason)) tell(refusedText(op, reason));" in app
+    # 덧붙인 안내는 까닭 아래 줄에 나옵니다.
+    css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
+    assert "white-space: pre-line" in css.split(".goal-messages {", 1)[1].split("}", 1)[0]
+
+
+def test_goal_app_drops_unsent_card_text_after_sorting():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    # 고치던 목표는 지운다고 안내하지 않았고, 정리한 뒤에도 카드에 보입니다.
+    assert "ids.forEach((id) => changeDraft(id, ({ goal }) => ({ goal })))" in app
+
+
+def test_number_refusal_hint_matches_the_server_message():
+    # 서버의 문구가 바뀌면 화면이 덧붙이는 안내가 조용히 사라집니다.
+    reason = "수치의 항목과 기간을 입력한 근거 그대로"
+    server = WEB.parents[1] / "src" / "review_chatbot" / "policies" / "grounding.py"
+    assert reason in server.read_text(encoding="utf-8")
+    assert f'reason.includes("{reason}")' in (WEB / "goal" / "model.ts").read_text(encoding="utf-8")

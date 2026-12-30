@@ -71,7 +71,7 @@ _NUMBER = re.compile(
 # UNITS에 없는 단위도 서로 바뀌면 다른 수치입니다. 조사와 헷갈리는 글자는 넣지 않습니다.
 _COUNTER = (
     r"차례|가지|단계|종|부(?!터|서|분|족)|장(?!비|소|치)|매(?!장|출|입)|대(?!비|상|로|응)"
-    r"|통|편|쪽|차|팀|층|점(?!검)|톤|번(?!째|호)|달|배(?!포|송|정|치)|위(?!해|한|원|치)"
+    r"|통|편|쪽|차|팀|층|점(?!검)|톤|번(?!째|호)|달(?!성|러)|배(?!포|송|정|치)|위(?!해|한|원|치)"
 )
 _UNIT = re.compile(rf"[ \t]*({UNIT_PATTERN}|{_COUNTER})")
 _SAME_UNIT = {"번": "회", "차례": "회", "달": "개월", "곳": "개"}
@@ -668,13 +668,22 @@ def written_actual(x, text: str) -> str:
     return x.actual if unit in ("", token(x.unit) or goal[1]) else x.actual + unit
 
 
+def typed_actual(x) -> str:
+    """실적 칸에 직접 적거나 고른 실적입니다. 줄에 없는 수치도 근거가 되게 합니다(#306)."""
+    typed = x.actual_by_user and x.actual and not x.actual_guessed
+    return f"실적은 {x.actual}{x.unit}입니다." if typed else ""
+
+
+def written_text(x) -> str:
+    """업무 하나에 대해 사용자가 적은 글입니다. 앱이 만든 목표·실적 문장은 넣지 않습니다(#306)."""
+    return "\n".join(filter(None, (*x.said, typed_actual(x), *x.unread, x.contribution)))
+
+
 def user_text(x) -> str:
-    """업무 하나에 대해 사용자가 적은 글입니다. 기록이 없으면 빈 문자열입니다."""
+    """사용자가 적은 글과 앱이 만든 목표·실적 문장입니다. 기록이 없으면 빈 문자열입니다."""
     if not (x.said or x.unread):
         return ""
-    return "\n".join(
-        filter(None, (*x.said, *x.unread, x.contribution, shortfall.goal_actual_sentence(x)))
-    )
+    return "\n".join(filter(None, (written_text(x), shortfall.goal_actual_sentence(x))))
 
 
 # 정정

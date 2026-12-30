@@ -77,6 +77,8 @@ const renderGoals = (data: Data, drafts: object = {}, over: object = {}) =>
       data={data}
       goalsOnly={false}
       drafts={{ goals: "", work: "", ...drafts }}
+      unsent={() => false}
+      onSorted={nothing}
       onDraft={nothing}
       onWrite={nothing}
       onReview={nothing}

@@ -99,6 +99,7 @@
   z-index: 1;
   max-height: 40dvh;
   overflow: auto;
+  white-space: pre-line;
 }
 .goal-choices {
   display: flex;
@@ -237,6 +238,14 @@
 .goal-guess .goal-plain {
   padding: 2px 8px;
   color: var(--blue);
+}
+.goal-read .goal-form,
+.goal-read .goal-guess {
+  margin: 0 0 8px;
+}
+.goal-actual .goal-guess {
+  display: flex;
+  margin: 0;
 }
 .goal-goal .goal-lines {
   margin: 8px 0 0 32px;
