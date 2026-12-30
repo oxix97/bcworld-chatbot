@@ -113,6 +113,7 @@ describe("막힌 버튼 옆에 까닭을 적는다", () => {
           goalsOnly={false}
           drafts={{ goals, work: "" }}
           unsent={() => false}
+          onSorted={nothing}
           onDraft={nothing}
           onWrite={nothing}
           onReview={nothing}
@@ -135,6 +136,7 @@ describe("막힌 버튼 옆에 까닭을 적는다", () => {
           goalsOnly={false}
           drafts={{ goals: "", work: "" }}
           unsent={() => false}
+          onSorted={nothing}
           onDraft={nothing}
           onWrite={nothing}
           onReview={nothing}

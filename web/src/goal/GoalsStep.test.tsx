@@ -11,6 +11,7 @@ const render = (data: Data, over: object = {}) =>
       goalsOnly={false}
       drafts={{ goals: "", work: "" }}
       unsent={() => false}
+      onSorted={() => {}}
       busy={false}
       expired={false}
       onDraft={() => {}}
