@@ -65,7 +65,8 @@ _POLITE_ENDINGS = (
     ("해요", "합니다"),
 )
 _RIEUL_STEMS = {"들", "열", "늘", "걸", "놀", "알", "밀", "풀"}
-_PLAN_PAST = re.compile(r"했(?:습니다|어요)?\.$")
+# '앞당기겠다고 했습니다', '앞당기기로 했습니다'는 이미 계획을 적은 말입니다.
+_PLAN_PAST = re.compile(r"(?<!다고 )(?<!기로 )했(?:습니다|어요)?\.$")
 # formal은 '받음'을 '받았습니다'로 끝맺으므로 계획의 메모체는 먼저 바꿉니다(#261).
 _PLAN_MEMO = re.compile(r"(?:(찾|받|맡|막)음|없앰)\.?$")
 _WILL_END = re.compile(r"겠습니다\.$")
@@ -235,6 +236,12 @@ def goal_actual_sentence(x) -> str:
         f"{prefix}목표 {_number(x.goal)}{unit} 대비 실적은 {_number(x.actual)}{unit}에 그쳐"
         " 목표에 미치지 못했습니다."
     )
+
+
+# 카드의 결과 문장 꼴입니다. 실적이 바뀌면 앞서 글에 넣은 문장은 지금 문장과 글자가 달라 꼴로 찾습니다.
+CARD_SENTENCE = re.compile(
+    r"목표 [+-]?\d.* (?:이상|이하|초과|미만).* 대비 실적은 [+-]?\d.*로 목표(?:를 달성했습니다|에 미치지 못했습니다)\."
+)
 
 
 def _card_sentence(x) -> str:

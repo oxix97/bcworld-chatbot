@@ -78,10 +78,13 @@ def test_wrong_answer_asks(value, unit, form, low):
 
 @every_phrase
 def test_opposite_direction_asks(value, unit, form, low):
-    g = checked_goal(answer(value, unit, "이상", form + low), line_of(form, low))
-    assert g.guessed
+    """AI가 방향을 거꾸로 답하면 그 방향을 보여 주더라도 늘 묻는다."""
+    for wrong in {"이상", "초과", "이하", "미만"} - {LOW[low]}:
+        g = checked_goal(answer(value, unit, wrong, form + low), line_of(form, low))
+        assert g.guessed and g.direction == wrong
+    # AI가 비웠으면 원문에 적은 방향이다
     if low in WRITTEN:
-        assert g.direction == LOW[low]
+        assert checked_goal(answer(value, unit, "", form + low), line_of(form, low)).direction == LOW[low]
 
 
 # 숫자도 방향 말도 없어 AI 없이는 수치 없는 목표로 보이는 표현입니다. 화면은 AI 없이 읽었다고만 알립니다.
@@ -205,15 +208,17 @@ def test_app_checks_the_expression(value, unit, quote, source, expected):
     assert confirmed(value, unit, quote, source) is expected
 
 
-def test_word_in_the_quote_beats_the_answer():
-    g = checked_goal(answer("2", "시간", "이상", "두 시간 이하"), "월 마감 두 시간 이하")
-    assert (g.target, g.direction, g.guessed) == ("2", "이하", True)
-    # 표현에서 방향 말을 빠뜨렸어도 원문의 말을 따른다
-    g = checked_goal(answer("2", "시간", "이상", "두 시간"), "월 마감 두 시간 이하")
-    assert (g.direction, g.guessed) == ("이하", True)
-    # 앱이 못 읽은 수여도 같다
-    g = checked_goal(answer("3", "일", "이상", "삼 일 이내"), "문의 답변 삼 일 이내")
-    assert (g.target, g.unit, g.direction, g.guessed) == ("3", "일", "이하", True)
+def test_answer_that_differs_from_the_word_in_the_quote_is_asked():
+    """AI의 방향을 보여 주고 묻는다. AI의 답이 없으면 원문의 말을 따른다."""
+    for answered, shown in (("이상", "이상"), ("", "이하")):
+        g = checked_goal(answer("2", "시간", answered, "두 시간 이하"), "월 마감 두 시간 이하")
+        assert (g.target, g.direction, g.guessed) == ("2", shown, bool(answered))
+        # 표현에서 방향 말을 빠뜨렸어도 원문의 말과 견준다
+        g = checked_goal(answer("2", "시간", answered, "두 시간"), "월 마감 두 시간 이하")
+        assert (g.direction, g.guessed) == (shown, bool(answered))
+        # 앱이 못 읽은 수여도 같다
+        g = checked_goal(answer("3", "일", answered, "삼 일 이내"), "문의 답변 삼 일 이내")
+        assert (g.target, g.unit, g.direction, g.guessed) == ("3", "일", shown, True)
 
 
 def test_answer_the_app_reads_the_same_is_not_asked():

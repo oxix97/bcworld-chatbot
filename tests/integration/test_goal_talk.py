@@ -40,6 +40,7 @@ from review_chatbot.domain.models import (
     O,
     WorkLine,
 )
+from review_chatbot.policies import goal_items, shortfall
 from review_chatbot.policies.writing import polite_sentence
 from review_chatbot.services.review import ReviewService
 
@@ -66,6 +67,14 @@ def on_screen(s):
     texts += [turn.reply for e in s.r.entries.values() for turn in e.turns if turn.action != "ASK"]
     texts += [line["text"] for c in api.view(s)["cards"].values() for line in c["lines"]]
     return sentences("\n".join(texts))
+
+
+def staged(stage, mock, *answers):
+    s, sent = (ReviewService(), []) if mock else live(*answers)
+    if stage != SELF_STAGE:
+        s.run(FIRST, "role", LEAD_ROLE)
+        s.run(FIRST, "stage", stage)
+    return s, sent
 
 
 def finished(s, *keys):
@@ -246,13 +255,49 @@ def test_contribution_the_ai_wrote_is_not_the_users():
     assert work(s, FIRST).contribution == "" and talk not in on_screen(s) and len(sent) == 2
 
 
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("mock", [True, False])
+def test_reason_told_in_one_sentence_is_used_as_it_is(stage, mock):
+    """AI가 목표 이야기로만 정리해도 한 문장으로 답한 이유는 초안에 남고 다시 묻지 않는다."""
+    s, _ = staged(stage, mock, MISSED_ANSWER, {**MISSED_ANSWER, "cause": "목표에 크게 미치지 못했습니다."})
+    placed(s, [TRAINING], [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, text="홍보가 늦었습니다.")
+    assert work(s, FIRST).cause == "홍보가 늦었습니다." and "홍보가 늦었습니다." in s.r.entries[FIRST].body
+    assert asked(s) == ["원인", "대응"]
+
+
+@pytest.mark.parametrize("said", ["모르겠습니다.", "잘 모르겠어요", "없습니다"])
+def test_answer_without_a_reason_is_not_the_reason(said):
+    s, _ = missed({**MISSED_ANSWER, "cause": "목표에 크게 미치지 못했습니다."})
+    s.run(FIRST, "analyze")
+    s.run(FIRST, text=said)
+    assert work(s, FIRST).cause == "" and s.r.entries[FIRST].body == f"{MISSED} {GUIDE}"
+
+
 def test_reason_without_a_matching_sentence_is_asked_again():
+    """답이 여러 문장이면 어느 문장이 이유인지 모른다."""
     s, _ = missed({**MISSED_ANSWER, "cause": "예산 목표가 줄었습니다."})
     s.run(FIRST, "analyze")
-    s.run(FIRST, text="여러 사정이 있었습니다.")
+    s.run(FIRST, text="여러 사정이 있었습니다. 담당자도 바뀌었습니다.")
     turn = s.r.entries[FIRST].turns[-1]
     assert work(s, FIRST).cause == "" and (turn.action, turn.gap) == ("ASK", "원인")
     assert "예산" not in written(s)
+
+
+def test_reason_split_by_the_ai_is_written_once():
+    """AI가 한 문장을 둘로 나눠 적어도 사용자의 문장은 한 번만 쓴다."""
+    s, _ = missed({**MISSED_ANSWER, "cause": "홍보 목표가 늦었습니다. 홍보가 늦어 목표에 미치지 못했습니다."})
+    s.run(FIRST, "analyze")
+    s.run(FIRST, text="홍보가 늦었습니다. 담당자도 바뀌었습니다.")
+    assert work(s, FIRST).cause == "홍보가 늦었습니다."
+
+
+def test_one_line_is_not_an_answer():
+    """묻기 전에 AI가 지어낸 이유는 줄이 하나뿐이어도 그 줄로 바꾸지 않는다."""
+    s, _ = cards([TRAINING | {"guessed": True}], [["안내문을 새로 만듦"]], answer(item(1, GUIDE), cause="예산 목표가 줄었습니다."))
+    s.run(FIRST, "analyze")
+    assert work(s, FIRST).cause == ""
 
 
 def test_reason_in_a_line_is_found():
@@ -346,6 +391,13 @@ def test_revision_without_goal_sentences_has_no_note():
     s.run(FIRST, "analyze")
     s.run(FIRST, "revise", "짧게 써 주세요")
     assert s.r.entries[FIRST].feedback.suggestion == "표현을 줄였습니다."
+
+    # 앱 문장만 빼 두었을 때도 알릴 것이 없다
+    s, _ = missed({"body": "새 안내문을 만들었습니다.", "reason": "표현을 줄였습니다."})
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "revise", "짧게 써 주세요")
+    e = s.r.entries[FIRST]
+    assert (e.proposal, e.feedback.suggestion) == (f"{MISSED} 새 안내문을 만들었습니다.", "표현을 줄였습니다.")
 
 
 def test_revision_that_only_talks_about_the_goal_changes_nothing():
@@ -720,7 +772,7 @@ def test_goal_changed_to_the_actual_is_asked():
     assert shown_card(s)["actual_guessed"] and judged(s)[1] == ""
 
 
-@pytest.mark.parametrize("of", ["목표나 계획", "대상이나 정원", "다른 기간"])
+@pytest.mark.parametrize("of", ["목표나 계획", "대상이나 정원", "다른 기간", "다른 사람이나 팀"])
 def test_actual_of_something_else_is_asked(of):
     line = "안내 메일을 52명에게 보냄"
     other = actual(1, "52", "명", "52명", of=of)
@@ -733,6 +785,21 @@ def test_actual_of_something_else_is_asked(of):
     s, _ = cards([TRAINING], [[line, MISSED_LINES[0]]], answer(*items, actuals=[other, actual(2, "28", "명", "28명")]))
     s.run(FIRST, "analyze")
     assert not shown_card(s)["actual_guessed"] and judged(s)[:2] == ("28", "미달") and shown_card(s)["choices"] == []
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_result_of_another_team_is_asked(stage):
+    """다른 팀이 이룬 수로 이룸이라고 판정하지 않는다."""
+    contracts = {"text": "신규 계약 30건 이상", "name": "신규 계약", "target": "30", "unit": "건"}
+    s, sent = staged(stage, False, answer(
+        item(1, team_action="다른 팀이 31건을 계약했습니다."), item(2, GUIDE), actuals=[actual(1, "31", "건", "31건", of="다른 사람이나 팀")],
+    ))  # fmt: skip
+    placed(s, [contracts], [("다른 팀이 31건을 계약함", "안내문을 새로 만듦")])
+    s.run(FIRST, "analyze")
+    assert shown_card(s)["actual_guessed"] and judged(s)[:2] == ("31", "")
+    assert results_in(written(s)) == []
+    # 고를 말과 그 뜻을 함께 보낸다
+    assert "'다른 사람이나 팀'" in sent[0][1]
 
 
 def test_unfinished_line_is_asked():
@@ -819,6 +886,9 @@ def test_flipped_edit_does_not_carry_a_false_claim():
     e = s.r.entries[FIRST]
     assert "목표를 달성했습니다." in sentences(e.body) and "목표를 달성했습니다." not in sentences(e.proposal)
     assert e.proposal.endswith(GUIDE)
+    # 아직 미달인 채로 목표를 또 고쳐도 되살아나지 않는다
+    edited_goal(s, target="60")
+    assert "목표를 달성했습니다." not in sentences(s.r.entries[FIRST].proposal)
     edited_goal(s, target="40")
     e = s.r.entries[FIRST]
     assert (e.body, e.proposal) == (f"{REACHED} {GUIDE} 목표를 달성했습니다.", "")
@@ -852,6 +922,350 @@ def test_goal_changed_while_the_card_waits():
     edited_goal(s, target="30")
     assert s.r.entries[FIRST].body == f"목표 30명 이상 대비 실적은 43명으로 목표를 달성했습니다. {GUIDE}"
     assert s.r.entries[SHARING].body == GUIDE
+
+
+
+def test_revision_does_not_bring_back_a_deleted_app_sentence():
+    s, _ = cards([TRAINING], [REACHED_LINES], REACHED_ANSWER, {"body": "새 안내문을 만들었습니다.", "reason": ""})
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", GUIDE)
+    s.run(FIRST, "revise", "짧게 써 주세요")
+    assert s.r.entries[FIRST].proposal == "새 안내문을 만들었습니다."
+
+
+# 다시 분석한 뒤의 직접 고친 글
+
+
+both = pytest.mark.parametrize("mock", [True, False])
+stages = pytest.mark.parametrize("stage", STAGES)
+CHECKED = "점검표를 만들었습니다."
+FULL = "목표 40명 이상 대비 실적은 40명으로 목표를 달성했습니다."
+
+
+def results_in(text):
+    return [s for s in sentences(text) if "대비 실적은" in s]
+
+
+def with_line(s, text):
+    s.run(FIRST, "lines", lines=[*s.r.lines, WorkLine(text=text, place=s.r.goals[0].id)])
+
+
+@both
+@stages
+def test_proposal_survives_confirming_the_actual(stage, mock):
+    """직접 고친 뒤 더한 줄은 제안에만 있다. 실적을 확인해도 제안이 남고 앱 문장은 하나씩이다."""
+    line = item(1, achievement="신입 교육에 40명이 참여했습니다.")
+    read = {"actuals": [actual(1, "40", "명", "40명")]}
+    s, _ = staged(stage, mock, answer(line, item(2, GUIDE), **read), answer(line, item(2, GUIDE), item(3, CHECKED), **read))
+    placed(s, [TRAINING], [("신입 교육에 40명이 참여함", "안내문을 새로 만듦")])
+    s.run(FIRST, "analyze")
+    mine = f"{s.r.entries[FIRST].body} 자료를 정리했습니다."
+    s.run(FIRST, "edit", mine)
+    with_line(s, "점검표를 만듦")
+    s.run(FIRST, "analyze")
+    assert CHECKED in s.r.entries[FIRST].proposal and judged(s)[1] == ""
+
+    s.run(FIRST, "actual", "40")
+    e = s.r.entries[FIRST]
+    assert e.body.startswith(f"{FULL} ") and e.body.endswith("자료를 정리했습니다.") and CHECKED not in e.body
+    assert e.proposal.startswith(f"{FULL} ") and e.proposal.endswith(CHECKED)
+    assert results_in(e.body) == results_in(e.proposal) == [FULL]
+    with pytest.raises(ValueError, match="수정 제안을 먼저 검토"):
+        s.run(FIRST, "accept")
+    s.run(FIRST, "apply")
+    s.run(FIRST, "accept")
+    assert s.r.entries[FIRST].status == "CONFIRMED" and CHECKED in s.r.entries[FIRST].body
+
+
+@both
+@stages
+@pytest.mark.parametrize("how", ["합계", "고친 줄"])
+@pytest.mark.parametrize("then", ["keep", "apply"])
+def test_old_app_sentence_gives_way_to_the_new_one(then, how, stage, mock):
+    more = item(3, achievement="추가 교육에 12명이 참여했습니다.")
+    second = {
+        "합계": {**MISSED_ANSWER, "items": [*MISSED_ANSWER["items"], more],
+               "actuals": [actual(1, "28", "명", "28명"), actual(3, "12", "명", "12명")]},
+        "고친 줄": {**MISSED_ANSWER, "items": [item(1, achievement="신입 교육에 40명이 참여했습니다."), item(2, GUIDE)],
+                 "actuals": [actual(1, "40", "명", "40명")]},
+    }[how]  # fmt: skip
+    s, _ = staged(stage, mock, MISSED_ANSWER, second)
+    placed(s, [TRAINING], [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", f"{s.r.entries[FIRST].body} 자료를 정리했습니다.")
+    if how == "합계":
+        with_line(s, "추가 교육에 12명이 참여함")
+    else:
+        lines = [WorkLine(**line.model_dump()) for line in s.r.lines]
+        lines[0].text = "신입 교육에 40명이 참여함"
+        s.run(FIRST, "lines", lines=lines)
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "actual", "40")
+    e = s.r.entries[FIRST]
+    assert results_in(e.body) == results_in(e.proposal) == [FULL]
+    assert "자료를 정리했습니다." in e.body and "자료를 정리했습니다." not in e.proposal
+    s.run(FIRST, then)
+    s.run(FIRST, "accept")
+    assert s.r.entries[FIRST].status == "CONFIRMED" and results_in(written(s)) == [FULL, FULL]
+
+
+@both
+def test_waiting_draft_survives_another_change(mock):
+    """다시 분석한 제안을 고르기 전에 목표를 또 고쳐도 제안에만 있는 줄이 사라지지 않는다."""
+    more = {**REACHED_ANSWER, "items": [*REACHED_ANSWER["items"], item(3, CHECKED)]}
+    s, _ = staged(SELF_STAGE, mock, REACHED_ANSWER, more)
+    placed(s, [TRAINING], [REACHED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", f"{s.r.entries[FIRST].body} 자료를 정리했습니다.")
+    with_line(s, "점검표를 만듦")
+    s.run(FIRST, "analyze")
+    for target, app in (("42", REACHED.replace("40명", "42명")), ("50", "목표 50명 이상 대비 실적은 43명으로 목표에 미치지 못했습니다."), ("40", REACHED)):
+        edited_goal(s, target=target)
+        e = s.r.entries[FIRST]
+        assert e.body == f"{app} {GUIDE} 자료를 정리했습니다." and e.proposal == f"{app} {GUIDE} {CHECKED}"
+
+
+@both
+def test_waiting_draft_does_not_keep_a_false_claim(mock):
+    """다시 분석한 제안에 사용자의 달성 문장이 있어도 미달이 되면 뺀다. 남은 차이가 없으면 제안도 없다."""
+    claim = "교육 목표를 달성했습니다."
+    first = {**REACHED_ANSWER, "items": [*REACHED_ANSWER["items"], item(3, claim)]}
+    s, _ = staged(SELF_STAGE, mock, first, first)
+    placed(s, [TRAINING], [(*REACHED_LINES, "교육 목표를 달성함")])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", f"{REACHED} {GUIDE}")
+    lines = [WorkLine(**line.model_dump()) for line in s.r.lines]
+    lines[1].text = "안내문을 새로 만듦."
+    s.run(FIRST, "lines", lines=lines)
+    s.run(FIRST, "analyze")
+    assert s.r.entries[FIRST].proposal == f"{REACHED} {GUIDE} {claim}"
+    edited_goal(s, target="50")
+    e = s.r.entries[FIRST]
+    assert (e.body, e.proposal) == (f"목표 50명 이상 대비 실적은 43명으로 목표에 미치지 못했습니다. {GUIDE}", "")
+
+
+def test_waiting_revision_survives_confirming():
+    """직접 고친 글을 AI가 다듬은 제안도 실적을 확인할 때 남는다."""
+    s, _ = cards([TRAINING | {"guessed": True}], [REACHED_LINES], REACHED_ANSWER, {"body": "새 안내문을 제가 만들었습니다.", "reason": ""})
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", f"{GUIDE} 자료를 정리했습니다.")
+    s.run(FIRST, "revise", "다듬어 주세요")
+    edited_goal(s, guessed=False)
+    e = s.r.entries[FIRST]
+    assert (e.body, e.proposal) == (f"{REACHED} {GUIDE} 자료를 정리했습니다.", f"{REACHED} 새 안내문을 제가 만들었습니다.")
+
+
+@both
+@pytest.mark.parametrize("how", ["keep", "edit", "lines"])
+@pytest.mark.parametrize("target, lines", [("50", REACHED_LINES), ("20", MISSED_LINES)])
+def test_old_judgement_is_never_confirmed(target, lines, how, mock):
+    """이룸과 미달이 뒤집힌 뒤 제안을 고르지 않고 본문을 지켜도 본문의 앱 문장은 지금 판정이다."""
+    s, _ = staged(SELF_STAGE, mock, REACHED_ANSWER if lines == REACHED_LINES else MISSED_ANSWER)
+    placed(s, [TRAINING], [lines])
+    s.run(FIRST, "analyze")
+    # 사용자가 앱 문장의 자리를 옮겼다
+    s.run(FIRST, "edit", f"{GUIDE} {s.r.entries[FIRST].body.removesuffix(GUIDE)}자료를 정리했습니다.")
+    edited_goal(s, target=target)
+    app = shortfall.goal_actual_sentence(work(s, FIRST))
+    before = s.r.entries[FIRST].body
+    assert app not in before and s.r.entries[FIRST].proposal
+    if how == "lines":
+        with_line(s, "점검표를 만듦")
+    else:
+        s.run(FIRST, how, f"{before} 회의록을 공유했습니다." if how == "edit" else "")
+    e = s.r.entries[FIRST]
+    assert e.body == f"{GUIDE} {app} 자료를 정리했습니다." + (" 회의록을 공유했습니다." if how == "edit" else "")
+    s.run(FIRST, "accept")
+    assert e.proposal == "" and s.r.entries[FIRST].status == "CONFIRMED"
+
+
+@both
+@pytest.mark.parametrize("how", ["keep", "edit"])
+def test_unjudged_card_keeps_no_old_result(how, mock):
+    """다시 분석하니 실적을 골라야 하는 카드는 고르지 않고도 확정할 수 있다. 앱이 쓴 옛 결과가 막지 않는다."""
+    more = {**MISSED_ANSWER, "items": [*MISSED_ANSWER["items"], item(3, achievement="추가 교육에 12명이 참여했습니다.")],
+            "actuals": [actual(1, "28", "명", "28명"), actual(3, "12", "명", "12명")]}  # fmt: skip
+    s, _ = staged(SELF_STAGE, mock, MISSED_ANSWER, more)
+    placed(s, [TRAINING], [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", f"{s.r.entries[FIRST].body} 자료를 정리했습니다.")
+    with_line(s, "추가 교육에 12명이 참여함")
+    # 다시 분석하는 동안은 앱 문장의 자리를 남긴다
+    assert results_in(s.r.entries[FIRST].body) == [MISSED]
+    s.run(FIRST, "analyze")
+    assert judged(s)[1] == ""
+    s.run(FIRST, how, f"{s.r.entries[FIRST].body} 회의록을 공유했습니다." if how == "edit" else "")
+    assert results_in(s.r.entries[FIRST].body) == [] and "자료를 정리했습니다." in s.r.entries[FIRST].body
+    s.run(FIRST, "accept")
+    assert s.r.entries[FIRST].status == "CONFIRMED"
+
+
+@both
+def test_app_sentence_keeps_its_place_while_reading_again(mock):
+    """실적의 줄을 고쳐 다시 분석하는 동안에는 앱 문장의 자리를 남기고, 판정이 나오면 그 자리에서 바꾼다."""
+    later = {**REACHED_ANSWER, "items": [REACHED_ANSWER["items"][0], item(2, GUIDE)]}
+    s, _ = staged(SELF_STAGE, mock, MISSED_ANSWER, later)
+    placed(s, [TRAINING], [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", f"{GUIDE} {MISSED} 자료를 정리했습니다.")
+    lines = [WorkLine(**line.model_dump()) for line in s.r.lines]
+    lines[0].text = REACHED_LINES[0]
+    s.run(FIRST, "lines", lines=lines)
+    assert judged(s)[0] == "" and s.r.entries[FIRST].body == f"{GUIDE} {MISSED} 자료를 정리했습니다."
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "keep")
+    assert s.r.entries[FIRST].body == f"{GUIDE} {REACHED} 자료를 정리했습니다."
+
+
+def test_number_typed_into_the_app_sentence_is_not_undone():
+    """앱 문장의 수를 손으로 바꾸면 말없이 되돌리지 않고 막는다."""
+    s, _ = missed()
+    s.run(FIRST, "analyze")
+    with pytest.raises(ValueError, match="35"):
+        s.run(FIRST, "edit", f"{MISSED.replace('28명', '35명')} {GUIDE}")
+
+
+HELD = "올해 목표 관리 회의를 열었습니다."
+
+
+@pytest.mark.parametrize("old", [
+    MISSED, REACHED, "목표 2시간 이하 대비 실적은 2.5시간으로 목표에 미치지 못했습니다.", "목표 20% 이상 줄이기 대비 실적은 25%로 목표를 달성했습니다.",
+])  # fmt: skip
+def test_only_a_whole_app_sentence_is_replaced(old):
+    """앞 문장의 '목표'부터 지우지 않는다. '2.5시간'의 점은 문장의 끝이 아니다."""
+    text = f"{HELD} {old} 안내문을 만들었습니다."
+    assert goal_items.with_card_result(text, FULL) == f"{HELD} {FULL} 안내문을 만들었습니다."
+    assert goal_items.with_card_result(text, "") == f"{HELD} 안내문을 만들었습니다."
+    # 사용자가 앱 문장에 말을 더하거나 다르게 적은 문장은 사용자의 글이다
+    for mine in (f"정리하면 {old}", "목표 40명 대비 실적은 28명으로 목표에 미치지 못했습니다."):
+        assert goal_items.with_card_result(f"{mine} {HELD}", FULL) == f"{FULL} {mine} {HELD}"
+
+
+def test_every_card_sentence_is_known_as_the_apps():
+    for goal, value in ((TRAINING, "28"), (TRAINING | {"direction": "초과"}, "43"), (COST, "25"), (COST | {"kind": "늘린 양"}, "3"),
+                        (CLOSING, "2.5"), (CLOSING | {"direction": "미만"}, "1.5"), (TRAINING | {"target": "1,200"}, "1100")):  # fmt: skip
+        s = ReviewService()
+        placed(s, [goal], [["안내문을 새로 만듦"]])
+        s.run(FIRST, "analyze")
+        s.run(FIRST, "actual", value)
+        app = shortfall.goal_actual_sentence(work(s, FIRST))
+        assert app and goal_items.with_card_result(f"{app} {GUIDE}", "") == GUIDE, app
+
+
+@both
+@stages
+@pytest.mark.parametrize("purpose", ["피드백", "피드백 뒤집힘", "수정", "수정 뒤집힘", "종합"])
+def test_old_app_sentence_never_reaches_the_ai(purpose, stage, mock):
+    """줄을 고쳐 다시 분석할 카드의 글에 남은 앞의 앱 문장도 보내지 않고, 되돌리지도 않는다."""
+    later = {"피드백": {"body": "내용을 더 적어 주세요."}, "수정": {"body": "새 안내문을 만들었습니다.", "reason": ""},
+             "종합": {"body": GUIDE}}[purpose.split()[0]]  # fmt: skip
+    s, sent = staged(stage, mock, MISSED_ANSWER, later)
+    placed(s, [TRAINING], [MISSED_LINES])
+    if purpose == "종합":
+        finished(s, FIRST) if not mock else s.run(FIRST, "analyze")
+    else:
+        s.run(FIRST, "analyze")
+    mine = "영업 목표 관리 회의를 열었습니다."
+    s.run(FIRST, "edit", f"{MISSED} {mine} {GUIDE}")
+    if purpose == "종합":
+        if mock:
+            s.run(FIRST, "accept")
+            s.run(SHARING, "link", source=FIRST)
+        # 확인을 기다리는 동안 앞의 앱 문장이 남은 채로 확정한 글이다
+        work(s, FIRST).actual_guessed = True
+        s.r.entries[FIRST].status = s.r.entries[SHARING].status = "CONFIRMED"
+        s.r.entries[SHARING].body = f"{MISSED} {GUIDE}"
+        s.run(O, "overall")
+    else:
+        app = ""
+        if purpose.endswith("뒤집힘"):
+            edited_goal(s, target="20")
+            app = "목표 20명 이상 대비 실적은 28명으로 목표를 달성했습니다."
+            assert results_in(s.r.entries[FIRST].body) == [MISSED]
+        else:
+            lines = [WorkLine(**line.model_dump()) for line in s.r.lines]
+            lines[0].text = "신입 교육에 35명이 참여함"
+            s.run(FIRST, "lines", lines=lines)
+        if purpose.startswith("피드백"):
+            s.run(FIRST, text="피드백해 주세요")
+        else:
+            s.run(FIRST, "revise", "다듬어 주세요")
+            assert results_in(s.r.entries[FIRST].proposal) == [t for t in [app] if t]
+            assert mock or s.r.entries[FIRST].proposal == f"{app} {mine} 새 안내문을 만들었습니다.".strip()
+    if not mock:
+        assert len(sent) == 2 and "대비 실적은" not in str(sent[-1][0]) and "안내문" in str(sent[-1][0])
+
+
+@both
+@stages
+@pytest.mark.parametrize("line, kept", [
+    ("신입 교육에 28명이 온라인으로 참여함", "신입 교육에 28명이 온라인으로 참여했습니다."), ("신입 교육에 28명이 강남에서 참여함", "신입 교육에 28명이 강남에서 참여했습니다."),
+    ("신입 교육에 28명이 참여함", ""), ("신입 교육에 28명 참여", ""),
+])  # fmt: skip
+def test_line_of_the_actual_keeps_its_other_words(line, kept, stage, mock):
+    first = {**MISSED_ANSWER, "items": [item(1, achievement=polite_sentence(line)), item(2, GUIDE)]}
+    s, _ = staged(stage, mock, first)
+    placed(s, [TRAINING], [(line, MISSED_LINES[1])])
+    s.run(FIRST, "analyze")
+    assert judged(s)[:2] == ("28", "미달")
+    # Mock은 줄을 본문에만 쓴다
+    assert {t for t in sentences(written(s)) if "신입 교육에" in t} == {kept} - {""}
+    assert [status for status, _ in line_views(s)] == ["included", "included"]
+
+
+@both
+@stages
+@pytest.mark.parametrize("line", [
+    "신입 교육에 28명이 참여해 목표까지 12명이 부족함", "신입 교육에 28명이 참여해 목표에 12명 미달함",
+])  # fmt: skip
+def test_missing_amount_is_not_an_old_goal(line, stage, mock):
+    first = {**MISSED_ANSWER, "items": [item(1, achievement=polite_sentence(line)), item(2, GUIDE)]}
+    s, _ = staged(stage, mock, first)
+    placed(s, [TRAINING | {"guessed": True}], [(line, MISSED_LINES[1])])
+    s.run(FIRST, "analyze")
+    # 실적을 확인하기 전에도, 확인한 뒤에도 같다
+    for confirm in (False, True):
+        if confirm:
+            edited_goal(s, guessed=False)
+            s.run(FIRST, "actual", "28")
+        assert not [n for n in shown_card(s)["notes"] if "메모에는 목표가" in n]
+
+
+@pytest.mark.parametrize("target, short, told", [
+    ("50", "목표 40명에 미달함", True), ("50", "목표 40명 미달함", True), ("40", "목표 12명 미달함", False),
+])  # fmt: skip
+def test_old_goal_that_was_missed_is_still_told(target, short, told):
+    """'목표 40명에 미달함'의 40명은 모자란 양이 아니라 고치기 전의 목표값이다. 계산한 차이와 같으면 모자란 양이다."""
+    s = ReviewService()
+    placed(s, [TRAINING | {"target": target}], [(f"신입 교육에 28명이 참여해 {short}", MISSED_LINES[1])])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "actual", "28")
+    assert bool([n for n in shown_card(s)["notes"] if "메모에는 목표가" in n]) == told
+
+
+@pytest.mark.parametrize("sent_back", [
+    f"{REASONS['cause']} {GUIDE}", f"제가 {REASONS['cause']} {GUIDE}", f"{GUIDE} {REASONS['cause']}",
+])  # fmt: skip
+@stages
+def test_goal_sentence_the_ai_wrote_back_is_not_added_again(sent_back, stage):
+    """요청에 적은 목표 문장을 AI가 옮겨 적었으면 그 자리에 둔다."""
+    if stage != SELF_STAGE:
+        sent_back = sent_back.removeprefix("제가 ")
+    s, _ = staged(stage, False, {**MISSED_ANSWER, **REASONS}, {**MISSED_ANSWER, **REASONS}, {"body": sent_back, "reason": ""})
+    placed(s, [TRAINING], [MISSED_LINES])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, text=" ".join(REASONS.values()))
+    assert s.r.entries[FIRST].body.count("홍보가 늦어") == 1
+    s.run(FIRST, "revise", f"'{REASONS['cause']}'를 맨 앞에 써 주세요")
+    e = s.r.entries[FIRST]
+    assert e.proposal == f"{MISSED} {sent_back}"
+
+
+def test_part_of_a_longer_sentence_is_not_the_goal_sentence():
+    """되돌릴 문장이 다른 문장의 일부로만 있으면 빠진 것이다."""
+    kept = "목표를 정했습니다."
+    assert goal_items.put_back(f"새로 {kept} {GUIDE}", [("", kept)]) == f"새로 {kept} {GUIDE} {kept}"
+    assert goal_items.put_back(f"{kept} {GUIDE}", [("", kept)]) == f"{kept} {GUIDE}"
 
 
 # 목표를 적지 않은 리뷰와 목표 외 업무

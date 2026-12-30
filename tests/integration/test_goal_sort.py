@@ -392,6 +392,12 @@ def test_actual_goes_with_its_lines():
     moved(s, halves[0], other)
     assert (work(s, FIRST).actual, outcome(work(s, FIRST))) == ("", "")
 
+    # 후보에 없는 값을 직접 적었으면 후보가 적힌 줄이 빠져도 남는다
+    s, other = chosen("32")
+    s.run(FIRST, "actual", "50")
+    moved(s, halves[0], other)
+    assert (work(s, FIRST).actual, work(s, FIRST).actual_by_user) == ("50", True)
+
     # 분석하기 전에 직접 적은 실적
     s, other = chosen("35")
     for text in (*halves, made):

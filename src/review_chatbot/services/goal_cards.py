@@ -4,7 +4,6 @@ ReviewService.run이 되돌릴 수 있게 복사한 리뷰를 넘깁니다. 실�
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
@@ -58,11 +57,6 @@ CLAIM_WAITS = "'목표 달성'이라고 적으신 말은 목표와 실적을 확
 CLAIM_OFF_GOAL = "'목표 달성'이라고 적으신 말은 목표 외 업무라 초안에서 뺍니다."
 # 카드 분석 때 외부로 보내는 글입니다. 메모(3,000자)를 붙여넣고 줄을 더 적기에 넉넉한 길이입니다.
 LINES_TEXT_MAX = 10_000
-# 답 전체가 이 말이면 한 일이 아니라 건너뛰기입니다.
-_NO_ANSWER = re.compile(
-    r"(?:(?:잘|아직)\s*)?(?:모르겠(?:습니다|어요|네요|음|다)|모름)"
-    r"|(?:(?:따로|딱히|특별히|해당)\s*)?없(?:습니다|어요|음|다)"
-)
 GOAL_CELLS = ("text", "name", "baseline", "target", "unit", "due")
 # 바뀌면 판정과 앱이 만든 문장이 달라지는 칸입니다.
 JUDGED_CELLS = ("target", "unit", "direction", "kind", "guessed")
@@ -229,7 +223,8 @@ def _judge_again(s: ReviewService, goal: Goal) -> None:
 def _write_judgement(s: ReviewService, x: Experience, before: Experience) -> None:
     """판정이 바뀐 성과의 문장을 다시 만듭니다. AI는 부르지 않습니다.
 
-    직접 고쳤거나 AI 수정을 적용한 글은 두고 앱 문장만 바꿉니다. 이룸과 미달이 뒤집혔으면 바꾼 글을 제안으로 줍니다."""
+    직접 고쳤거나 AI 수정을 적용한 글은 두고 앱 문장만 바꿉니다. 이룸과 미달이 뒤집혔으면 바꾼 글을 제안으로 줍니다.
+    다시 분석하거나 AI가 고친 제안을 아직 고르지 않았으면 그 제안도 남기고 두 글의 앱 문장을 모두 바꿉니다."""
     old, new = shortfall.goal_actual_sentence(before), shortfall.goal_actual_sentence(x)
     if old == new and goal_items.may_claim(before) == goal_items.may_claim(x):
         return
@@ -254,18 +249,36 @@ def _write_judgement(s: ReviewService, x: Experience, before: Experience) -> Non
     flipped = {outcome(before), outcome(x)} == {"이룸", "미달"}
     for k, (body, proposal) in written.items():
         e = s.r.entries[k]
-        # 앞서 바뀐 글을 아직 고르지 않았으면 그 글을 고칩니다.
-        waiting = bool(old) and old not in body and old in proposal
-        text = proposal if waiting else body
-        if new and new in body:
-            text = body
-        elif k in s.r.slots:
-            # 역량에는 앱 문장을 넣지 않습니다.
-            text = goal_items.with_result(text, old, new)
-        if flipped or not e.edited:
+        # 역량에는 앱 문장을 넣지 않습니다.
+        put = goal_items.with_card_result if k in s.r.slots else lambda text, _: text
+        text = put(body, new)
+        if proposal and put(proposal, "") != goal_items.without_claims(before, put(body, "")):
+            proposal = put(proposal, new)
+            if flipped:
+                proposal = goal_items.without_claims(x, proposal)
+            e.body, e.proposal = text, "" if proposal == text else proposal
+            continue
+        if flipped or proposal or not e.edited:
             text = goal_items.without_claims(x, text)
-        keep = (flipped or waiting) and text != body
+        keep = (flipped or proposal) and text != body
         e.body, e.proposal = (body, text) if keep else (text, "")
+
+
+def settled(x: Experience, text: str, shown: str) -> str:
+    """shown에 보이던 앱 문장이 옛 판정이면 text에서도 지금 앱 문장으로 바꿉니다. 판정이 없으면 뺍니다."""
+    app, old = shortfall.goal_actual_sentence(x), goal_items.card_result(shown)
+    # 다시 분석하는 동안은 새 문장을 넣을 자리로 남깁니다.
+    stale = (app or x.analysis) and old and old != app and old in text
+    return goal_items.with_card_result(text, app) if stale else text
+
+
+def settle_results(s: ReviewService) -> None:
+    """제안을 고르지 않고 닫으면 본문에 옛 판정이 남으므로 지금 판정에 맞춥니다."""
+    for k in s.r.slots:
+        e = s.r.entries[k]
+        x = s.r.experiences.get(e.source)
+        if x and x.goal_id and not e.proposal:
+            e.body = settled(x, e.body, e.body)
 
 
 def _is_rewritten(s: ReviewService, k: str, x: Experience) -> bool:
@@ -402,7 +415,8 @@ def lines_with_answer(s: ReviewService, k: str, text: str) -> list[WorkLine] | N
     x = s.r.experiences.get(s.r.entries[k].source)
     if k not in s.r.slots or not x or not x.goal_id or x.memo_units or not text.strip():
         return None
-    if _NO_ANSWER.fullmatch(text.strip(" .!~\n")):
+    if goal_items.is_no_answer(text):
+        # 한 일이 아니라 건너뛰기입니다.
         return []
     texts = [line.strip() for line in text.splitlines() if line.strip()]
     _check_line_length(texts)
@@ -601,7 +615,7 @@ def _replace_actual(s: ReviewService, x: Experience, number: str) -> bool:
     """실적을 읽은 줄이나 답의 옛 수치를 바꿉니다.
 
     확인을 기다리던 값이거나, 후보가 여럿이거나, 같은 수가 든 답이 여럿이면 어느 것이 실적인지 몰라 그대로 둡니다."""
-    if not (number and x.actual) or x.actual_guessed or len(goal_items.candidates(x)) > 1:
+    if not number or x.actual_guessed or len(goal_items.candidates(x)) > 1:
         return False
     n, units = x.short_number, len(x.memo_units)
     places = [n - 1] if n else range(units + 1, len(x.said))

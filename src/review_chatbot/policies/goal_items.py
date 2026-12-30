@@ -326,9 +326,19 @@ def _in_user_words(
             words = _names(sentence) - set(common)
             best = max(sentences, key=lambda s: len(_names(s) & words), default="")
             sentence = best if len(_names(best) & words) >= least else ""
-        if sentence and sentence not in kept:
-            kept.append(sentence)
-    return " ".join(kept)
+        kept.append(sentence)
+    return unique_sentences(" ".join(filter(None, kept)))
+
+
+# 답 전체가 이 말이면 알려 준 것이 없습니다.
+_NO_ANSWER = re.compile(
+    r"(?:(?:잘|아직)\s*)?(?:모르겠(?:습니다|어요|네요|음|다)|모름)"
+    r"|(?:(?:따로|딱히|특별히|해당)\s*)?없(?:습니다|어요|음|다)"
+)
+
+
+def is_no_answer(text: str) -> bool:
+    return bool(_NO_ANSWER.fullmatch(text.strip(" .!~\n")))
 
 
 def use_user_words(
@@ -336,7 +346,8 @@ def use_user_words(
 ) -> None:
     """AI가 정리한 카드에서 목표 이야기를 사용자가 적은 문장으로 바꿉니다.
 
-    told는 {물은 칸: 그 질문의 답}입니다. 답에서 겹치는 문장을 찾지 못한 칸은 비우고 다시 묻게 합니다."""
+    told는 {물은 칸: 그 질문의 답}입니다. 답이 한 문장이면 겹치는 낱말이 없어도 그 문장을 쓰고, 여러 문장에서
+    겹치는 문장을 찾지 못한 칸은 비우고 다시 묻게 합니다."""
     # AI가 이번에 채운 기여는 사용자의 글이 아니므로 근거에서 뺍니다.
     own = x.model_copy(update={"contribution": before.contribution})
     talking = [
@@ -359,6 +370,8 @@ def use_user_words(
         answer = [s for s in _sentences(told.get(gap, "")) if s in written]
         sentences = [polite_sentence(LIST_MARK.sub("", s)) for s in answer or written]
         kept = _in_user_words(own, text, sentences, least=1, common=_names(x.goal_name))
+        if not kept and len(answer) == 1 and not is_no_answer(answer[0]):
+            [kept] = sentences
         if not kept and gap in x.asked:
             x.asked = [item for item in x.asked if item != gap]
         for target in filter(None, (x, x.analysis)):
@@ -448,8 +461,11 @@ def take_goal_talk(text: str, app: str) -> tuple[str, list[tuple[str, str]]]:
 
 
 def put_back(text: str, held: list[tuple[str, str]]) -> str:
-    """빼 둔 문장을, 바로 뒤에 있던 문장과 낱말이 가장 많이 겹치는 문장 앞에 되돌립니다. 없으면 맨 뒤입니다."""
+    """빼 둔 문장을, 바로 뒤에 있던 문장과 낱말이 가장 많이 겹치는 문장 앞에 되돌립니다. 없으면 맨 뒤이고, 이미 있으면 그대로입니다."""
     for after, sentence in held:
+        if _own_key(sentence) in _own_keys(text):
+            # 사용자가 요청에 적은 문장을 AI가 옮겨 적었습니다.
+            continue
         words = _words(after)
         others = [
             s for line in text.split("\n") for s in _SENTENCE.split(line) if "목표" not in s
@@ -462,10 +478,31 @@ def put_back(text: str, held: list[tuple[str, str]]) -> str:
     return text
 
 
+def is_card_result(sentence: str) -> bool:
+    """문장 하나가 통째로 카드의 앱 문장인지 봅니다. 수치는 지금과 달라도 됩니다."""
+    return bool(shortfall.CARD_SENTENCE.fullmatch(sentence.strip()))
+
+
+def card_result(text: str) -> str:
+    """카드의 글에 든 첫 앱 문장입니다."""
+    return next(filter(is_card_result, _sentences(text)), "")
+
+
+def _tidy(text: str) -> str:
+    return "\n".join(" ".join(line.split()) for line in text.split("\n")).strip()
+
+
 def with_result(text: str, old: str, new: str) -> str:
     """글의 앱 문장을 새 문장으로 바꿉니다. 앱 문장이 없었으면 맨 앞에 넣습니다."""
-    text = text.replace(old, new) if old and old in text else f"{new} {text}"
-    return "\n".join(" ".join(line.split()) for line in text.split("\n")).strip()
+    return _tidy(text.replace(old, new) if old and old in text else f"{new} {text}")
+
+
+def with_card_result(text: str, new: str) -> str:
+    """카드의 글에서 with_result처럼 바꿉니다. 실적이나 목표가 바뀌기 전에 넣은 앱 문장도 꼴로 찾아 하나만 남깁니다."""
+    old = card_result(text)
+    head, _, tail = text.partition(old) if old else ("", "", text)
+    head, tail = (_filtered(part, lambda s: not is_card_result(s)) for part in (head, tail))
+    return _tidy(f"{head} {new} {tail}")
 
 
 def overall_results(works: list[Experience], total: int) -> str:
@@ -558,7 +595,7 @@ def _readings(x: Experience, answers: str) -> list[tuple[ActualValue, Reading | 
                 kept.append((actual, reading if actual.kind == x.goal_kind else None))
                 break
     if any(r and not r.is_goal and a.of == "이룬 값" for a, r in kept):
-        # 이룬 값이 있으면 목표, 정원, 다른 기간의 수는 실적 후보가 아닙니다.
+        # 이룬 값이 있으면 목표, 정원, 다른 기간, 다른 팀의 수는 실적 후보가 아닙니다.
         kept = [(a, r if a.of == "이룬 값" else None) for a, r in kept]
         kept = [(a, r) for a, r in kept if not (r and r.is_goal)]
     return kept
@@ -601,7 +638,7 @@ def actual_hint(x: Experience) -> str:
     if any(a.kind != x.goal_kind for a in x.actuals):
         return "바뀐 양 말고 실제 값을 적어 주세요"
     written = {f"{a.value}{a.unit}" for a in x.actuals if a.unit}
-    if len(written) != 1 or not x.unit:
+    if len(written) != 1 or not x.unit or any(a.unit == x.unit for a in x.actuals):
         return ""
     return (
         f"한 일에는 {shortfall.with_josa(written.pop())} 적혀 있습니다."
@@ -618,8 +655,16 @@ def other_goals(x: Experience) -> list[str]:
         for sentence in _sentences(text)
         for q in _goals(sentence)
         if goal and q.unit == goal[0].unit and q.value != goal[0].value
+        and not _is_gap(x, q, sentence)
     ]
     return list(dict.fromkeys(found))
+
+
+def _is_gap(x: Experience, q: Quantity, sentence: str) -> bool:
+    """'목표까지 12명이 부족함'의 12명처럼 모자란 양인지 봅니다. '목표 40명에 미달함'의 40명은 목표값입니다."""
+    named = sentence[: q.start].rstrip().endswith("목표")
+    short = re.match(r"[이가]?\s*(?:부족|미달|모자)", sentence[q.end :])
+    return _calculated(x, q, sentence) or bool(short and not named)
 
 
 def other_actuals(x: Experience) -> list[str]:
@@ -848,9 +893,11 @@ def _card_line(x: Experience, number: int, achievement: str, comment: str) -> tu
 
 
 def _tells_more(x: Experience, sentence: str) -> bool:
-    """목표 이름과 달성 표현 말고도 다른 내용이 있는 문장인지 봅니다. _beside_shortfall과 같은 기준입니다."""
-    words = _words(SHORT_WORDS.sub(" ", sentence)) - _words(x.goal_name)
-    return len({w for w in words if not _NOT_NAME.match(w)}) > 1
+    """목표 이름과 달성 표현 말고도 다른 내용이 있는 문장인지 봅니다."""
+    # '참여했습니다' 같은 마지막 서술어는 세지 않습니다.
+    told = sentence.strip().rsplit(" ", 1)[0]
+    words = _words(SHORT_WORDS.sub(" ", told)) - _words(x.goal_name)
+    return any(not _NOT_NAME.match(w) for w in words)
 
 
 def _repeats_result(x: Experience, number: int, sentence: str) -> bool:

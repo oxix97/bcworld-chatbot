@@ -246,12 +246,23 @@ def test_ai_due_must_be_the_whole_date():
     assert checked_goal(draft(due="12월"), line).due == "12월"
 
 
-def test_written_direction_wins_over_the_ai():
-    line, answered = "신입 교육 참여 40명 이상", {"target": "40", "unit": "명", "quote": "40명 이상"}
-    g = checked_goal(draft(**answered, direction="이하"), line)
-    assert cells(g) == ("40", "명", "이상", True, "도달할 값")
-    # AI가 방향을 비웠으면 다르게 읽은 것이 아니다
-    assert not checked_goal(draft(**answered), line).guessed
+@pytest.mark.parametrize("line, target, unit, written, answered", [
+    ("야근 시간 월 10시간 초과 금지", "10", "시간", "초과", "이하"), ("면접 일정 조율 5일 이상 걸리지 않기", "5", "일", "이상", "미만"),
+    ("신입 교육 참여 40명 이상", "40", "명", "이상", "이하"),
+])  # fmt: skip
+def test_other_direction_of_the_ai_is_shown_and_asked(line, target, unit, written, answered):
+    """원문의 낱말과 AI의 답이 다르면 AI가 뜻으로 읽은 방향을 보여 주고 묻는다."""
+    read = {"target": target, "unit": unit, "quote": f"{target}{unit} {written}"}
+    assert cells(checked_goal(draft(**read, direction=answered), line))[2:4] == (answered, True)
+    # AI가 방향을 비웠거나 정해진 네 가지가 아니면 원문의 낱말을 쓴다
+    for nothing in ("", "최대"):
+        assert checked_goal(draft(**read, direction=nothing), line).direction == written
+
+
+def test_same_or_missing_direction_is_not_asked():
+    line, read = "신입 교육 참여 40명 이상", {"target": "40", "unit": "명", "quote": "40명 이상"}
+    for answered in ("이상", ""):
+        assert cells(checked_goal(draft(**read, direction=answered), line))[2:4] == ("이상", False)
 
 
 def test_direction_only_the_ai_read_is_asked_again():

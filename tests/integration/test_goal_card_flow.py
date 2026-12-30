@@ -659,12 +659,12 @@ def test_hand_written_card_can_be_accepted_after_a_typed_actual():
 
 
 def test_hand_written_text_stays_until_it_is_replaced():
-    """직접 고친 글은 실적을 고쳐도 남고, 새 초안은 제안으로 나온다."""
+    """직접 고친 글은 실적을 고쳐도 앱 문장만 바뀌고, 새 초안은 제안으로 나온다."""
     s, _ = missed(REACHED_ANSWER)
     s.run(FIRST, "analyze")
-    mine = f"{MISSED} 제가 안내문을 새로 만들었습니다."
-    s.run(FIRST, "edit", mine)
+    s.run(FIRST, "edit", f"{MISSED} 제가 안내문을 새로 만들었습니다.")
     s.run(FIRST, "actual", "43")
+    mine = f"{REACHED} 제가 안내문을 새로 만들었습니다."
     assert (s.r.entries[FIRST].body, s.r.entries[FIRST].proposal) == (mine, "")
     s.run(FIRST, "analyze")
     assert s.r.entries[FIRST].body == mine and s.r.entries[FIRST].proposal.startswith(REACHED)
@@ -699,6 +699,13 @@ def test_actual_in_another_unit_is_explained():
     assert c["actual_hint"] == "한 일에는 90분으로 적혀 있습니다. 시간으로 적어 주세요."
     s.run(FIRST, "actual", "1.5")
     assert card(s)["actual_hint"] == "" and card(s)["outcome"] == "이룸"
+
+
+def test_cleared_actual_in_the_same_unit_has_no_hint():
+    """단위가 같은 수를 지웠으면 '28명으로 적혀 있습니다. 명으로 적어 주세요.'라고 하지 않는다."""
+    s, _ = analyzed(TRAINING, MISSED_LINES, MISSED_ANSWER)
+    s.run(FIRST, "actual", "")
+    assert (card(s)["actual"], card(s)["needs_actual"], card(s)["actual_hint"]) == ("", True, "")
 
 
 def test_goal_without_a_unit_has_no_unit_hint():

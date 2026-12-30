@@ -422,6 +422,154 @@ def test_same_unit_in_another_line_is_asked():
     assert "12건" in written(s) and "20건" in written(s) and "목표" not in written(s)
 
 
+# 답을 더한 뒤의 역량 근거
+
+SOLVING = "문제해결능력"
+CLOSED = ("월 마감을 2.4시간에 끝냄", "마감 점검표를 만들어 팀원들과 함께 씀")
+CLOSED_ANSWER = answer(
+    item(1, achievement="월 마감을 2.4시간에 끝냈습니다."), item(2, "마감 점검표를 만들어 팀원들과 함께 썼습니다."),
+    actuals=[actual(1, "2.4", "시간", "2.4시간")],
+)  # fmt: skip
+
+
+def solved(comment, reason="제출일 조정"):
+    return [{"name": SOLVING, "reason": reason, "comment": comment}]
+
+
+PLAN = "다음 달에는 자료를 미리 받겠습니다."
+
+
+def answered(stage, first, *later):
+    """원인과 대응까지 답한 리뷰입니다. first는 대응에 답한 분석의 역량, later는 그다음 분석들의 역량입니다."""
+    who = "피평가자가 " if stage != SELF_STAGE else ""
+    cells = {"cause": "자료 제출이 늦었습니다.", "response": f"{who}자료 제출일을 다시 정해 안내했습니다."}
+    s, _ = live(CLOSED_ANSWER, {**CLOSED_ANSWER, "cause": cells["cause"]}, {**CLOSED_ANSWER, **cells, "competencies": first}, *(
+        {**CLOSED_ANSWER, **cells, "plan": PLAN, "competencies": found} for found in later
+    ))  # fmt: skip
+    if stage != SELF_STAGE:
+        s.run(FIRST, "role", LEAD_ROLE)
+        s.run(FIRST, "stage", stage)
+    placed(s, [CLOSING], [CLOSED])
+    s.run(FIRST, "analyze")
+    for said in cells.values():
+        s.run(FIRST, text=said)
+    return s
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_later_answer_keeps_the_competency(stage):
+    """계획에 답한 분석에서 AI가 역량을 빠뜨려도 앞에서 찾은 근거로 역량을 쓴다."""
+    comment = f"{'피평가자는 ' if stage != SELF_STAGE else ''}자료 제출일을 다시 정해 안내했습니다."
+    s = answered(stage, solved(comment), [])
+    assert s.ai.recommend_competencies(work(s, FIRST)) == [SOLVING]
+    s.run(FIRST, text=PLAN)
+    assert s.ai.recommend_competencies(work(s, FIRST)) == [SOLVING]
+    s.run(FIRST, "accept")
+    s.run(SOLVING, "link", source=FIRST)
+    assert s.r.entries[SOLVING].body == comment
+    s.run(SOLVING, "accept")
+    assert s.confirmed([SOLVING]) == [SOLVING]
+
+
+@pytest.mark.parametrize("found", ["새 문안", "이유 없음", "막힌 문안"])
+def test_newer_competency_is_used(found):
+    """같은 역량을 다시 답했으면 새것을 쓴다. 비웠거나 두 번 다 막혔으면 앞의 것이 남는다."""
+    old, new = "자료 제출일을 다시 정해 안내했습니다.", "자료 제출일을 다시 정했습니다."
+    second = {"새 문안": solved(new), "이유 없음": solved("", ""), "막힌 문안": solved("점검표 99건을 정리했습니다.")}[found]
+    s = answered(SELF_STAGE, solved(old), *([second] * 2))
+    s.run(FIRST, text=PLAN)
+    note = work(s, FIRST).analysis.competencies[SOLVING]
+    assert note.comment == (new if found == "새 문안" else old)
+
+
+def test_competency_of_a_changed_line_is_dropped():
+    s = answered(SELF_STAGE, solved("마감 점검표를 만들어 팀원들과 함께 썼습니다."), [])
+    lines = [WorkLine(**line.model_dump()) for line in s.r.lines][:1]
+    s.run(FIRST, "lines", lines=lines)
+    s.run(FIRST, "analyze")
+    assert s.ai.recommend_competencies(work(s, FIRST)) == []
+
+
+@pytest.mark.parametrize("said", [
+    "2.4시간은 2.3시간으로 정정합니다.", "제출일을 다시 정한 것이 아니라 그대로 두고 안내만 했습니다.",
+])  # fmt: skip
+def test_correcting_answer_does_not_keep_the_competency(said):
+    fixed = {**CLOSED_ANSWER, "items": [item(1, achievement="월 마감을 2.3시간에 끝냈습니다."), CLOSED_ANSWER["items"][1]],
+             "actuals": [actual(1, "2.3", "시간", "2.3시간")]} if "2.3" in said else CLOSED_ANSWER  # fmt: skip
+    first = {**CLOSED_ANSWER, "competencies": solved("월 마감을 2.4시간에 끝냈습니다.")}
+    s, _ = cards([CLOSING], [CLOSED], first, fixed, fixed)
+    s.run(FIRST, "analyze")
+    assert s.ai.recommend_competencies(work(s, FIRST)) == [SOLVING]
+    s.run(FIRST, text=said)
+    assert s.ai.recommend_competencies(work(s, FIRST)) == []
+
+
+def test_competency_that_no_longer_fits_the_words_is_dropped():
+    """정정이라는 말 없이 역할을 물렀다. 앞의 문안은 지금의 글로 사실 검사를 통과하지 못한다."""
+    lines = ("월 마감을 2.4시간에 끝냄", "제출 안내를 총괄함")
+    first = answer(CLOSED_ANSWER["items"][0], item(2, "제출 안내를 총괄했습니다."), actuals=CLOSED_ANSWER["actuals"], competencies=solved("제출 안내를 총괄했습니다."))
+    later = answer(CLOSED_ANSWER["items"][0], item(2, "제출 안내를 했습니다."), actuals=CLOSED_ANSWER["actuals"], cause="자료 제출이 늦었습니다.")
+    s, sent = cards([CLOSING], [lines], first, later)
+    s.run(FIRST, "analyze")
+    assert s.ai.recommend_competencies(work(s, FIRST)) == [SOLVING]
+    s.run(FIRST, text="총괄했다기보다는 제출 안내만 맡았습니다. 자료 제출이 늦었습니다.")
+    assert len(sent) == 2 and "총괄" not in written(s)
+    assert s.ai.recommend_competencies(work(s, FIRST)) == []
+
+
+def test_kept_competency_loses_a_claim_the_answer_disproves():
+    """앞의 문안에 든 달성 문장은 새 판정과 맞지 않으면 남기지 않는다."""
+    claim = "교육 목표를 달성했습니다."
+    first = answer(item(1, claim), competencies=solved(claim))
+    later = {**first, "competencies": [], "actuals": [actual(0, "28", "명", "28명")]}
+    s, _ = cards([TRAINING], [["교육 목표를 달성함"]], first, later, later)
+    s.run(FIRST, "analyze")
+    s.run(FIRST, text="28명이 참여했습니다.")
+    assert outcome(work(s, FIRST)) == "미달" and s.ai.recommend_competencies(work(s, FIRST)) == []
+
+
+# 막힌 칸
+
+NOT_WRITTEN = {
+    "없는 말": "비용 절감의 원인을 적어 주세요.", "없는 수": "점검표 99건을 정리했습니다.", "성격": "성실한 성격입니다.",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("cell", ["feedback", "situation", "contribution", "title"])
+@pytest.mark.parametrize("why", NOT_WRITTEN)
+def test_blocked_cell_does_not_fail_the_analysis(why, cell, stage):
+    """초안에 없어도 되는 칸이 막히면 그 칸만 비운다. AI를 다시 부르지 않는다."""
+    cost = {"text": "비용 20% 절감", "name": "비용 절감", "target": "20", "unit": "%", "kind": "줄인 양"}
+    read = answer(
+        item(1, achievement="비용 12% 절감에 그쳤습니다."), item(2, "안내문을 새로 만들었습니다."),
+        actuals=[actual(1, "12", "%", "12% 절감", "줄인 양")], competencies=[note("안내문을 새로 만들었습니다.")],
+        **{"feedback": "안내문을 새로 만든 점이 좋습니다.", cell: NOT_WRITTEN[why]},
+    )  # fmt: skip
+    s, sent = live(read)
+    if stage != SELF_STAGE:
+        s.run(FIRST, "role", LEAD_ROLE)
+        s.run(FIRST, "stage", stage)
+    placed(s, [cost], [("비용 12% 절감에 그침", "안내문을 새로 만듦")])
+    s.run(FIRST, "analyze")
+    e, x = s.r.entries[FIRST], work(s, FIRST)
+    assert len(sent) == 1 and outcome(x) == "미달" and "안내문을 새로 만들었습니다." in e.body
+    # 하향이 아니면 성격을 적은 말은 막지 않는다
+    if why != "성격" or stage != SELF_STAGE:
+        assert NOT_WRITTEN[why] not in str(s.r.model_dump())
+    assert (e.feedback.suggestion != "") == (cell != "feedback" or (why == "성격" and stage == SELF_STAGE))
+
+
+def test_blocked_contribution_keeps_what_the_user_told():
+    """AI가 바꿔 쓴 기여가 막히면 앞서 적은 기여로 되돌린다."""
+    s, _ = missed({**MISSED_ANSWER, "contribution": "점검표 99건을 정리했습니다."})
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "contribution", "신규 인력이 빨리 적응했습니다.")
+    s.run(FIRST, text="홍보가 늦었습니다.")
+    assert work(s, FIRST).contribution == "신규 인력이 빨리 적응했습니다."
+    assert "홍보가 늦었습니다." in work(s, FIRST).said
+
+
 def test_blocked_line_falls_back_to_its_own_words():
     """문장을 두 번 다 '2.5시간'으로 바꿔 썼다. 그 줄만 원문으로 쓰고 다른 줄과 카드는 그대로 쓴다."""
     lines = ("월 마감을 두 시간 반에 끝냄", "전표 점검표를 새로 만듦")

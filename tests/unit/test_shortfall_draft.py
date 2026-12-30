@@ -81,6 +81,22 @@ def test_plan_sentence_never_uses_completed_form(plan, expected):
     assert shortfall_policy.plan_sentence(plan) == expected
 
 
+@pytest.mark.parametrize("plan, expected", [
+    ("자료 제출일을 3일 앞당기겠다고 했습니다.", "자료 제출일을 3일 앞당기겠다고 했습니다."),
+    ("자료 제출일을 3일 앞당긴다고 했어요", "자료 제출일을 3일 앞당긴다고 했습니다."),
+    ("자료 제출일을 3일 앞당기기로 했습니다.", "자료 제출일을 3일 앞당기기로 했습니다."),
+    ("자료 제출일을 3일 앞당기기로 함", "자료 제출일을 3일 앞당기기로 했습니다."),
+    ("점검표를 정비했습니다", "점검표를 정비하겠습니다."), ("결과를 보고했습니다.", "결과를 보고하겠습니다."),
+    ("결과를 보고 했습니다.", "결과를 보고 하겠습니다."),
+])  # fmt: skip
+def test_told_or_decided_plan_is_left_as_it_is(plan, expected):
+    """'앞당기겠다고 했습니다'와 '앞당기기로 했습니다'는 이미 계획을 적은 말이다."""
+    assert shortfall_policy.plan_sentence(plan) == expected
+    # 하향에서도 '하기로 했습니다'를 겹쳐 쓰지 않는다
+    if "겠다고" in plan or "기로" in plan:
+        assert shortfall_policy.downward_plan(shortfall_policy.plan_sentence(plan)) == expected
+
+
 def test_polite_keeps_numbers_and_uses_formal_endings():
     assert shortfall_policy.polite("원인은 공지가 늦었어요") == "원인은 공지가 늦었습니다."
     assert shortfall_policy.polite("마감 7일 전 공지가 늦었던 점이에요.") == (

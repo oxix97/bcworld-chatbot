@@ -397,13 +397,17 @@ def _goal(
         kind = "줄인 양" if amount[1] else "늘린 양"
     if not baseline and not _REACHED_VALUE_RE.match(text, target.end):
         goal.kind = _KINDS.get(kind, "도달할 값")
-    goal.direction = written or _guessed_direction(goal.kind, baseline, target, direction, text)
+    answered = _DIRECTIONS.get(direction, written)
+    # '10시간 초과 금지'처럼 원문의 낱말과 뜻이 다를 수 있어, AI의 답이 다르면 그 답을 보여 주고 묻습니다.
+    goal.direction = (written and answered) or _guessed_direction(
+        goal.kind, baseline, target, direction, text
+    )
     goal.guessed = bool(
         goal.guessed
         or unread
         or not written
         or _TURNED_RE.match(text, target.end)
-        or _DIRECTIONS.get(direction, written) != written
+        or answered != written
         # 다른 수치도 있으면 잘못 골랐을 수 있어 확인받습니다.
         or any(q not in (baseline, target) for q in _undated(text))
     )
