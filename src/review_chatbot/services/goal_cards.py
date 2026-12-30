@@ -199,11 +199,11 @@ def _replace_goals(s: ReviewService, goals: list[Goal]) -> None:
         if old and any(getattr(old, cell) != getattr(goal, cell) for cell in JUDGED_CELLS):
             _judge_again(s, goal)
     # 목표의 이름이나 수가 바뀌면 종합의 앱 문장도 따라 바뀝니다.
-    overall = r.entries[O]
+    overall, new_results = r.entries[O], s._goal_results()
     if results and results in overall.body:
-        overall.body = goal_items.with_result(overall.body, results, s._goal_results())
+        overall.body = goal_items.with_result(overall.body, results, new_results)
     if results and results in overall.proposal:
-        overall.proposal = goal_items.with_result(overall.proposal, results, s._goal_results())
+        overall.proposal = goal_items.with_result(overall.proposal, results, new_results)
 
 
 def _judge_again(s: ReviewService, goal: Goal) -> None:

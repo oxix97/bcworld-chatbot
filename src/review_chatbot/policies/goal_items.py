@@ -825,10 +825,11 @@ def _texts(x: Experience, *, downward: bool = False) -> Texts:
 def _card_line(x: Experience, number: int, achievement: str, comment: str) -> tuple[str, str]:
     """카드의 한 줄에서 앱 문장을 되풀이하거나 쓸 수 없는 달성 표현을 뺀 문장입니다(#306)."""
 
+    judged = shortfall.goal_actual_sentence(x)
+
     def kept(text: str) -> str:
         return _filtered(text, lambda s: not _repeats_result(x, number, s)) if judged else text
 
-    judged = shortfall.goal_actual_sentence(x)
     pair = kept(achievement), kept(comment)
     if (achievement or comment) and not any(pair):
         # 뺀 내용이 앱 문장에 모두 있으므로 빠진 줄이 아닙니다.
@@ -968,7 +969,8 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
 
     기간, 끝나지 않은 일, 통째로 빠진 원문의 값은 넣지 않습니다."""
     judged = shortfall.goal_actual_sentence(x) if x.goal_id else ""
-    judged = judged if judged in text else ""
+    # 앱 문장이 있는지는 글을 고르기(_plain) 전에 봅니다.
+    has_result = bool(judged) and judged in text
     text = _plain(text)
     in_text, texts = quantities(_values(text)), _texts(x)
     units = len(x.memo_units)
@@ -982,7 +984,7 @@ def missing_values(x: Experience, text: str) -> dict[int, list[str]]:
         own = " ".join(texts.get(n, ()))
         if n and not own.strip():
             continue
-        if n and judged:
+        if n and has_result:
             # 앱 문장이 대신하는 문장의 수치는 빠진 것이 아닙니다.
             source = "\n".join(s for s in _sentences(source) if not _repeats_result(x, n, s))
         # 글자를 지운 자리가 이어져 다른 수로 읽히지 않게 한 번 더 고릅니다.

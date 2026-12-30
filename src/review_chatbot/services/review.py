@@ -1460,9 +1460,11 @@ class ReviewService:
         if not draft:
             return None
         source = "\n".join((draft, *map(written_text, works)))
-        facts = (
-            goal_items.facts(x) or written_text(x) if x else "\n".join(self._confirmed_texts().values())
-        )
+        if x:
+            facts = goal_items.facts(x) or written_text(x)
+        else:
+            facts = "\n".join(self._confirmed_texts().values())
+        had_app = bool(app) and app in body
 
         def revise() -> Draft:
             revision = Draft.model_validate(
@@ -1475,10 +1477,10 @@ class ReviewService:
             if not text:
                 return Draft(body=body)
             text = goal_items.put_back(text, held)
-            return Draft(body=f"{app} {text}" if app and app in body else text, reason=reason)
+            return Draft(body=f"{app} {text}" if had_app else text, reason=reason)
 
         revision = self._revised(x, revise, basis, check)
-        if held or (app and app in body):
+        if held or had_app:
             revision.reason = " ".join(filter(None, (revision.reason, GOAL_TALK_KEPT)))
         return revision
 
@@ -1663,10 +1665,11 @@ class ReviewService:
                 raise ValueError("종합을 다시 생성하세요.")
             if k != O and x is None:
                 raise ValueError("근거를 먼저 추가하세요.")
+            app = "" if x else self._goal_results()
             facts = (
                 confirm_facts(x, downward=self.downward)
                 if x
-                else " ".join((*(evidence(r.entries[i]) for i in e.sources), self._goal_results()))
+                else " ".join((*(evidence(r.entries[i]) for i in e.sources), app))
             )
             if x and self._is_card(x):
                 # 분석하지 못한 카드도 적은 줄을 근거로 직접 쓸 수 있습니다(#306).
@@ -1675,7 +1678,6 @@ class ReviewService:
             checks = {**self.checks(), "off_goal": bool(x and x.off_goal)}
 
             works = self.works(k) if x else self._overall_works()
-            app = "" if x else self._goal_results()
             written = "\n".join((*map(written_text, works), "" if x else facts))
 
             def check(text):
@@ -1712,7 +1714,8 @@ class ReviewService:
                     # 묶은 초안은 업무 안의 줄바꿈을 공백으로 바꿔 돌려주므로 공백 차이는 보지 않습니다.
                     same = t.split() in [text.split() for text in before]
                 else:
-                    if x.goal_id if x else r.uses_goals:
+                    beside_goals = x.goal_id if x else r.uses_goals
+                    if beside_goals:
                         revision = self._revise_beside_goals(k, x, t, basis, check)
                         if not revision:
                             self.notice = NOTHING_TO_REVISE
