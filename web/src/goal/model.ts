@@ -29,8 +29,10 @@ export const STEPS = [
 export type Step = (typeof STEPS)[number]["step"];
 
 export function showsGoalScreens(search: string): boolean {
-  return new URLSearchParams(search).get("ui") === "goal";
+  return new URLSearchParams(search).get("ui") !== "old";
 }
+// 화면이 서버보다 먼저 올라가 새 명령이 없는 서버입니다. 옛 화면으로 보냅니다.
+export const isOldServer = (data: Data) => !data.cards;
 
 export const stageOf = (data: Data): EvaluationStage =>
   data.stage ?? data.review.user?.evaluation_type ?? SELF_STAGE;

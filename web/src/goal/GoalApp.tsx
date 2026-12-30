@@ -24,6 +24,7 @@ import {
   defaultChoice,
   goneNotice,
   isGoalsOnly,
+  isOldServer,
   isReplaced,
   isSettled,
   nextCard,
@@ -271,6 +272,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     function open() {
       request()
         .then((opened) => {
+          if (isOldServer(opened)) return window.location.replace("?ui=old");
           msg(goneNotice(opened, marked("writing")));
           store(opened);
           // 다른 리뷰에서 남은 표시입니다.
