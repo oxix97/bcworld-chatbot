@@ -68,6 +68,11 @@ export function isReplaced(before: Data | undefined, after: Data): boolean {
   const ids = new Set(after.review.goals?.map(({ id }) => id));
   return had.length > 0 && !had.some(({ id }) => ids.has(id));
 }
+export const GONE_NOTICE =
+  "쓰던 리뷰가 남아 있지 않습니다. 1시간 동안 쓰지 않았거나, 서버가 다시 시작됐거나, 다른 탭에서 새로 시작했습니다. 복사해 둔 글이 있으면 다시 붙여넣어 주세요.";
+// had는 이 탭에서 리뷰를 쓰고 있었는지입니다. 만료된 뒤 새로고침하면 서버는 말없이 빈 리뷰를 줍니다.
+export const goneNotice = (data: Data, had: boolean) =>
+  had && !started(data) ? GONE_NOTICE : "";
 // 같은 안내가 거듭 오면 한 번만 보여 줍니다.
 export const addNotice = (now: string, text?: string) =>
   text && now.includes(text) ? now : joinNotice(now, text);
@@ -279,16 +284,39 @@ export const addLine = (place: string, text: string) => (data: Data) =>
     { id: "", text, place, periods: "" },
   ]);
 
-// 다시 정리하면 바뀔 글, 곧 확정했거나 직접 고친 성과가 있는지입니다.
+// 사용자가 확정하거나 고치거나 답하거나 등급을 고른 항목입니다.
+const isTouched = ({ status, edited, grade, turns }: Entry) =>
+  status === "CONFIRMED" ||
+  status === "NEEDS_REVIEW" ||
+  Boolean(edited || grade) ||
+  turns.some(({ message }) => message && !NOT_ANSWERS.includes(message));
+// 다시 정리하면 서버가 지울 글이 있는지입니다.
 export const sortReplacesText = (data: Data) =>
-  performances(data).some((key) => {
-    const { status, edited } = data.review.entries[key];
-    return status === "CONFIRMED" || status === "NEEDS_REVIEW" || edited;
-  });
+  performances(data).some((key) => isTouched(data.review.entries[key]));
 export const askBeforeSort = (work: string) =>
-  `확정했거나 직접 고친 글이 있습니다. 다시 정리하면 ${work}이 새 글로 바뀌고, 그 글도 다시 확인해야 합니다. 정리할까요?`;
+  `성과에 쓴 글이나 답이 있습니다. 다시 정리하면 ${work}이 새 글로 바뀌고, 성과에 쓴 글과 답과 등급은 지워집니다. 정리할까요?`;
 export const askBeforeRemove = (name: string, work: string) =>
   `'${name}' 목표로 쓴 글이 있습니다. 목표를 지우면 그 글도 지워지고, ${work}은 '어느 목표인지 확인해 주세요'로 돌아갑니다. 지울까요?`;
+export const ASK_BEFORE_DROP = `'${OFF_GOAL}'에 쓴 글이 있습니다. 마지막 줄을 옮기거나 지우면 그 글도 지워집니다. 계속할까요?`;
+// 목표 외 업무의 성과는 줄이 하나도 없으면 서버가 지웁니다.
+export const emptiesOffGoal = (
+  data: Data,
+  body: object | ((data: Data) => object),
+) => {
+  const next = typeof body === "function" ? body(data) : body;
+  const hasOffGoal = (lines: WorkLine[] = []) =>
+    lines.some(({ place }) => place === OFF_GOAL);
+  return (
+    "lines" in next &&
+    hasOffGoal(data.review.lines) &&
+    !hasOffGoal(next.lines as WorkLine[])
+  );
+};
+export const hasOffGoalText = (data: Data) =>
+  Object.entries(data.cards ?? {}).some(
+    ([key, { goal_id }]) =>
+      goal_id === OFF_GOAL && isTouched(data.review.entries[key]),
+  );
 // 이 목표로 쓴 글이 있는지입니다. 지우기 전에 묻습니다.
 export const hasText = (data: Data, goalId: string) =>
   Object.entries(data.cards ?? {}).some(

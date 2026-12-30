@@ -8,6 +8,7 @@ import {
   GradeSelect,
   isUnsaved,
   MARKS,
+  ProposalHint,
   QuestionBox,
   UnsentHint,
   useFixing,
@@ -87,6 +88,9 @@ export function CardStep({
   const answering = state === "writing" || state === "recheck";
   const settled = state === "done" || state === "skipped";
   const hasContent = state !== "empty" && state !== "skipped";
+  // 줄을 모두 옮기거나 지워도 직접 고친 글은 남습니다. 서버는 한 일이 없으면 실적을 받지 않습니다.
+  const noWork = hasContent && !card.lines.length && !card.actual;
+  const unfinished = card.lines.filter(({ status }) => status === "unfinished");
 
   const conflict = isConflicted(data, cardKey);
   const stuck =
@@ -96,6 +100,7 @@ export function CardStep({
       Boolean(data.pending_analysis?.includes(cardKey)));
   const askActual =
     card.needs_actual &&
+    !noWork &&
     !draft.unknown &&
     !keptTurn(item) &&
     !conflict &&
@@ -216,7 +221,7 @@ export function CardStep({
           )}
         </div>
       )}
-      {showsRead && goal?.target && (
+      {showsRead && goal?.target && !noWork && (
         <form
           className={askActual ? "goal-actual goal-actual-ask" : "goal-actual"}
           onSubmit={(event) => {
@@ -338,6 +343,20 @@ export function CardStep({
           {note}
         </p>
       ))}
+      {unfinished.length > 0 && (
+        <p className="goal-alert">
+          아직 끝나지 않은 일이라 초안에 넣지 않았습니다:{" "}
+          {unfinished.map(({ quote }) => quote).join(", ")}
+        </p>
+      )}
+      {noWork && (
+        <div className="goal-alert goal-alert-row">
+          이 목표에 둔 한 일이 없습니다. 확정하려면 {workLabel}을 더해 주세요.
+          <button className="goal-second" disabled={busy} onClick={onLines}>
+            {workLabel} 더하기
+          </button>
+        </div>
+      )}
 
       {analyzing && (
         <p className="goal-status" role="status">
@@ -520,6 +539,7 @@ export function CardStep({
 
       <div className="goal-actions">
         {dirty && <UnsentHint />}
+        <ProposalHint item={item} />
         <button
           className="goal-primary"
           disabled={primary.disabled || (paused && primary.act !== onNext)}

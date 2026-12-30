@@ -244,6 +244,11 @@ export function CompetencyStep({
   const recheck = names.filter(
     (key) => cardState(data, key, NOT_FAILED) === "recheck",
   ).length;
+  // 확정한 역량도, 확정하거나 초안을 만들 역량도 없어 종합으로 갈 수 없습니다.
+  const noneReady =
+    !drafted.length &&
+    !waiting.length &&
+    !names.some((key) => isSettled(data.review.entries[key]));
   const dirty = drafted.some(
     (key) =>
       isUnsaved(data, key, drafts[key]) || Boolean(drafts[key]?.answer?.trim()),
@@ -318,6 +323,11 @@ export function CompetencyStep({
       </ul>
       <div className="goal-actions">
         {dirty && <UnsentHint />}
+        {noneReady && (
+          <span className="goal-hint">
+            역량을 하나 이상 적거나 '적지 않기'를 고르면 종합으로 갈 수 있습니다.
+          </span>
+        )}
         <button
           className="goal-primary"
           disabled={primary.disabled}

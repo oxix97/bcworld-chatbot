@@ -8,6 +8,7 @@ import {
 import { CardStep } from "./CardStep";
 import { CompetencyStep } from "./CompetencyStep";
 import {
+  hasUnsent,
   unsentTexts,
   type ChangeDraft,
   type Chips,
@@ -21,6 +22,7 @@ import {
   autoCommand,
   cardKeys,
   defaultChoice,
+  goneNotice,
   isGoalsOnly,
   isReplaced,
   isSettled,
@@ -43,8 +45,8 @@ const RESET = { op: "reset" };
 const NO_DRAFTS: Drafts = { goals: "", work: "" };
 
 // 새로고침해도 이어야 하는 표시만 브라우저에 둡니다. 적은 글은 두지 않습니다.
-// goals-only는 '올해 목표 적기'를 골랐다는 것이고, 나머지는 저절로 보내는 명령을 이미 보냈다는 것입니다.
-type Mark = "goals-only" | "linked" | "summarized";
+// goals-only는 '올해 목표 적기'를 골랐다는 것이고, writing은 쓰던 리뷰가 있다는 것이고, 나머지는 저절로 보내는 명령을 이미 보냈다는 것입니다.
+type Mark = "goals-only" | "writing" | "linked" | "summarized";
 // 브라우저가 막았으면 새로고침하기 전까지만 기억합니다.
 const marks = new Set<Mark>();
 function mark(name: Mark, on: boolean) {
@@ -104,6 +106,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
 
   function store(next: Data) {
     latest.current = next;
+    mark("writing", started(next));
     set(next);
   }
   function fail(change: (failed: Map<string, string>) => void) {
@@ -268,7 +271,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
     function open() {
       request()
         .then((opened) => {
-          msg("");
+          msg(goneNotice(opened, marked("writing")));
           store(opened);
           // 다른 리뷰에서 남은 표시입니다.
           if (!started(opened)) forgetSent();
@@ -391,6 +394,7 @@ export function GoalApp({ chips }: { chips: Chips }) {
             data={data}
             goalsOnly={goalsOnly}
             drafts={drafts}
+            unsent={(goalId) => hasUnsent(writing, goalId)}
             busy={busy}
             expired={expired}
             onDraft={(changed) => draft((now) => ({ ...now, ...changed }))}

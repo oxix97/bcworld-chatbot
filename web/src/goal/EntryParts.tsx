@@ -75,6 +75,15 @@ export function UnsentHint() {
   );
 }
 
+export function ProposalHint({ item }: { item: { proposal: string } }) {
+  if (!item.proposal) return null;
+  return (
+    <span className="goal-hint">
+      제안을 적용하거나 거절하면 확정할 수 있습니다.
+    </span>
+  );
+}
+
 // 다른 리뷰로 바뀌어 갈 곳이 없어진, 보내지 않은 글입니다. 정리하기 전의 글은 제 칸에 남습니다.
 export const unsentTexts = (
   { reference, fix }: Drafts,
@@ -96,6 +105,10 @@ export const unsentTexts = (
   ]
     .filter((text) => text?.trim())
     .join("\n\n");
+
+// 목표를 지우면 그 카드에 적던 글도 갈 곳이 없어집니다.
+export const hasUnsent = (writing: Record<string, EntryDraft>, goalId: string) =>
+  Boolean(unsentTexts({ goals: "", work: "" }, { [goalId]: writing[goalId] ?? {} }));
 
 // 고치던 글이 지금 글과 다릅니다.
 export const isUnsaved = (data: Data, key: string, draft: EntryDraft = {}) =>
@@ -323,6 +336,7 @@ export function DraftText({
             (await tools.command({ op: "revise", text }))?.review.entries[entryKey]
               .proposal
           }
+          applyClass="goal-second"
           onApply={async () => {
             if (
               unsaved &&
@@ -334,6 +348,11 @@ export function DraftText({
           }}
           onKeep={() => void tools.command({ op: "keep" })}
         />
+      )}
+      {item.proposal && item.edited && (
+        <p className="goal-warning goal-text">
+          적용하면 직접 고친 글이 이 글로 바뀝니다.
+        </p>
       )}
     </>
   );

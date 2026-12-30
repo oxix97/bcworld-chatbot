@@ -43,6 +43,7 @@ export function ReviseRequest({
   typed,
   onType,
   onRevise,
+  applyClass = "primary",
   onApply,
   onKeep,
 }: {
@@ -56,6 +57,8 @@ export function ReviseRequest({
   onType?: (text: string) => void;
   // 응답의 제안입니다. 실패하면 undefined입니다.
   onRevise: (request: string) => Promise<string | undefined>;
+  // 주 버튼이 따로 있는 화면에서 바꿉니다.
+  applyClass?: string;
   onApply: () => void;
   onKeep: () => void;
 }) {
@@ -126,7 +129,7 @@ export function ReviseRequest({
             <h5>AI 개선 제안{proposedBy && ` · ${proposedBy}`}</h5>
             {entry.proposal}
             <div className="actions">
-              <button className="primary" disabled={disabled} onClick={onApply}>
+              <button className={applyClass} disabled={disabled} onClick={onApply}>
                 제안 적용
               </button>
               <button disabled={disabled} onClick={onKeep}>

@@ -10,6 +10,7 @@ import {
   GradeSelect,
   isUnsaved,
   NOT_FAILED,
+  ProposalHint,
   StateBadge,
   UnsentHint,
   useFixing,
@@ -227,6 +228,7 @@ export function FinishStep({
           </span>
         )}
         {unsaved && primary.act !== "copy" && <UnsentHint />}
+        {primary.act === "confirm" && <ProposalHint item={overall} />}
         {primary.act !== "copy" && (
           <button
             className="goal-second"

@@ -4,12 +4,15 @@ import { CopyFallback, copyText } from "./CopyText";
 import { InputNotice } from "./InputNotice";
 import {
   addLine,
+  ASK_BEFORE_DROP,
   askBeforeRemove,
   askBeforeSort,
   editGoal,
   editLine,
+  emptiesOffGoal,
   goalSummary,
   guessText,
+  hasOffGoalText,
   hasText,
   linesByPlace,
   MAX_GOALS,
@@ -466,6 +469,7 @@ export function GoalsStep({
   data,
   goalsOnly,
   drafts,
+  unsent,
   busy,
   expired,
   onDraft,
@@ -476,6 +480,8 @@ export function GoalsStep({
   data: Data;
   goalsOnly: boolean;
   drafts: Drafts;
+  // 이 목표의 카드에 보내지 않은 글이 있는지입니다.
+  unsent: (goalId: string) => boolean;
   busy: boolean;
   expired: boolean;
   onDraft: (changed: Partial<Drafts>) => void;
@@ -520,6 +526,10 @@ export function GoalsStep({
   const hint = [
     editing && "고치던 내용을 반영하거나 취소해 주세요.",
     opinionUnsent && "적던 1차 의견을 넣거나 지워 주세요.",
+    !goalsOnly &&
+      primary.act === "write" &&
+      groups.ask.length > 0 &&
+      "어느 목표인지 고르지 않은 줄이 있습니다.",
     canReview &&
       drafts.goals.trim() &&
       "적던 목표를 정리하거나 지워 주세요.",
@@ -536,7 +546,7 @@ export function GoalsStep({
     );
     if (
       commands.some(({ op }) => op === "sort") &&
-      sortReplacesText(data) &&
+      (sortReplacesText(data) || unsent(OFF_GOAL)) &&
       !confirm(askBeforeSort(work))
     )
       return;
@@ -554,12 +564,19 @@ export function GoalsStep({
   async function copy() {
     setCopied({ text: goalsText, ok: await copyText(goalsText) });
   }
+  // 보내도 되는지입니다. 목표 외 업무에 쓴 글이 지워지면 먼저 묻습니다.
+  function maySend(body: Body) {
+    const dropsText =
+      emptiesOffGoal(data, body) && (hasOffGoalText(data) || unsent(OFF_GOAL));
+    return !dropsText || confirm(ASK_BEFORE_DROP);
+  }
   async function change(body: Body, refuse?: Refuse) {
+    if (!maySend(body)) return;
     if (await send([body], undefined, undefined, refuse)) edit("");
   }
   function remove(goal: Goal) {
     if (
-      hasText(data, goal.id) &&
+      (hasText(data, goal.id) || unsent(goal.id)) &&
       !confirm(askBeforeRemove(goal.name, work))
     )
       return;
@@ -574,7 +591,9 @@ export function GoalsStep({
     onEdit: edit,
     onText: (text: string) => onDraft({ fix: { id: editing, text } }),
     onChange: (body: Body) => void change(body),
-    onMove: (body: Body) => void send([body]),
+    onMove: (body: Body) => {
+      if (maySend(body)) void send([body]);
+    },
   };
 
   return (
