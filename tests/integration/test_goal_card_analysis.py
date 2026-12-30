@@ -208,7 +208,7 @@ def test_ai_text_is_checked_against_the_user_only():
     s.run(FIRST, "analyze")
     s.run(FIRST, "accept")
     s.run(SHARING, "link", source=FIRST)
-    assert len(sent) == 2 and MISSED in written(s) and "안내문을 새로 만듦." in written(s)
+    assert len(sent) == 2 and MISSED in written(s) and "안내문을 새로 만들었습니다." in written(s)
     assert not any("70%" in written(s, key) for key in s.r.entries)
 
 
@@ -433,7 +433,7 @@ def test_blocked_line_falls_back_to_its_own_words():
     s.run(FIRST, "analyze")
     assert len(sent) == 2 and s.pending_analysis() == []
     text = written(s)
-    assert "월 마감을 두 시간 반에 끝냄." in text and "2.5시간" not in text and "점검표를 새로 만들었습니다." in text
+    assert "월 마감을 두 시간 반에 끝냈습니다." in text and "2.5시간" not in text and "점검표를 새로 만들었습니다." in text
     assert line_views(s) == [("included", [])] * 2 and judged(s) == ("2.5", True, "")
 
 
