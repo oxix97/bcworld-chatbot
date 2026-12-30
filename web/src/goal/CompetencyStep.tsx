@@ -8,6 +8,7 @@ import {
   GradeSelect,
   isUnsaved,
   NOT_FAILED,
+  ProposalHint,
   QuestionBox,
   StateBadge,
   UnsentHint,
@@ -19,6 +20,7 @@ import {
 import type { Send } from "./GoalsStep";
 import {
   ALL_COMPETENCIES,
+  anyConfirmed,
   cardState,
   competencies,
   confirmable,
@@ -30,6 +32,7 @@ import {
   isSettled,
   linkable,
   linkCommand,
+  NEEDS_BOTH,
   performances,
   questionText,
   reachable,
@@ -81,6 +84,7 @@ function Competency({
   const question = settled ? "" : questionText(data, name);
   const empty = !settled && !item.body && !question;
   const unsaved = isUnsaved(data, name, draft);
+  const typed = Boolean(draft.answer?.trim());
   const box = {
     data,
     entryKey: name,
@@ -116,7 +120,10 @@ function Competency({
           <button
             className="goal-plain"
             disabled={
-              paused || unsaved || !confirmable(data).includes(name)
+              paused ||
+              unsaved ||
+              typed ||
+              !confirmable(data).includes(name)
             }
             onClick={() => void tools.command({ op: confirmOp(data, name) })}
           >
@@ -160,7 +167,7 @@ function Competency({
               )}
               <button
                 className="goal-plain"
-                disabled={paused || unsaved || Boolean(draft.answer?.trim())}
+                disabled={paused || unsaved || typed}
                 onClick={() => void tools.command({ op: "leave" })}
               >
                 적지 않기
@@ -187,7 +194,8 @@ function Competency({
           }
         />
       )}
-      {empty && (telling || draft.answer) && (
+      {/* 질문이 사라져도 적던 답은 보여야 합니다. */}
+      {!settled && !question && ((empty && telling) || draft.answer) && (
         <QuestionBox
           {...box}
           label={
@@ -244,11 +252,13 @@ export function CompetencyStep({
   const recheck = names.filter(
     (key) => cardState(data, key, NOT_FAILED) === "recheck",
   ).length;
-  // 확정한 역량도, 확정하거나 초안을 만들 역량도 없어 종합으로 갈 수 없습니다.
+  const proposed = names.some((key) => data.review.entries[key].proposal);
+  // 이대로 넘어가면 종합을 만들 수 없습니다.
   const noneReady =
     !drafted.length &&
     !waiting.length &&
-    !names.some((key) => isSettled(data.review.entries[key]));
+    !proposed &&
+    !anyConfirmed(data, names);
   const dirty = drafted.some(
     (key) =>
       isUnsaved(data, key, drafts[key]) || Boolean(drafts[key]?.answer?.trim()),
@@ -323,9 +333,12 @@ export function CompetencyStep({
       </ul>
       <div className="goal-actions">
         {dirty && <UnsentHint />}
+        <ProposalHint show={proposed} />
         {noneReady && (
           <span className="goal-hint">
-            역량을 하나 이상 적거나 '적지 않기'를 고르면 종합으로 갈 수 있습니다.
+            {anyConfirmed(data, performances(data))
+              ? "역량을 하나 이상 적으면 종합을 만들 수 있습니다. 모두 '적지 않기'를 고르면 성과만 복사합니다."
+              : NEEDS_BOTH}
           </span>
         )}
         <button

@@ -287,7 +287,7 @@ export const addLine = (place: string, text: string) => (data: Data) =>
   ]);
 
 // 사용자가 확정하거나 고치거나 답하거나 등급을 고른 항목입니다.
-const isTouched = ({ status, edited, grade, turns }: Entry) =>
+export const isTouched = ({ status, edited, grade, turns }: Entry) =>
   status === "CONFIRMED" ||
   status === "NEEDS_REVIEW" ||
   Boolean(edited || grade) ||
@@ -314,18 +314,13 @@ export const emptiesOffGoal = (
     !hasOffGoal(next.lines as WorkLine[])
   );
 };
-export const hasOffGoalText = (data: Data) =>
-  Object.entries(data.cards ?? {}).some(
-    ([key, { goal_id }]) =>
-      goal_id === OFF_GOAL && isTouched(data.review.entries[key]),
-  );
 // 이 목표로 쓴 글이 있는지입니다. 지우기 전에 묻습니다.
-export const hasText = (data: Data, goalId: string) =>
+export const hasText = (data: Data, goalId: string, counts = isWritten) =>
   Object.entries(data.cards ?? {}).some(
     ([key, card]) =>
       card.goal_id === goalId &&
       data.review.entries[key] &&
-      isWritten(data.review.entries[key]),
+      counts(data.review.entries[key]),
   );
 
 // 성과 카드입니다. 순서는 목표 순서와 같습니다.
@@ -474,10 +469,11 @@ export const linkCommand = (data: Data) => ({
 const isConfirmed = (item: Entry) =>
   item.status === "CONFIRMED" && isSettled(item);
 // 서버는 성과와 역량을 하나 이상씩 확정해야 종합을 만듭니다.
+export const NEEDS_BOTH = "성과와 역량을 하나 이상씩 확정하면 종합을 만들 수 있습니다.";
+export const anyConfirmed = (data: Data, keys: string[]) =>
+  keys.some((key) => data.review.entries[key].status === "CONFIRMED");
 export const canSummarize = (data: Data) =>
-  [performances(data), competencies(data)].every((keys) =>
-    keys.some((key) => data.review.entries[key].status === "CONFIRMED"),
-  );
+  anyConfirmed(data, performances(data)) && anyConfirmed(data, competencies(data));
 const readyForOverall = (data: Data) =>
   settledAll(data, [...performances(data), ...competencies(data)]);
 

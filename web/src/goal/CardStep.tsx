@@ -107,18 +107,23 @@ export function CardStep({
     !stuck &&
     answering;
   const question = questionText(data, cardKey);
-  const asking = Boolean(question) && !askActual && answering;
+  // 질문이 사라지거나 실적을 먼저 물어도 적던 답은 보여야 합니다.
+  const typed = Boolean(draft.answer?.trim());
+  const asking = answering && (typed || (Boolean(question) && !askActual));
 
   const editing = draft.body !== undefined;
   // 물을 것도 초안도 없으면 직접 적거나 이번에는 적지 않아야 카드가 끝납니다.
   const blank =
     answering && !item.body && !editing && !asking && !askActual && !stuck;
   const unsaved = isUnsaved(data, cardKey, draft);
+  // 빈 카드에 적던 한 일입니다. 그사이 다른 줄이 생기면 적던 칸이 없어집니다.
+  const leftWork = state !== "empty" && Boolean(draft.work?.trim());
   const dirty =
     unsaved ||
     draft.actual !== undefined ||
     Object.keys(draft.goal ?? {}).length > 0 ||
-    (asking && Boolean(draft.answer?.trim()));
+    leftWork ||
+    (asking && typed);
   const button = confirmButton(data, cardKey, failed);
   const onward = nextCard(data, cardKey) ? "다음 목표" : "역량으로";
 
@@ -126,24 +131,18 @@ export function CardStep({
   const newWork = draft.work ?? "";
   const actual = draft.actual ?? card.actual;
 
+  const badWork = !newWork.trim() || newWork.length > MAX_LINE;
+  const addWork = () =>
+    void tools.submit("work", addLine(card.goal_id, newWork.trim()), LIST_KEY);
   function primaryButton() {
     if (state === "empty")
-      return {
-        label: "한 일 정리하기",
-        disabled: !newWork.trim() || newWork.length > MAX_LINE,
-        act: () =>
-          void tools.submit(
-            "work",
-            addLine(card.goal_id, newWork.trim()),
-            LIST_KEY,
-          ),
-      };
+      return { label: "한 일 정리하기", disabled: badWork, act: addWork };
     if (settled) return { label: onward, disabled: unsaved, act: onNext };
     if (state === "failed" && !editing)
       return { label: "다시 시도", disabled: false, act: onRetry };
     return {
       label: button.label,
-      disabled: button.disabled || dirty,
+      disabled: button.disabled || dirty || noWork,
       act: () => onSettle({ op: button.op }),
     };
   }
@@ -355,6 +354,41 @@ export function CardStep({
           <button className="goal-second" disabled={busy} onClick={onLines}>
             {workLabel} 더하기
           </button>
+          <button
+            className="goal-plain"
+            disabled={paused || dirty}
+            onClick={() => onSettle({ op: "leave" })}
+          >
+            이번에는 적지 않기
+          </button>
+        </div>
+      )}
+      {leftWork && (
+        <div className="goal-question">
+          <PasteField
+            label={`적어 두고 아직 더하지 않은 ${workLabel}입니다`}
+            value={newWork}
+            rows={2}
+            limit={MAX_LINE}
+            busy={paused}
+            onChange={(text) => tools.write({ work: text })}
+          />
+          <div className="goal-form-actions">
+            <button
+              className="goal-plain"
+              disabled={paused}
+              onClick={() => tools.write({ work: undefined })}
+            >
+              지우기
+            </button>
+            <button
+              className="goal-second"
+              disabled={paused || badWork}
+              onClick={addWork}
+            >
+              더하기
+            </button>
+          </div>
         </div>
       )}
 
@@ -437,7 +471,7 @@ export function CardStep({
         <QuestionBox
           data={data}
           entryKey={cardKey}
-          label={question}
+          label={question || "적던 답이 남아 있습니다. 보내거나 지워 주세요"}
           chips={downward ? chips.downward : chips.self}
           draft={draft}
           tools={tools}
@@ -539,7 +573,7 @@ export function CardStep({
 
       <div className="goal-actions">
         {dirty && <UnsentHint />}
-        <ProposalHint item={item} />
+        <ProposalHint show={Boolean(item.proposal)} />
         <button
           className="goal-primary"
           disabled={primary.disabled || (paused && primary.act !== onNext)}

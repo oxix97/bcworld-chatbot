@@ -9,6 +9,7 @@ import { CardStep } from "./CardStep";
 import { CompetencyStep } from "./CompetencyStep";
 import {
   hasUnsent,
+  losesText,
   unsentTexts,
   type ChangeDraft,
   type Chips,
@@ -96,8 +97,10 @@ export function GoalApp({ chips }: { chips: Chips }) {
   const [rescued, rescue] = useState("");
   const latest = useRef<Data>(undefined);
   // 기다리는 동안 바뀔 수 있는 값입니다. 큐는 처음 만든 run을 계속 써서 상태를 보지 못합니다.
-  const now = useRef({ step: "start" as Step, failed, opened, unsent: "" });
+  const now = useRef({ step: "start" as Step, failed, opened, unsent: "", leaving: false });
   now.current.unsent = unsentTexts(drafts, writing);
+  now.current.leaving =
+    Boolean(rescued) || Boolean(data && losesText(data, drafts, writing));
   const page = useRef<HTMLElement>(null);
   useKeepFocus(page, busy);
   const answers = useRef(
@@ -287,6 +290,15 @@ export function GoalApp({ chips }: { chips: Chips }) {
     }
     open();
     return () => window.clearTimeout(timer);
+  }, []);
+
+  // 보내지 않은 글은 이 화면에만 있습니다. 새로고침하거나 닫기 전에 브라우저가 묻게 합니다.
+  useEffect(() => {
+    const ask = (event: BeforeUnloadEvent) => {
+      if (now.current.leaving) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
   }, []);
 
   if (!data) return <p className="goal-loading">{notice || "리뷰 준비 중…"}</p>;

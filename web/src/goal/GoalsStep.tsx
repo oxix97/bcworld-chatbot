@@ -12,8 +12,8 @@ import {
   emptiesOffGoal,
   goalSummary,
   guessText,
-  hasOffGoalText,
   hasText,
+  isTouched,
   linesByPlace,
   MAX_GOALS,
   MAX_LINE,
@@ -530,6 +530,11 @@ export function GoalsStep({
       primary.act === "write" &&
       groups.ask.length > 0 &&
       "어느 목표인지 고르지 않은 줄이 있습니다.",
+    !goals.length &&
+      lines.length > 0 &&
+      !drafts.goals.trim() &&
+      !drafts.work.trim() &&
+      "목표를 하나 이상 적어 주세요.",
     canReview &&
       drafts.goals.trim() &&
       "적던 목표를 정리하거나 지워 주세요.",
@@ -546,7 +551,8 @@ export function GoalsStep({
     );
     if (
       commands.some(({ op }) => op === "sort") &&
-      (sortReplacesText(data) || unsent(OFF_GOAL)) &&
+      (sortReplacesText(data) ||
+        [OFF_GOAL, ...goals.map(({ id }) => id)].some(unsent)) &&
       !confirm(askBeforeSort(work))
     )
       return;
@@ -567,7 +573,7 @@ export function GoalsStep({
   // 보내도 되는지입니다. 목표 외 업무에 쓴 글이 지워지면 먼저 묻습니다.
   function maySend(body: Body) {
     const dropsText =
-      emptiesOffGoal(data, body) && (hasOffGoalText(data) || unsent(OFF_GOAL));
+      emptiesOffGoal(data, body) && (hasText(data, OFF_GOAL, isTouched) || unsent(OFF_GOAL));
     return !dropsText || confirm(ASK_BEFORE_DROP);
   }
   async function change(body: Body, refuse?: Refuse) {
