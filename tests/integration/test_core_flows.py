@@ -436,6 +436,47 @@ def test_F3_case_change_turns_linked_items_and_overall_to_needs_review(cases):
         assert data["review"]["entries"][key]["status"] == "CONFIRMED", key
 
 
+def test_F3_confirmed_overall_edited_by_user_is_confirmed_again(cases):
+    client = start()
+    _, skill = finish_review(client, cases)
+    before = send(client, O, "accept")["review"]["entries"][O]
+    text = before["body"] + " 다음 분기에도 이어서 하겠습니다."
+
+    # 근거는 그대로이므로 다시 만들지 않고 고친 글을 그대로 확정합니다.
+    data = send(client, O, "edit", text)
+    overall = data["review"]["entries"][O]
+    assert (overall["status"], overall["body"], overall["edited"]) == ("EDITING", text, True)
+    assert data["overall_scope"]["items"] == [P[0], skill]
+    data = send(client, O, "accept")
+    overall = data["review"]["entries"][O]
+    assert (overall["status"], overall["body"]) == ("CONFIRMED", text)
+
+    # 그 뒤 근거가 바뀌면 전처럼 다시 만들게 하고, 고친 글은 지우지 않고 새 글을 제안합니다.
+    data = send(client, P[0], "chat", CASE_CHANGE)
+    assert data["review"]["entries"][O]["status"] == "NEEDS_REVIEW"
+    for op, sent in (("edit", text), ("accept", "")):
+        assert send(client, O, op, sent, expected=400)["detail"] == "종합을 다시 생성하세요."
+    send(client, P[0], "confirm")
+    send(client, skill, "confirm")
+    overall = send(client, O, "overall")["review"]["entries"][O]
+    assert (overall["status"], overall["body"]) == ("EDITING", text)
+    assert CASE_CHANGE.rstrip(".") in overall["proposal"]
+    send(client, O, "apply")
+    overall = send(client, O, "accept")["review"]["entries"][O]
+    assert overall["status"] == "CONFIRMED" and CASE_CHANGE.rstrip(".") in overall["body"]
+
+
+def test_F3_edited_overall_waiting_for_confirmation_follows_case_change(cases):
+    client = start()
+    finish_review(client, cases)
+    # 고친 글을 확정하기 전에 근거가 바뀌어도, 옛 근거로 쓴 종합은 확정하지 못합니다.
+    data = send(client, O, "edit", "확인된 내용을 정리했습니다.")
+    assert data["review"]["entries"][O]["status"] == "EDITING"
+    data = send(client, P[0], "chat", CASE_CHANGE)
+    assert data["review"]["entries"][O]["status"] == "NEEDS_REVIEW"
+    assert send(client, O, "accept", expected=400)["detail"] == "종합을 다시 생성하세요."
+
+
 def test_F3_unrelated_case_change_keeps_other_confirmations(cases):
     client = start()
     _, skill = finish_review(client, cases)
