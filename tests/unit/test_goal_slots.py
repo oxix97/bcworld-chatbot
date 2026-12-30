@@ -282,8 +282,13 @@ def test_text_written_by_hand_gets_a_proposal():
     s.run(FIRST, "accept")
     s.run(FIRST, "goals", goals=[training.model_copy(update={"target": "50"})])
     entry = s.r.entries[FIRST]
-    assert (entry.body, entry.status) == (by_hand, "NEEDS_REVIEW")
-    assert "50명" in entry.proposal
+    third = "목표 50명 이상 대비 실적은 28명으로 목표에 미치지 못했습니다."
+    assert (entry.body, entry.proposal, entry.status) == (f"{third} {by_hand}", "", "NEEDS_REVIEW")
+    # 이룸으로 뒤집히면 바꾼 글을 제안하고 고르게 한다
+    s.run(FIRST, "goals", goals=[training.model_copy(update={"target": "20"})])
+    entry = s.r.entries[FIRST]
+    fourth = "목표 20명 이상 대비 실적은 28명으로 목표를 달성했습니다."
+    assert (entry.body, entry.proposal) == (f"{third} {by_hand}", f"{fourth} {by_hand}")
 
 
 @pytest.mark.parametrize("target, unit, kept", [

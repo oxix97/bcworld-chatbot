@@ -23,6 +23,7 @@ from review_chatbot.domain.models import (
     O,
     WorkLine,
 )
+from review_chatbot.policies import goal_items
 from review_chatbot.policies.questions import outcome
 from review_chatbot.services.review import ReviewService
 
@@ -42,8 +43,8 @@ def item(number, comment="", achievement="", **cells):
     }  # fmt: skip
 
 
-def actual(number, value, unit, quote, kind="도달할 값"):
-    return {"number": number, "value": value, "unit": unit, "kind": kind, "quote": quote}
+def actual(number, value, unit, quote, kind="도달할 값", of="이룬 값"):
+    return {"number": number, "value": value, "unit": unit, "kind": kind, "of": of, "quote": quote}
 
 
 def answer(*items, **cells):
@@ -82,8 +83,6 @@ def judged(s, key=FIRST):
 
 def line_views(s, key=FIRST):
     """화면이 받는 줄마다의 (상태, 빠진 값)입니다."""
-    from review_chatbot.policies import goal_items
-
     return [(v["status"], v["values"]) for v in goal_items.view(work(s, key), downward=s.downward)]
 
 
@@ -165,8 +164,9 @@ def test_false_results_are_blocked(where, line, text):
         "역량 문안": {**good, "competencies": [note(text)]},
     }.get(where, good)
     false = f"{MISSED} {text}"
-    later = {"AI 수정": [{"body": false, "reason": ""}] * 2, "종합": [{"body": false}] * 2}.get(where, [])
-    s, _ = cards([TRAINING], [(line, MISSED_LINES[1])], wrong, *([wrong] if wrong is not good else []), *later)
+    # 틀린 문장만 버리므로 다시 쓰게 하지 않는다
+    later = {"AI 수정": [{"body": false, "reason": ""}], "종합": [{"body": false}]}.get(where, [])
+    s, _ = cards([TRAINING], [(line, MISSED_LINES[1])], wrong, *later)
 
     def attempt(key, op, text="", source=""):
         try:
@@ -177,18 +177,23 @@ def test_false_results_are_blocked(where, line, text):
 
     assert attempt(FIRST, "analyze") and s.pending_analysis() == []
     if where == "AI 수정":
-        assert not attempt(FIRST, "revise", "다듬어 주세요")
+        assert attempt(FIRST, "revise", "다듬어 주세요")
+    if where == "직접 고치기" and "기준" in text:
+        # 사용자가 '목표'라고 적은 수치는 막지 않고 맞는지 묻는다
+        assert attempt(FIRST, "edit", false) and "수치로는 미달입니다" in s.notice
+        return
     if where == "직접 고치기":
         assert not attempt(FIRST, "edit", false)
     if where == "역량 문안":
-        # 막힌 문안만 비우고 카드는 그대로 쓴다.
+        # 틀린 문안만 비우고 카드는 그대로 쓴다.
         assert attempt(FIRST, "accept") and attempt(SHARING, "link", source=FIRST)
     if where == "종합":
         for key, op, source in ((FIRST, "accept", ""), (SHARING, "link", FIRST), (SHARING, "accept", "")):
             assert attempt(key, op, source=source)
-        assert not attempt(O, "overall")
+        assert attempt(O, "overall")
+        assert written(s, O) == "수치 목표 1건을 이루지 못했습니다(신입 교육 참여 28명)."
     if where == "세부 실적":
-        # 막힌 줄은 원문으로 바꿔 쓰고 카드는 그대로 쓴다.
+        # 틀린 줄은 원문으로 바꿔 쓰고 카드는 그대로 쓴다.
         assert "28명" in written(s)
     texts = [written(s, key) for key in s.r.entries]
     texts += [i.achievement + i.comment for i in work(s, FIRST).items]
@@ -196,8 +201,8 @@ def test_false_results_are_blocked(where, line, text):
 
 
 def test_ai_text_is_checked_against_the_user_only():
-    """앱 문장의 목표와 실적으로 계산한 달성률은 사용자가 적은 말이 아니다."""
-    rate = "안내문을 새로 만들어 달성률 70%를 기록했습니다."
+    """앱 문장의 목표와 실적으로 계산한 비율은 사용자가 적은 말이 아니다."""
+    rate = "안내문을 새로 만들어 참여율 70%를 기록했습니다."
     first = {**MISSED_ANSWER, "items": [MISSED_ANSWER["items"][0], item(2, rate)], "competencies": [note(rate)]}
     s, sent = cards([TRAINING], [MISSED_LINES], first, first)
     s.run(FIRST, "analyze")
@@ -208,6 +213,7 @@ def test_ai_text_is_checked_against_the_user_only():
 
 
 def test_claims_that_are_true_pass():
+    """맞는 말이어도 AI의 문장은 쓰지 않는다. 이뤘다는 말은 앱 문장으로 한 번만 나온다."""
     claim = "신입 교육 참여 목표를 달성했습니다."
     s, _ = cards(
         [TRAINING], [REACHED_LINES], REACHED_ANSWER,
@@ -220,7 +226,8 @@ def test_claims_that_are_true_pass():
     s.run(SHARING, "link", source=FIRST)
     s.run(SHARING, "accept")
     s.run(O, "overall")
-    assert claim in s.r.entries[FIRST].body and claim in s.r.entries[O].body
+    assert s.r.entries[FIRST].body == f"{REACHED} 안내문도 새로 만들었습니다."
+    assert s.r.entries[O].body == "수치 목표 1건을 달성했습니다(신입 교육 참여 43명). 안내문을 새로 만들었습니다."
 
 
 @pytest.mark.parametrize("line, passes", [("안내 자료를 고쳐 목표 달성", True), ("안내 자료를 고침", False)])
@@ -241,21 +248,21 @@ def test_mixed_overall_names_the_right_goal():
     closing = answer(
         item(1, achievement="월 마감을 2.5시간에 끝냈습니다."), actuals=[actual(1, "2.5", "시간", "2.5시간")],
     )  # fmt: skip
-    wrong = {"body": "월 마감 처리 시간 목표를 달성했습니다."}
     s, _ = cards(
         [TRAINING, CLOSING], [REACHED_LINES, ["월 마감을 2.5시간에 끝냄"]], REACHED_ANSWER, closing,
-        {"body": "신입 교육 참여 목표를 달성했습니다."}, wrong, wrong,
+        {"body": "신입 교육 참여 목표를 달성했습니다."}, {"body": "월 마감 처리 시간 목표를 달성했습니다."},
     )  # fmt: skip
     for key in (FIRST, SECOND):
         s.run(key, "analyze")
         s.run(key, "accept")
     s.run(SHARING, "link", source=FIRST)
     s.run(SHARING, "accept")
-    s.run(O, "overall")
-    assert s.r.entries[O].body == "신입 교육 참여 목표를 달성했습니다."
-    with pytest.raises(ValueError):
+    for _ in range(2):
         s.run(O, "overall")
-    assert s.r.entries[O].body == "신입 교육 참여 목표를 달성했습니다."
+        assert s.r.entries[O].body == (
+            "수치 목표 2건 가운데 1건을 달성했습니다(신입 교육 참여 43명)."
+            " 1건은 이루지 못했습니다(월 마감 처리 시간 2.5시간)."
+        )
 
 
 def test_written_claim_on_a_missed_goal_is_noted():
@@ -266,7 +273,7 @@ def test_written_claim_on_a_missed_goal_is_noted():
     )  # fmt: skip
     s, sent = cards([TRAINING], [(line, MISSED_LINES[1])], wrong, wrong)
     s.run(FIRST, "analyze")
-    assert work(s, FIRST).claim_dropped and judged(s) == ("28", False, "미달")
+    assert goal_items.claim_dropped(work(s, FIRST)) and judged(s) == ("28", False, "미달")
     assert MISSED in written(s) and "목표를 달성했습니다" not in written(s)
     assert "안내문을 새로 만들었습니다." in written(s) and len(sent) == 1
     s.run(FIRST, "accept")
@@ -329,19 +336,17 @@ def test_nothing_is_claimed_before_confirmation(unsure, line, sentence):
     )  # fmt: skip
     claim = {"body": "신입 교육 참여 목표를 달성했습니다."}
     s, _ = cards(
-        [TRAINING | {"guessed": unsure == "목표"}], [(line, REACHED_LINES[1])],
-        # 달성했다는 말을 빼면 줄에 남는 문장이 없어 한 번 다시 쓰게 한다
-        *[first] * (2 if "달성" in line else 1),
-        claim | {"reason": ""}, claim | {"reason": ""}, claim, claim,
+        [TRAINING | {"guessed": unsure == "목표"}], [(line, REACHED_LINES[1])], first, claim | {"reason": ""}, claim,
     )  # fmt: skip
     s.run(FIRST, "analyze")
     assert judged(s) == ("43", unsure == "실적", "")
-    with pytest.raises(ValueError):
-        s.run(FIRST, "revise", "다듬어 주세요")
+    before = written(s)
+    s.run(FIRST, "revise", "다듬어 주세요")
+    assert (s.r.entries[FIRST].proposal, written(s)) == ("", before)
     s.run(FIRST, "accept")
     s.run(SHARING, "link", source=FIRST)
     s.run(SHARING, "accept")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="종합 글을 만들지 못했습니다"):
         s.run(O, "overall")
     assert [s.r.entries[k].status for k in (FIRST, SHARING)] == ["CONFIRMED"] * 2
     for key in s.r.entries:
@@ -476,12 +481,12 @@ def test_claim_in_the_contribution_does_not_block_the_card(mock):
     placed(s, [TRAINING], [MISSED_LINES])
     s.run(FIRST, "analyze")
     s.run(FIRST, "contribution", "팀이 목표를 달성했습니다.")
-    assert work(s, FIRST).claim_dropped
+    assert goal_items.claim_dropped(work(s, FIRST))
     s.run(FIRST, text="원인은 홍보가 1주 늦은 것입니다.")
     assert MISSED in written(s) and "1주" in written(s) and "달성" not in written(s)
     # 목표를 이룬 것으로 바뀌면 사용자가 적은 말을 다시 쓴다
     s.run(FIRST, "goals", goals=[s.r.goals[0].model_copy(update={"target": "20"})])
-    assert "팀이 목표를 달성했습니다." in written(s) and not work(s, FIRST).claim_dropped
+    assert "팀이 목표를 달성했습니다." in written(s) and not goal_items.claim_dropped(work(s, FIRST))
 
 
 def test_editing_a_goal_never_fails_on_the_ai_text():

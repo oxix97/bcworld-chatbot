@@ -11,6 +11,7 @@ from review_chatbot.domain.models import OFF_GOAL, Experience
 from review_chatbot.policies import goal_items
 from review_chatbot.policies.ai_grounding import FactError, user_text, written_text
 from review_chatbot.policies.questions import outcome
+from review_chatbot.policies.shortfall import goal_actual_sentence
 from review_chatbot.policies.writing import closed
 
 
@@ -155,54 +156,86 @@ def test_nothing_is_judged_while_a_value_waits(unsure):
     assert outcome(x) == "" and "목표" not in f"{d.achievement}{d.body}{user_text(x)}"
 
 
-# 달성했다는 말
+# 목표 이야기
 
 
-@pytest.mark.parametrize("sentence, claims", [
-    ("교육 참여 목표를 달성했습니다.", True), ("목표 40명 이상을 달성했습니다.", True), ("목표 2.5시간 이하를 달성함", True),
-    ("목표 40명 이상을 충족했습니다.", True), ("맡은 목표를 완수했습니다.", True), ("모집 인원을 초과 달성했습니다.", True),
-    ("목표를 넘겼습니다.", True), ("목표를 모두 이뤘습니다.", True), ("목표 인원을 채웠습니다.", True), ("교육 목표 달성", True),
-    ("목표를 달성할 수 있었습니다.", True), ("목표를 웃도는 결과였습니다.", True), ("목표 달성에 성공했습니다.", True),
-    ("목표에 미치지 못했습니다.", False), ("목표를 달성하지 못했습니다.", False), ("다음에는 목표를 달성하겠습니다.", False),
-    ("목표 달성을 위해 안내문을 보냈습니다.", False), ("목표 달성률을 점검했습니다.", False), ("목표 달성 예정", False),
-    ("목표 달성 여부를 확인했습니다.", False), ("교육에 43명이 참여했습니다.", False), ("목표를 정리해 공유했습니다.", False),
+def said(*works):
+    return "\n".join(map(written_text, works))
+
+
+def check(text, *works):
+    """직접 고친 글로 받아들입니다."""
+    goal_items.check_goal_talk(text, list(works), said(*works))
+
+
+def told(text, *works, app=""):
+    return goal_items.goal_talk_notice(text, "", list(works), said(*works), app)
+
+
+@pytest.mark.parametrize("sentence, direction, claims", [
+    ("교육 참여 목표를 달성했습니다.", "이상", True), ("목표를 달성함", "이상", True), ("신입 교육에 28명이 참여해 목표 달성", "이상", True),
+    ("목표 40명 이상을 달성했습니다.", "이상", True), ("목표 2.5시간 이하를 달성함", "이하", True), ("목표 40명 이상을 충족했습니다.", "이상", True),
+    ("맡은 목표를 완수했습니다.", "이상", True), ("목표를 초과 달성했습니다.", "이상", True), ("인원이 부족했지만 목표를 달성함", "이상", True),
+    ("목표를 모두 이뤘습니다.", "이하", True), ("목표 인원을 채웠습니다.", "이상", True), ("목표를 넘겼습니다.", "이상", True),
+    ("목표 시간을 넘겼습니다.", "이하", False), ("목표 시간을 넘겼습니다.", "미만", False),
+    # 분명하지 않으면 사용자의 글을 그대로 둔다
+    ("모집 인원을 초과 달성했습니다.", "이상", False), ("목표를 달성할 수 있었습니다.", "이상", False),
+    ("목표를 웃도는 결과였습니다.", "이상", False), ("목표 달성에 성공했습니다.", "이상", False),
+    ("목표에 미치지 못했습니다.", "이상", False), ("목표를 달성하지 못했습니다.", "이상", False), ("목표 달성에 실패했습니다.", "이상", False),
+    ("홍보가 늦어 목표 달성에 이르지 못했습니다.", "이상", False), ("목표를 달성했다고 보기 어렵습니다.", "이상", False),
+    ("목표를 80%만 달성했음", "이상", False), ("목표를 절반만 달성함", "이상", False), ("목표 미달", "이상", False),
+    ("다음에는 목표를 달성하겠습니다.", "이상", False), ("목표 달성 예정", "이상", False), ("목표 달성 여부를 확인했습니다.", "이상", False),
+    ("목표를 달성했는지 확인함", "이상", False), ("목표를 달성함으로써 신뢰를 얻음", "이상", False),
+    ("목표 달성을 위해 안내문을 보냈습니다.", "이상", False), ("팀 목표 달성에 도움이 됐습니다.", "이상", False),
+    ("목표 달성률을 점검했습니다.", "이상", False), ("목표 40명 중 28명이 참여해 달성률은 70%입니다.", "이상", False),
+    ("교육에 43명이 참여했습니다.", "이상", False), ("목표를 정리해 공유했습니다.", "이상", False), ("신청서 작성을 완료했습니다.", "이상", False),
 ])  # fmt: skip
-def test_claims_goal(sentence, claims):
-    assert goal_items.claims_goal(sentence) is claims
+def test_claims_goal(sentence, direction, claims):
+    assert goal_items.clearly_claims(sentence, direction) is claims
 
 
 CLAIM = "신입 교육 참여 목표를 달성했습니다."
 
 
-@pytest.mark.parametrize("works, allowed", [
-    (lambda: [reached_card()], True), (lambda: [training("28명이 참여함", actual="28")], False),
-    (lambda: [reached_card(goal_guessed=True)], False), (lambda: [reached_card(actual_guessed=True)], False),
-    (lambda: [training("신입 교육 목표 달성", goal="", unit="")], True), (lambda: [training("신입 교육을 엶", goal="", unit="")], False),
-    (lambda: [training("신입 교육 목표 달성", actual="28")], False), (lambda: [training("신입 교육 목표 달성")], True),
-    (lambda: [training("신입 교육 목표 달성", goal_guessed=True)], False),
-    (lambda: [training("전시 안내문을 만듦", goal="", unit="", goal_id=OFF_GOAL, off_goal=True)], False),
+@pytest.mark.parametrize("work, allowed", [
+    (lambda: reached_card(), True), (lambda: training("28명이 참여함", actual="28"), False),
+    (lambda: reached_card(goal_guessed=True), False), (lambda: reached_card(actual_guessed=True), False),
+    (lambda: training("신입 교육 목표 달성", goal="", unit=""), True), (lambda: training("신입 교육을 엶", goal="", unit=""), False),
+    (lambda: training("신입 교육 목표 달성", actual="28"), False), (lambda: training("신입 교육 목표 달성"), True),
+    (lambda: training("신입 교육 목표 달성", goal_guessed=True), False),
+    (lambda: training("전시 안내문을 만듦", goal="", unit="", goal_id=OFF_GOAL, off_goal=True), False),
 ])  # fmt: skip
-def test_who_may_claim(works, allowed):
-    assert goal_items.allows_claim(CLAIM, works()) is allowed
+def test_who_may_claim(work, allowed):
+    assert goal_items.may_claim(work()) is allowed
+    if allowed:
+        check(CLAIM, work())
+    else:
+        with pytest.raises(FactError, match="목표를 이뤘는지 확인되지 않았습니다"):
+            check(CLAIM, work())
 
 
 def test_mixed_works_name_the_right_goal():
+    """하나라도 이뤘으면 막지 않고, 어느 목표인지는 사용자에게 확인해 달라고 알린다."""
     works = [reached_card(), missed_card()]
-    assert goal_items.allows_claim(CLAIM, works)
-    assert not goal_items.allows_claim("월 마감 목표를 달성했습니다.", works)
-    assert not goal_items.allows_claim("목표를 모두 달성했습니다.", works)
-    # 앱 문장은 이름이 없어도 어느 목표인지 안다
-    goal_items.check_goal_talk(user_text(works[0]), works)
-    goal_items.check_goal_talk(user_text(works[1]), works)
+    for text in (CLAIM, "월 마감 목표를 달성했습니다.", "목표를 모두 달성했습니다."):
+        check(text, *works)
+        assert "수치로는 이룸 1건, 미달 1건입니다" in told(text, *works)
+    # 앱 문장은 막지도 알리지도 않는다
+    app = "수치 목표 2건 가운데 1건을 달성했습니다(신입 교육 참여 43명)."
+    for text in (goal_actual_sentence(works[0]), goal_actual_sentence(works[1]), app):
+        check(text, *works)
+        assert told(text, *works, app=app) == ""
 
 
 def test_over_a_limit_is_not_a_claim():
-    x = missed_card()
-    goal_items.check_goal_talk("목표 2시간 이하를 넘겼습니다.", [x])
+    for text in ("목표 2시간 이하를 넘겼습니다.", "목표를 넘는 성과를 냈습니다."):
+        check(text, missed_card())
+        assert "수치로는 미달입니다" in told(text, missed_card())
     with pytest.raises(FactError):
-        goal_items.check_goal_talk("목표를 넘는 성과를 냈습니다.", [x])
-    with pytest.raises(FactError):
-        goal_items.check_goal_talk("목표를 넘겼습니다.", [training("28명이 참여함", actual="28")])
+        check("목표를 넘겼습니다.", training("28명이 참여함", actual="28"))
+
+
+BOTH_LINES = pytest.mark.parametrize("line", ["신입 교육에 28명이 참여함", "신입 교육 목표 40명 중 28명 참여"])
 
 
 @pytest.mark.parametrize("text", [
@@ -210,45 +243,61 @@ def test_over_a_limit_is_not_a_claim():
     "목표를 40명으로 정하고 안내했습니다.", "목표 40명 중 28명이 참여했습니다.", "목표 40명, 실적 28명으로 미달했습니다.",
     "목표 40명 이상을 채우지 못했습니다.", "40명을 목표로 안내했으나 28명이 참여했습니다.", "28명이 참여했습니다.",
     "목표를 40명으로 높게 잡아 홍보 시간이 부족했습니다.", "목표가 40명으로 작년보다 늘었습니다.", "40명 목표에는 미치지 못했습니다.",
+    # '목표'라는 말 없이 실적과 견준 문장도 받는다
+    "당초 40명을 계획했으나 28명이 참여했습니다.",
 ])  # fmt: skip
-@pytest.mark.parametrize("line", ["신입 교육에 28명이 참여함", "신입 교육 목표 40명 중 28명 참여"])
+@BOTH_LINES
 def test_target_may_be_named_as_a_target(text, line):
-    goal_items.check_goal_talk(text, [training(line, actual="28", short_number=1)])
+    check(text, training(line, actual="28", short_number=1))
 
 
 @pytest.mark.parametrize("text", [
     "교육에 40명이 참여했습니다.", "목표 기준 40명이 참여했습니다.", "목표에 맞춰 40명을 모집했습니다.", "목표 40명이 참여했습니다.",
     "목표 40명으로 교육을 마쳤습니다.", "목표를 40명으로 채웠습니다.", "목표를 위해 40명으로 교육을 마쳤습니다.", "교육을 40명으로 마쳤습니다.",
 ])  # fmt: skip
-@pytest.mark.parametrize("line", ["신입 교육에 28명이 참여함", "신입 교육 목표 40명 중 28명 참여"])
+@BOTH_LINES
 def test_target_is_not_an_actual(text, line):
-    with pytest.raises(FactError):
-        goal_items.check_goal_talk(text, [training(line, actual="28", short_number=1)])
+    """AI는 쓸 수 없다. 사용자가 직접 적으면 분명히 틀린 말만 막고 나머지는 맞는지 묻는다."""
+    x = training(line, actual="28", short_number=1)
+    assert goal_items.is_goal_talk(text, written_text(x), [x])
+    if "목표" in text and "채웠" not in text:
+        check(text, x)
+        assert "수치로는 미달입니다" in told(text, x)
+    else:
+        with pytest.raises(FactError):
+            check(text, x)
 
 
 def test_same_number_of_another_thing_may_be_written():
     x = training("신입 교육에 28명이 참여함", "안내 문자를 40명에게 보냄", actual="28", short_number=1)
-    goal_items.check_goal_talk("안내 문자를 40명에게 보냈습니다.", [x])
-    goal_items.check_goal_talk("신입 교육에 40명이 참여했습니다.", [training("신입 교육에 40명이 참여함", actual="40")])
+    check("안내 문자를 40명에게 보냈습니다.", x)
+    check("신입 교육에 40명이 참여했습니다.", training("신입 교육에 40명이 참여함", actual="40"))
 
 
 @pytest.mark.parametrize("line", ["목표 40명 28명 참여", "40명 모집이 목표였고 28명 참여"])
 def test_line_written_by_the_user_is_never_blocked(line):
     x = training(line, actual="28", short_number=1)
-    goal_items.check_goal_talk(goal_items.own_words(x, 1).comment, [x])
+    text = goal_items.own_words(x, 1).comment
+    check(text, x)
+    assert told(text, x) == "" and not goal_items.is_goal_talk(text, written_text(x), [x])
 
 
 def test_works_without_goal_cards_are_not_checked():
+    text = "목표를 달성했습니다. 2시간에 끝냈습니다."
     x = card("월 마감을 2.5시간에 끝냄", goal_id="", actual="2.5")
-    goal_items.check_goal_talk("목표를 달성했습니다. 2시간에 끝냈습니다.", [x])
+    check(text, x)
+    assert told(text, x) == ""
 
 
 def test_team_goal_in_the_contribution():
-    """도움이 됐다는 답은 이 목표를 이뤘다는 말이 아니다. 사용자가 적지 않았으면 쓸 수 없다."""
+    """AI는 사용자가 적지 않은 도움을 쓸 수 없다. 사용자가 직접 적으면 받고 알린다."""
     sentence = "팀 목표 달성에 도움이 됐습니다."
-    goal_items.check_goal_talk(sentence, [missed_card(contribution=sentence)])
-    with pytest.raises(FactError):
-        goal_items.check_goal_talk(sentence, [missed_card()])
+    x = missed_card(contribution=sentence)
+    check(sentence, x)
+    assert told(sentence, x) == "" and not goal_items.is_goal_talk(sentence, written_text(x), [x])
+    x = missed_card()
+    check(sentence, x)
+    assert told(sentence, x) and goal_items.is_goal_talk(sentence, written_text(x), [x])
 
 
 # 원문을 그대로 쓰는 정리
@@ -270,8 +319,8 @@ def test_own_words_of_an_evaluator():
 # 실적 채우기
 
 
-def actual(number, value, unit, quote, kind="도달할 값"):
-    return ActualValue(number=number, value=value, unit=unit, kind=kind, quote=quote)
+def actual(number, value, unit, quote, kind="도달할 값", of="이룬 값"):
+    return ActualValue(number=number, value=value, unit=unit, kind=kind, of=of, quote=quote)
 
 
 def filled(x, *actuals, before=None, heard=""):
@@ -390,7 +439,8 @@ def test_amount_of_change_is_filled_for_a_change_goal():
 def test_written_target_stays_a_line():
     line = "A 직무 10명 중 8명 채용"
     x = card(line, goal="8", unit="명", direction="이상")
-    assert filled(x, actual(1, "8", "명", "8명")) == ("8", False, 1)
+    # 목표값과 같은 실적은 늘 확인한다
+    assert filled(x, actual(1, "8", "명", "8명")) == ("8", True, 1)
     assert filled(x, actual(1, "10", "명", "10명"), actual(1, "8", "명", "8명"))[0] == ""
     assert filled(x, actual(1, "10", "명", "10명"))[1] is True
     x = card("목표 10명, 실제 8명 채용", goal="8", unit="명", direction="이상")

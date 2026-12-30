@@ -140,6 +140,9 @@ def test_result_equal_to_the_target_has_no_zero_gap(direction, text):
     s, _ = analyzed(TRAINING | {"direction": direction}, [line], answer(
         item(1, achievement="신입 교육에 40명이 참여했습니다."), actuals=[actual(1, "40", "명", "40명")],
     ))  # fmt: skip
+    # 목표값과 같은 실적은 먼저 확인한다
+    assert judged(s) == ("40", "", "", "") and card(s)["actual_guessed"]
+    s.run(FIRST, "actual", "40")
     assert card(s)["outcome"] == "미달" and card(s)["gap_text"] == "목표값과 같아 목표를 이루지 못했습니다"
     assert shown(s) == f"목표는 {text}인데 실적은 40명입니다. 목표를 이루지 못한 이유는 무엇인가요?"
 
@@ -325,9 +328,9 @@ def test_confirming_the_goal_in_the_cell_needs_no_ai():
 def test_missed_note_waits_for_confirmation():
     line = "월 마감을 두 시간 반에 끝내 목표 달성"
     first = answer(item(1, "월 마감을 두 시간 반에 끝냈습니다."), actuals=[actual(1, "2.5", "시간", "두 시간 반")])
-    # '두 시간'을 목표값으로 읽어 한 번 다시 쓰게 한다
     s, _ = analyzed(CLOSING, [line], first, first)
-    assert card(s)["actual_guessed"] and card(s)["notes"] == []
+    waiting = "'목표 달성'이라고 적으신 말은 목표와 실적을 확인할 때까지 초안에서 뺍니다."
+    assert card(s)["actual_guessed"] and card(s)["notes"] == [waiting] and "달성" not in written(s)
     s.run(FIRST, "actual", "2.5")
     assert card(s)["notes"] == [CLAIMED] and "달성" not in written(s)
     # 이룬 값으로 고치면 안내도 사라진다
@@ -441,6 +444,15 @@ def test_doubtful_reading_never_rewrites_the_line():
     # 확인을 마친 값을 다시 고치는 것은 정정이 아니라 새로 적는 것이다
     s.run(FIRST, "actual", "33")
     assert [line.text for line in s.r.lines] == [*HALVES]
+
+    # 목표값과 같아 확인을 요청한 정원도 그대로 둔다
+    room = ("정원 40명 강의실을 예약함", "안내문을 새로 만듦")
+    s, _ = analyzed(TRAINING, room, answer(
+        item(1, "정원 40명 강의실을 예약했습니다."), item(2, "안내문을 새로 만들었습니다."), actuals=[actual(1, "40", "명", "40명")],
+    ))  # fmt: skip
+    assert card(s)["actual_guessed"] and card(s)["actual"] == "40"
+    s.run(FIRST, "actual", "28")
+    assert [line.text for line in s.r.lines] == [*room] and "정원 40명" in written(s) and judged(s)[1] == "미달"
 
 
 def test_typed_actual_leaves_with_its_line():
@@ -611,6 +623,13 @@ def test_actual_in_another_unit_is_explained():
     assert card(s)["actual_hint"] == "" and card(s)["outcome"] == "이룸"
 
 
+def test_goal_without_a_unit_has_no_unit_hint():
+    """단위 칸이 빈 목표에서 실적을 지워도 카드가 나온다."""
+    s, _ = analyzed(TRAINING | {"unit": ""}, MISSED_LINES, MISSED_ANSWER)
+    s.run(FIRST, "actual", "")
+    assert (card(s)["actual"], card(s)["actual_hint"]) == ("", "")
+
+
 @pytest.mark.parametrize("change", [{"unit": "시간"}, {"kind": "늘린 양"}])
 @pytest.mark.parametrize("typed", ["31", "28"])
 def test_unit_change_drops_the_typed_actual(change, typed):
@@ -700,7 +719,8 @@ def test_card_notes():
     s, _ = analyzed(TRAINING, [line, MISSED_LINES[1]], first, first)
     if card(s)["actual_guessed"]:
         s.run(FIRST, "actual", "28")
-    assert card(s)["notes"] == ["메모에는 목표가 30명으로 적혀 있습니다", CLAIMED]
+    only_new = "메모에는 목표가 30명으로 적혀 있습니다. 초안에는 고친 목표만 썼습니다"
+    assert card(s)["notes"] == [only_new, CLAIMED] and "30명" not in written(s)
     # 목록의 목표와 같거나 단위가 다른 목표는 알리지 않는다
     s, _ = analyzed(TRAINING, ["신입 교육 목표 40명 중 28명 참여", "목표 3회 강의를 진행함"], first, first)
     assert card(s)["notes"] == []

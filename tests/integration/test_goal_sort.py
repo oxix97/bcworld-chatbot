@@ -338,7 +338,7 @@ def test_reading_the_actual_follows_its_line():
     s, _ = live(
         places((1, 1), (2, 1)),
         analysis("안내문을 고쳤습니다.", "교육에 28명이 참여했습니다.", actuals=[
-            {"number": 2, "value": "28", "unit": "명", "kind": "도달할 값", "quote": "28명"},
+            {"number": 2, "value": "28", "unit": "명", "kind": "도달할 값", "of": "이룬 값", "quote": "28명"},
         ]),
     )
     with_goals(s, *goals)
