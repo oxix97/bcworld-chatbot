@@ -994,6 +994,10 @@ class ReviewService:
         줄이 바뀌면 앞의 정리를 지우므로 남길 것도 없습니다. 정정하는 답이면 앞의 근거가 틀렸을 수 있어 남기지 않습니다."""
         if not (before.analysis and x.analysis) or _CORRECTING.search(heard):
             return
+        teams = {item.number for item in goal_items.used(before) if item.team_action}
+        if any(item.team_action and item.number not in teams for item in goal_items.used(x)):
+            # 새 답으로 다른 팀이 한 일이 된 줄이 있으면 앞의 근거도 틀렸을 수 있습니다.
+            return
         facts = self._written(x.model_copy(update={"contribution": before.contribution}))
         notes = x.analysis.competencies
         for key, note in before.analysis.competencies.items():
