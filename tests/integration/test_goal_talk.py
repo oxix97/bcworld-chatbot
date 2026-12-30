@@ -170,8 +170,19 @@ def test_old_target_in_the_name_is_not_an_actual():
     for key in (FIRST, SHARING):
         s.run(key, "revise", "다듬어 주세요")
         assert "교육에 40명이 참여했습니다." not in on_screen(s)
+
+
+def test_number_in_the_name_stays_in_the_users_edit():
+    """이름에는 목표값이 아닌 수도 있다. 직접 고친 글은 목표값 칸의 수만 막는다."""
+    shops = {"text": "2개 지역 신규 매장 10개 이상", "name": "2개 지역 신규 매장", "target": "10",
+             "unit": "개", "direction": "이상", "kind": "도달할 값"}
+    s = ReviewService()
+    placed(s, [shops], [["신규 매장 12개를 열었음", "안내문을 작성함"]])
+    s.run(FIRST, "analyze")
+    s.run(FIRST, "edit", "2개 지역에 매장을 열었습니다.")
+    assert "2개 지역에 매장을 열었습니다." in on_screen(s)
     with pytest.raises(ValueError, match="목표값을 실적처럼 적었습니다"):
-        s.run(FIRST, "edit", f"{GUIDE} 교육에 40명이 참여했습니다.")
+        s.run(FIRST, "edit", "매장 10개를 열었습니다.")
 
 
 def test_verdict_words_need_the_same_word_from_the_user():
