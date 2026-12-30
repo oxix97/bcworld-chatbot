@@ -962,6 +962,7 @@ class ReviewService:
             if self.ai.uses_user_text:
                 told = self._told(before, heard)
                 goal_items.use_user_words(before, x, told, downward=self.downward)
+                self._keep_competencies(before, x, heard)
             goal_items.drop_claims(x)
         if x.memo_units:
             self._clear_unusable(before, x, heard)
@@ -986,6 +987,19 @@ class ReviewService:
         if x.memo_units and has_performance_evidence(x):
             # 초안에 쓸 수 없는 답도 다시 쓰게 하려고 미리 만들어 봅니다.
             self._performance_draft(x)
+
+    def _keep_competencies(self, before: Experience, x: Experience, heard: str) -> None:
+        """새 답만 더한 분석에서 AI가 빠뜨린 역량은 앞에서 찾은 근거를 남깁니다(#306).
+
+        줄이 바뀌면 앞의 정리를 지우므로 남길 것도 없습니다. 정정하는 답이면 앞의 근거가 틀렸을 수 있어 남기지 않습니다."""
+        if not (before.analysis and x.analysis) or _CORRECTING.search(heard):
+            return
+        facts = self._written(x.model_copy(update={"contribution": before.contribution}))
+        notes = x.analysis.competencies
+        for key, note in before.analysis.competencies.items():
+            missing = key not in notes or not notes[key].reason
+            if missing and all(self._is_grounded(x, t, facts) for t in (note.reason, note.comment)):
+                notes[key] = note.model_copy()
 
     def _told(self, x: Experience, heard: str) -> dict[str, str]:
         """{물은 칸: 그 질문에 바로 이어 적은 답}입니다. heard는 아직 대화에 없는 이번 답입니다."""
@@ -1022,14 +1036,20 @@ class ReviewService:
     def _clear_unusable(self, before: Experience, x: Experience, heard: str) -> None:
         """없어도 초안을 쓸 수 있는 칸이 근거와 맞지 않으면 다시 묻지 않고 그 칸만 비웁니다(#289).
 
-        미달의 원인·대응·계획은 앞서 확인한 내용이 있으면 되돌리고, 없으면 질문이 다시 묻습니다.
+        미달의 원인·대응·계획과 카드의 상황·기여는 앞서 확인한 내용이 있으면 되돌리고, 없으면 질문이 다시 묻습니다.
         정정하는 답이면 앞의 내용이 틀렸을 수 있으므로 되돌리지 않습니다.
         AI 제목은 목표 이름이 있으면 쓰지 않습니다."""
+        names = ["cause", "response", "plan"]
+        source = goal_items.source_of(x, x.short_number)
+        if x.goal_id:
+            # 카드의 이유는 판정과 관계없이 모든 줄에서 읽습니다. AI가 이번에 채운 기여는 근거가 아닙니다(#306).
+            names += ["situation", "contribution"]
+            source = self._written(x.model_copy(update={"contribution": before.contribution}))
+            if x.analysis and not self._is_grounded(x, x.analysis.feedback, source):
+                x.analysis.feedback = ""
         if x.goal_id or questions.is_shortfall(x):
-            # 카드의 이유는 판정과 관계없이 모든 줄에서 읽습니다(#306).
-            source = self._written(x) if x.goal_id else goal_items.source_of(x, x.short_number)
             fixing = _CORRECTING.search(heard)
-            for name in ("cause", "response", "plan"):
+            for name in names:
                 if not self._is_grounded(x, getattr(x, name), source):
                     known = "" if fixing else getattr(before, name)
                     kept = known if self._is_grounded(x, known, source) else ""
