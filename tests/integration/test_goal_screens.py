@@ -75,6 +75,27 @@ def test_goal_styles_do_not_touch_current_screens():
             assert all(part.strip().startswith(".goal-") for part in selector.split(","))
 
 
+def named_colors() -> tuple[dict[str, str], str]:
+    """이름을 붙인 색과, 이름을 정한 곳을 뺀 goal.css입니다."""
+    shared = (WEB / "style.css").read_text(encoding="utf-8").split("\nbody {", 1)[1].split("}", 1)[0]
+    before, rest = (WEB / "goal" / "goal.css").read_text(encoding="utf-8").split(".goal-app {", 1)
+    own, after = rest.split("}", 1)
+    return dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6});", shared + own)), before + after
+
+
+def test_goal_styles_use_named_colors():
+    # 같은 색을 여러 곳에 적으면 하나를 바꿀 때 다른 곳이 어긋납니다.
+    _, css = named_colors()
+    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", re.sub(r"\(#\d+\)", "", css))
+
+
+def test_design_doc_lists_the_same_colors():
+    doc = (WEB.parents[1] / "DESIGN.md").read_text(encoding="utf-8")
+    listed = dict(re.findall(r'^  ([\w-]+): "(#[0-9a-f]{6})"$', doc.split("---", 2)[1], re.MULTILINE))
+    colors, _ = named_colors()
+    assert listed == colors
+
+
 def test_goal_screens_know_the_kept_answer_reply():
     # 화면은 이 말로 시작하는 답을 보고 반영하지 못한 답을 알립니다.
     model = (WEB / "goal" / "model.ts").read_text(encoding="utf-8")
@@ -86,6 +107,24 @@ def test_goal_messages_stay_on_screen():
     css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
     rule = css.split(".goal-messages {", 1)[1].split("}", 1)[0]
     assert "position: sticky" in rule
+
+
+def test_goal_bars_let_go_on_short_screens():
+    # 400%로 확대하면 높이가 256px 남짓이라, 막대를 모두 붙이면 글이 보이지 않습니다.
+    css = (WEB / "goal" / "goal.css").read_text(encoding="utf-8")
+    # 좁은 화면에서 버튼 막대를 붙이는 규칙보다 뒤에 있어야 이깁니다.
+    narrow, short = css.split("@media (max-height: 480px) {", 1)
+    assert "@media (max-width: 640px) {" in narrow
+    assert ".goal-steps,\n  .goal-actions {\n    position: static;" in short
+    # 안내는 화면 아래에서 누른 버튼의 까닭이라 계속 붙어 있습니다.
+    assert "top: 0;" in short.split(".goal-messages {", 1)[1].split("}", 1)[0]
+
+
+def test_goal_notice_can_be_closed_except_expiry():
+    app = " ".join((WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8").split())
+    button = app.split("{told && !expired && ( <button", 1)[1].split("</button>", 1)[0]
+    assert "onClick={clear}" in button
+    assert 'aria-label="안내 닫기"' in button
 
 
 def test_goal_app_keeps_expiry_notice_and_rescued_text():
