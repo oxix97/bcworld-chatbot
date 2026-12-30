@@ -772,7 +772,7 @@ def test_goal_changed_to_the_actual_is_asked():
     assert shown_card(s)["actual_guessed"] and judged(s)[1] == ""
 
 
-@pytest.mark.parametrize("of", ["목표나 계획", "대상이나 정원", "다른 기간"])
+@pytest.mark.parametrize("of", ["목표나 계획", "대상이나 정원", "다른 기간", "다른 사람이나 팀"])
 def test_actual_of_something_else_is_asked(of):
     line = "안내 메일을 52명에게 보냄"
     other = actual(1, "52", "명", "52명", of=of)
@@ -785,6 +785,21 @@ def test_actual_of_something_else_is_asked(of):
     s, _ = cards([TRAINING], [[line, MISSED_LINES[0]]], answer(*items, actuals=[other, actual(2, "28", "명", "28명")]))
     s.run(FIRST, "analyze")
     assert not shown_card(s)["actual_guessed"] and judged(s)[:2] == ("28", "미달") and shown_card(s)["choices"] == []
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_result_of_another_team_is_asked(stage):
+    """다른 팀이 이룬 수로 이룸이라고 판정하지 않는다."""
+    contracts = {"text": "신규 계약 30건 이상", "name": "신규 계약", "target": "30", "unit": "건"}
+    s, sent = staged(stage, False, answer(
+        item(1, team_action="다른 팀이 31건을 계약했습니다."), item(2, GUIDE), actuals=[actual(1, "31", "건", "31건", of="다른 사람이나 팀")],
+    ))  # fmt: skip
+    placed(s, [contracts], [("다른 팀이 31건을 계약함", "안내문을 새로 만듦")])
+    s.run(FIRST, "analyze")
+    assert shown_card(s)["actual_guessed"] and judged(s)[:2] == ("31", "")
+    assert results_in(written(s)) == []
+    # 고를 말과 그 뜻을 함께 보낸다
+    assert "'다른 사람이나 팀'" in sent[0][1]
 
 
 def test_unfinished_line_is_asked():
