@@ -7,7 +7,9 @@ from ..ai.schemas import Draft
 from ..ai.titles import ACTOR_PREFIX, ROLE_MODIFIER
 from .questions import is_shortfall, shortfall_values
 from .writing import (
+    ends_with_memo_verb,
     formal,
+    memo_will,
     observed_own_sentences,
     observed_sentences,
     polite_sentence,
@@ -106,7 +108,11 @@ def polite(sentence: str) -> str:
 
 def plan_sentence(sentence: str) -> str:
     """아직 하지 않은 계획을 완료형이 아닌 '~하겠습니다.'로 씁니다."""
-    text = polite(_PLAN_MEMO.sub(lambda m: f"{m[1] or '없애'}겠습니다.", sentence.strip()))
+    text = _PLAN_MEMO.sub(lambda m: f"{m[1] or '없애'}겠습니다.", sentence.strip())
+    core = text.rstrip(".")
+    if ends_with_memo_verb(core):
+        text = memo_will(core)
+    text = polite(text)
     return _PLAN_PAST.sub("하겠습니다.", text) if text else ""
 
 

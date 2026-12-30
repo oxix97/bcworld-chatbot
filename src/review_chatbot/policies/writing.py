@@ -29,6 +29,69 @@ def _keeps_ham(text, end):
     return not _OBJECT.search(text, start, end - len(word))
 
 
+# 메모에 명사형으로 끝맺은 동사입니다('만듦'·'줄임', #323). '지침'·'담당자임'처럼 명사이거나 상태인 말까지 바꾸면
+# 틀린 말이 되므로 확실한 동사만 적습니다. 여기 없는 말은 적은 그대로 둡니다.
+_RIEUL_MIEUM = "".join(map(chr, range(0xAC00 + 10, 0xD7A4, 28)))
+_MEMO_VERB = re.compile(
+    rf"(?:(?![삶앎])[{_RIEUL_MIEUM}]|줄임|높임|기울임|들임|덧붙임|선보임|벌임"
+    r"|마침|펼침|합침|미침|거침|끼침|놓침|그침|(?<!반)올림|늘림|돌림|열림|걸림|풀림"
+    r"|맡김|옮김|넘김|남김|당김|숨김|생김|챙김|매김|시킴|지킴|밝힘|넓힘|좁힘|익힘|잡힘"
+    r"|냄|끝남|[어아타러]남|[아어여해라러려워커춰뤄켜져]짐"
+    r"|(?<!줄)바꿈|가꿈|거둠|세움|채움|키움|비움|지움|메움|낮춤|갖춤|늦춤|멈춤"
+    r"|[아어여해려와]\s?줌|(?<!말)씀|(?:다녀|돌아|가져|나)옴|이어감|(?:살펴|알아|찾아|돌아|지켜)봄"
+    r"|얻음|읽음|맺음|쌓음|놓음|뽑음|닦음|겪음|넣음|담음|끊음)$"
+)
+# 명사로도 쓰는 말은 같은 문장 앞에 목적어가 있을 때만 동사로 봅니다('일정을 알림'과 '일정 알림').
+_MEMO_VERB_OR_NOUN = re.compile(
+    r"(?:알림|내림|살림|드림|버림|고침|가르침|붙임|나눔|배움|맞춤|묶음|엮음|들음|물음|잡음|이음|지음)$"
+)
+# 과거형을 만들 때 'ㅁ' 앞의 모음이 줄어드는 꼴입니다(ㅣ→ㅕ, ㅜ→ㅝ, ㅗ→ㅘ, ㅡ→ㅓ).
+_CONTRACTED = {20: 6, 13: 14, 8: 9, 18: 4}
+# 목표나 계획을 적은 문장은 이룬 일처럼 바꾸지 않습니다.
+_NOT_DONE = re.compile(r"목표|다음(?:에는|엔|\s*(?:분기|달|번|해))|앞으로|내년|향후")
+_SENTENCE_GAP = re.compile(r"((?<=[.!?])\s+|\n)")
+# '들음'·'물음'의 '겠' 앞 꼴입니다.
+_BEFORE_WILL = {"들": "듣", "물": "묻", "지": "짓", "이": "잇"}
+
+
+def ends_with_memo_verb(sentence):
+    """'만듦'·'줄임'처럼 명사형 동사로 끝난 문장이면 참입니다. 끝의 마침표는 떼고 넣습니다."""
+    return bool(
+        _MEMO_VERB.search(sentence)
+        or (_MEMO_VERB_OR_NOUN.search(sentence) and _OBJECT.search(sentence))
+    )
+
+
+def _memo_past(text):
+    """명사형 동사로 끝난 글을 과거형으로 끝맺습니다('만듦'→'만들었습니다', '줄임'→'줄였습니다')."""
+    stem = text.removesuffix("음")
+    code = ord(stem[-1]) - 0xAC00
+    vowel, coda = code // 28 % 21, code % 28
+    if stem == text:
+        if coda == 16:
+            # 받침 ㅁ을 ㅆ으로 바꿉니다.
+            code += (_CONTRACTED.get(vowel, vowel) - vowel) * 28 + 4
+            return f"{stem[:-1]}{chr(0xAC00 + code)}습니다"
+        # 받침 ㄻ은 ㄹ만 남깁니다.
+        code -= 2
+    return f"{stem[:-1]}{chr(0xAC00 + code)}{'았' if vowel in (0, 8) else '었'}습니다"
+
+
+def memo_will(text):
+    """명사형 동사로 끝난 글을 계획으로 끝맺습니다('앞당김'→'앞당기겠습니다', '만듦'→'만들겠습니다')."""
+    head, last = text[:-1], text[-1]
+    if last == "음":
+        return f"{head[:-1]}{_BEFORE_WILL.get(head[-1], head[-1])}겠습니다"
+    coda = (ord(last) - 0xAC00) % 28
+    return f"{head}{chr(ord(last) - (2 if coda == 10 else coda))}겠습니다"
+
+
+def _close_memo(sentence):
+    s = sentence.removesuffix(".")
+    done = ends_with_memo_verb(s) and not _NOT_DONE.search(s)
+    return f"{_memo_past(s)}." if done else sentence
+
+
 def formal(text):
     endings = {
         "하였습니다": "했습니다",
@@ -44,14 +107,13 @@ def formal(text):
         "만들었어요": "만들었습니다",
         "맡았어요": "맡았습니다",
         "졌어요": "졌습니다",
-        # '줄임'은 감소 근거(safety.OBSERVED_REDUCTION)로 인정하지만 문장 끝은 적은 그대로 둡니다.
         "찾음": "찾았습니다",
         "받음": "받았습니다",
         "맡음": "맡았습니다",
         "막음": "막았습니다",
         "없앰": "없앴습니다",
     }
-    text = text.strip()
+    text = "".join(map(_close_memo, _SENTENCE_GAP.split(text.strip())))
 
     def replace(m):
         if m[1] == "함" and _keeps_ham(text, m.end(1)):
