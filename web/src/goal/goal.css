@@ -3,6 +3,13 @@
   min-height: 100dvh;
   background: var(--soft);
 }
+/* 빈 알림 상자가 버튼 사이의 간격을 차지하지 않게 합니다. */
+.goal-live:empty {
+  position: absolute;
+}
+.goal-skill-act .goal-copied {
+  font-size: 13px;
+}
 .goal-loading {
   padding: 24px;
 }
@@ -16,7 +23,7 @@
 }
 .goal-track {
   display: flex;
-  max-width: 760px;
+  max-width: 712px;
   margin: 0 auto;
   padding: 0;
   list-style: none;
@@ -186,7 +193,7 @@
   padding: 11px 14px;
   border: 0;
   background: none;
-  color: #475569;
+  color: var(--blue);
 }
 .goal-group,
 .goal-ask,
@@ -237,7 +244,6 @@
 }
 .goal-guess .goal-plain {
   padding: 2px 8px;
-  color: var(--blue);
 }
 .goal-read .goal-form,
 .goal-read .goal-guess {
@@ -270,6 +276,7 @@
 .goal-move {
   width: 112px;
   padding: 5px 8px;
+  border-color: #7c879a;
 }
 .goal-line-form {
   padding: 8px 0;
@@ -313,7 +320,7 @@
   width: 100%;
   margin-top: 6px;
   padding: 10px 12px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid #7c879a;
   border-radius: 8px;
   background: white;
   resize: vertical;
@@ -321,6 +328,9 @@
 .goal-input:focus {
   border-color: var(--blue);
   outline: 1px solid var(--blue);
+}
+.goal-input[aria-invalid] {
+  border-color: #9a3412;
 }
 .goal-form {
   display: grid;
@@ -339,6 +349,7 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: center;
   gap: 4px;
   margin-top: 8px;
 }
@@ -352,7 +363,7 @@
   color: #9a3412;
 }
 .goal-review-note {
-  margin: 16px 0 -16px;
+  margin: 16px 0;
   text-align: right;
 }
 .goal-guide {
@@ -368,7 +379,6 @@
 .goal-card-head {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
@@ -377,7 +387,14 @@
 .goal-options {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+.goal-tabs {
+  margin-left: auto;
+}
+.goal-options .goal-hint {
+  margin: 0 4px 0 0;
 }
 .goal-tab,
 .goal-option {
@@ -444,6 +461,8 @@
 }
 .goal-written {
   margin: 0 0 16px;
+  color: #11182a;
+  font-size: 15px;
   line-height: 1.7;
   white-space: pre-line;
 }
@@ -495,6 +514,7 @@
 }
 .goal-state {
   color: #475569;
+  font-size: 13px;
 }
 .goal-state.goal-warning {
   color: #9a3412;
@@ -536,8 +556,21 @@
 }
 .goal-title + .goal-alert,
 .goal-text + .goal-alert,
-.goal-hint + .goal-alert {
+.goal-hint + .goal-alert,
+.goal-text + .goal-entry {
   margin-top: 16px;
+}
+/* 초점을 옮겨 둔 제목입니다. 상자로 두르면 입력칸처럼 보입니다. */
+.goal-title:focus,
+.goal-skill-name:focus,
+.goal-goal-name:focus {
+  outline: none;
+}
+.goal-title:focus-visible,
+.goal-skill-name:focus-visible,
+.goal-goal-name:focus-visible {
+  text-decoration: underline 2px var(--blue);
+  text-underline-offset: 5px;
 }
 .goal-step-button:focus-visible,
 .goal-tab:focus-visible,
@@ -579,9 +612,35 @@
     border-top: 1px solid var(--line);
     border-radius: 0 0 12px 12px;
     background: white;
+    flex-wrap: wrap;
   }
-  .goal-primary {
-    flex: 1;
+  .goal-actions .goal-hint,
+  .goal-actions .goal-copied {
+    flex-basis: 100%;
+  }
+  .goal-actions .goal-second,
+  .goal-actions .goal-primary {
+    flex: 1 0 auto;
+    min-height: 44px;
+  }
+  /* 손가락으로 누를 수 있게 키웁니다. */
+  .goal-app .goal-plain,
+  .goal-app .goal-second,
+  .goal-app .goal-primary,
+  .goal-tab,
+  .goal-option,
+  .goal-move {
+    min-height: 44px;
+  }
+  .goal-tab,
+  .goal-option {
+    border-radius: 22px;
+  }
+  .goal-tabs {
+    flex-basis: 100%;
+  }
+  .goal-summary {
+    padding: 12px 0;
   }
   .goal-line {
     flex-direction: column;

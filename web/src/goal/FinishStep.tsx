@@ -8,6 +8,7 @@ import {
   FixButtons,
   GRADE_NOTE_ID,
   GradeSelect,
+  GradeText,
   isUnsaved,
   NOT_FAILED,
   ProposalHint,
@@ -18,6 +19,7 @@ import {
   type EntryDraft,
 } from "./EntryParts";
 import type { Send } from "./GoalsStep";
+import { Live } from "./Live";
 import {
   anyConfirmed,
   canSummarize,
@@ -121,6 +123,7 @@ export function FinishStep({
         const item = entries[key];
         const state = cardState(data, key, NOT_FAILED);
         const text = entryText(data, key);
+        const goLabel = works.includes(key) ? "성과로 가기" : "역량으로 가기";
         return (
           <article className="goal-entry" key={key}>
             <div className="goal-skill-head">
@@ -128,19 +131,25 @@ export function FinishStep({
                 {key}
               </h2>
               <StateBadge state={state} />
+              {key !== OVERALL && item.body && state !== "skipped" && (
+                <GradeText data={data} entryKey={key} />
+              )}
               <span className="goal-skill-act">
-                {tried(key, text) && copied.ok && (
-                  <small className="goal-copied" role="status">
-                    복사했습니다.
-                  </small>
-                )}
+                <Live className="goal-copied">
+                  {tried(key, text) &&
+                    copied.ok &&
+                    (isSettled(item)
+                      ? "복사했습니다."
+                      : "아직 확정하지 않은 글을 복사했습니다.")}
+                </Live>
                 {key !== OVERALL && (state === "skipped" || !isSettled(item)) && (
                   <button
                     className="goal-second"
+                    aria-label={`${goLabel}: ${key}`}
                     disabled={busy}
                     onClick={() => onGo(key)}
                   >
-                    {works.includes(key) ? "성과로 가기" : "역량으로 가기"}
+                    {goLabel}
                   </button>
                 )}
                 {item.body && state !== "skipped" && (
@@ -202,6 +211,7 @@ export function FinishStep({
                     <div className="goal-tools">
                       {!stale && (
                         <FixButtons
+                          name={OVERALL}
                           item={overall}
                           draft={draft}
                           tools={tools}
@@ -240,12 +250,10 @@ export function FinishStep({
       })}
       {tried("", all) && !copied.ok && <CopyFallback text={all} rows={10} />}
       <div className="goal-actions">
-        {tried("", all) && copied.ok && (
-          <span className="goal-copied" role="status">
-            {copyNotice(data)}
-          </span>
-        )}
-        {unsaved && primary.act !== "copy" && <UnsentHint />}
+        <Live className="goal-copied">
+          {tried("", all) && copied.ok && copyNotice(data)}
+        </Live>
+        <UnsentHint show={unsaved && !busy && primary.act !== "copy"} />
         {primary.act === "confirm" && <ProposalHint show={Boolean(overall.proposal)} />}
         {primary.act !== "copy" && (
           <button

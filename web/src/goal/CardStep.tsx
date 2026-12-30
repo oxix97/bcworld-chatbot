@@ -10,12 +10,14 @@ import {
   MARKS,
   ProposalHint,
   QuestionBox,
+  StateBadge,
   UnsentHint,
   useFixing,
   type ChangeDraft,
   type Chips,
   type EntryDraft,
 } from "./EntryParts";
+import { focusIn } from "./keepFocus";
 import { GoalForm, GoalGuess, PasteField, type Refuse, type Send } from "./GoalsStep";
 import {
   actualGuessText,
@@ -35,6 +37,7 @@ import {
   nextCard,
   OFF_GOAL,
   questionText,
+  refusedField,
   SELF_STAGE,
   stageOf,
 } from "./model";
@@ -74,6 +77,8 @@ export function CardStep({
 }) {
   const [fixing, fix] = useFixing(draft);
   const [typing, type] = useState(false);
+  // 서버가 거절한 실적입니다. 까닭은 화면 위에 나옵니다.
+  const [badActual, refuseActual] = useState(false);
 
   const { entries, goals = [] } = data.review;
   const item = entries[cardKey];
@@ -115,12 +120,15 @@ export function CardStep({
   // 물을 것도 초안도 없으면 직접 적거나 이번에는 적지 않아야 카드가 끝납니다.
   const blank =
     answering && !item.body && !editing && !asking && !askActual && !stuck;
-  const unsaved = isUnsaved(data, cardKey, draft);
+  // 적지 않기로 한 카드처럼 칸이 보이지 않으면, 풀 수 없으므로 남은 글로 막지 않습니다.
+  const unsaved = hasContent && isUnsaved(data, cardKey, draft);
+  const showsRead = hasContent && !analyzing;
+  const showsActual = showsRead && Boolean(goal?.target) && !noWork;
   // 빈 카드에 적던 한 일입니다. 그사이 다른 줄이 생기면 적던 칸이 없어집니다.
   const leftWork = state !== "empty" && Boolean(draft.work?.trim());
   const dirty =
     unsaved ||
-    draft.actual !== undefined ||
+    (showsActual && draft.actual !== undefined) ||
     Object.keys(draft.goal ?? {}).length > 0 ||
     leftWork ||
     (asking && typed);
@@ -137,7 +145,8 @@ export function CardStep({
   function primaryButton() {
     if (state === "empty")
       return { label: "한 일 정리하기", disabled: badWork, act: addWork };
-    if (settled) return { label: onward, disabled: unsaved, act: onNext };
+    if (settled)
+      return { label: onward, disabled: state === "done" && dirty, act: onNext };
     if (state === "failed" && !editing)
       return { label: "다시 시도", disabled: false, act: onRetry };
     return {
@@ -148,7 +157,6 @@ export function CardStep({
   }
   const primary = primaryButton();
 
-  const showsRead = hasContent && !analyzing;
   const actualGuess = actualGuessText(card);
   const unconfirmed = isUnconfirmed(data, cardKey);
   const showActualInput =
@@ -164,20 +172,20 @@ export function CardStep({
         <span className="goal-hint">
           성과 {keys.indexOf(cardKey) + 1}/{keys.length}
         </span>
+        <StateBadge state={state} />
         <div className="goal-tabs" role="group" aria-label="목표 고르기">
           {keys.map((key, index) => {
             const { mark, label } = MARKS[cardState(data, key, failed)];
-            const name =
-              data.cards![key].goal_id === OFF_GOAL
-                ? "목표 외"
-                : `목표 ${index + 1}`;
+            const { goal_id } = data.cards![key];
+            const name = goal_id === OFF_GOAL ? "목표 외" : `목표 ${index + 1}`;
+            const about = goals.find(({ id }) => id === goal_id)?.name ?? "업무";
             return (
               <button
                 key={key}
                 className="goal-tab"
                 aria-current={key === cardKey ? "true" : undefined}
-                aria-label={`${name}, ${label}`}
-                title={label}
+                aria-label={`${name} ${about}, ${label}`}
+                title={`${about}, ${label}`}
                 onClick={() => onOpen(key)}
               >
                 {name} <span aria-hidden="true">{mark}</span>
@@ -220,13 +228,27 @@ export function CardStep({
           )}
         </div>
       )}
-      {showsRead && goal?.target && !noWork && (
+      {showsActual && (
         <form
           className={askActual ? "goal-actual goal-actual-ask" : "goal-actual"}
+          role="group"
+          aria-label="실적"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!paused && draft.actual !== undefined)
-              void tools.submit("actual", { op: "actual", text: actual.trim() });
+            if (paused || draft.actual === undefined) return;
+            const form = event.currentTarget;
+            void tools.submit(
+              "actual",
+              { op: "actual", text: actual.trim() },
+              undefined,
+              (reason) => {
+                if (refusedField(reason) === "actual") {
+                  refuseActual(true);
+                  focusIn(form, "input");
+                }
+                return false;
+              },
+            );
           }}
         >
           <b className="goal-target-name">실적</b>
@@ -251,19 +273,21 @@ export function CardStep({
               <input
                 className="goal-input goal-number"
                 aria-label="실적 고치기"
+                aria-invalid={(badActual && draft.actual !== undefined) || undefined}
                 autoFocus={typing}
                 inputMode="decimal"
                 readOnly={paused}
                 maxLength={20}
                 value={actual}
-                onChange={(event) =>
+                onChange={(event) => {
+                  refuseActual(false);
                   tools.write({
                     actual:
                       event.target.value === card.actual
                         ? undefined
                         : event.target.value,
-                  })
-                }
+                  });
+                }}
               />
               {card.unit}
             </>
@@ -476,6 +500,7 @@ export function CardStep({
           draft={draft}
           tools={tools}
           paused={paused}
+          main
           onSkip={
             conflict || !currentQuestion(item)
               ? undefined
@@ -514,6 +539,7 @@ export function CardStep({
             data={data}
             entryKey={cardKey}
             label={commentLabel(data)}
+            as="h2"
             draft={draft}
             tools={tools}
             expired={expired}
@@ -524,6 +550,7 @@ export function CardStep({
           <div className="goal-row">
             {state !== "failed" && (
               <FixButtons
+                name={cardKey}
                 item={item}
                 draft={draft}
                 tools={tools}
@@ -572,10 +599,10 @@ export function CardStep({
       )}
 
       <div className="goal-actions">
-        {dirty && <UnsentHint />}
+        <UnsentHint show={dirty && !busy} />
         <ProposalHint show={Boolean(item.proposal)} />
         <button
-          className="goal-primary"
+          className={asking ? "goal-second" : "goal-primary"}
           disabled={primary.disabled || (paused && primary.act !== onNext)}
           onClick={primary.act}
         >
