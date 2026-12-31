@@ -5,6 +5,7 @@ import {
   SessionExpired,
   type Data,
 } from "../api";
+import { ResponseTime } from "../responseTime";
 import { CardStep } from "./CardStep";
 import { chips } from "./chips";
 import { CompetencyStep } from "./CompetencyStep";
@@ -511,6 +512,11 @@ export function GoalApp() {
             }}
             send={send}
           />
+        )}
+        {data.provider !== "mock" && (
+          <div className="goal-time">
+            <ResponseTime />
+          </div>
         )}
       </main>
     </div>

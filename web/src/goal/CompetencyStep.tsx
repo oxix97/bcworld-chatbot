@@ -338,6 +338,11 @@ export function CompetencyStep({
       {found > 0 && (
         <p className="goal-text">{found}개는 성과에서 근거를 찾았습니다.</p>
       )}
+      {stageOf(data) === SELF_STAGE && (
+        <p className="goal-text">
+          {`실제 사내 평가에서는 ${names.length}개를 모두 적습니다. 여기서는 도움이 필요한 역량만 골라 적어도 됩니다.`}
+        </p>
+      )}
       <small id={GRADE_NOTE_ID} className="goal-hint">
         {gradeNote(stageOf(data))}
       </small>

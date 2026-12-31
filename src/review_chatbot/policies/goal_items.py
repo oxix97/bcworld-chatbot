@@ -59,6 +59,7 @@ _NOT_VALUE = re.compile(
     r"|[A-Za-z]+\d+[A-Za-z\d]*"
 )
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_MONTH_HEAD = re.compile(r"((?:1[0-2]|[1-9])월|[1-4]분기)((?:에|의)?\s+(?!\d).+)")
 _CIRCLED = re.compile(r"[①-⓿]")
 # 가린 값에는 단위나 조사가 바로 붙습니다. '[홍보]안내문'은 이름표입니다.
 _VALUE_NAME = re.compile(r"\[\s*(?:[A-Za-z○*]{1,3}|숫자|수치|수량|금액|비율)\s*\]")
@@ -922,10 +923,24 @@ def drops_old_goal(x: Experience) -> bool:
     )
 
 
+def _join_months(comments: list[str]) -> list[str]:
+    """'1월 표를 작성했습니다.', '2월 표를 작성했습니다.'처럼 달만 다른 문장을 한 문장으로 씁니다(#319).
+
+    수치가 있으면 합친 것인지 달마다인지 알 수 없어 그대로 둡니다."""
+    months: dict[str, list[str]] = {}
+    for comment in comments:
+        head = _MONTH_HEAD.fullmatch(comment)
+        if head and not quantities(head[2]) and len(_sentences(comment)) == 1:
+            months.setdefault(head[2], []).append(head[1])
+        else:
+            months.setdefault(comment, []).append("")
+    return [", ".join(dict.fromkeys(found)) + rest for rest, found in months.items()]
+
+
 def _compose(x: Experience, texts: Texts, *, downward: bool = False) -> tuple[str, str]:
     """(주요 실적, 셀프 코멘트)입니다. 원문이 다르면 같은 실적 문장도 지우지 않습니다."""
     achievements = [a for a, _ in texts.values()]
-    comments = [c for _, c in texts.values()]
+    comments = _join_months([c for _, c in texts.values()])
     if x.goal_id:
         judged = shortfall.goal_actual_sentence(x)
         achievements = [judged, *(a for a in achievements if a != judged)]
