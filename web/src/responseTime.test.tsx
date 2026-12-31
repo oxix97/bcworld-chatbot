@@ -192,3 +192,10 @@ it("다른 탭의 새 리뷰로 누적값이 줄면 음수 대신 비운다", as
   await reply({ op: "chat", key: "성과 1" }, 3000, usage(2900, 1));
   expect(rows()).toEqual([["질문 답변 · 성과 1", "3.0초", "—", "—"]]);
 });
+
+it("새 화면의 목표 읽기와 한 일 나누기도 잰다", async () => {
+  await run("goals_read", 1000);
+  await run("sort", 2000);
+  expect(table()).toContain("목표 읽기</th>");
+  expect(table()).toContain("한 일 나누기</th>");
+});
