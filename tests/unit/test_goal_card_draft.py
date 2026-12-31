@@ -506,3 +506,42 @@ def test_old_goal_prompt_is_unchanged():
     digest = hashlib.sha256(prompts.EXTRACT_GOAL.encode()).hexdigest()
     assert digest == "7e7842f86a855dc3f8308b469b042d62164640c80485840f9b006e484d3d1147"
     assert prompts.EXTRACT_ITEMS in prompts.EXTRACT_GOAL and prompts.EXTRACT_ACTUALS not in prompts.EXTRACT_GOAL
+
+
+# 달마다 같은 일(#319)
+
+
+def monthly(*comments):
+    lines = [comment.removesuffix("했습니다.") + "함" for comment in comments]
+    return card(*lines, items=[item(n, comment) for n, comment in enumerate(comments, 1)], goal="")
+
+
+def test_same_work_in_several_months_is_one_sentence():
+    x = monthly(
+        "1월 재고 현황표를 작성했습니다.", "2월 재고 현황표를 작성했습니다.",
+        "창고 위치 코드를 정리했습니다.", "3월 재고 현황표를 작성했습니다.",
+    )  # fmt: skip
+    body = goal_items.draft(x).body
+    assert body == "1월, 2월, 3월 재고 현황표를 작성했습니다. 창고 위치 코드를 정리했습니다."
+    assert goal_items.problems(x) == []
+
+
+def test_quarters_keep_their_particle():
+    x = monthly("1분기에 안내문을 작성했습니다.", "2분기에 안내문을 작성했습니다.")
+    assert goal_items.draft(x).body == "1분기, 2분기에 안내문을 작성했습니다."
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [
+        ("1월 재고 현황표를 작성했습니다.", "2월 구매 현황표를 작성했습니다."),
+        # 수치가 있으면 합친 것인지 달마다인지 알 수 없습니다.
+        ("1월 신청서 40건을 점검했습니다.", "2월 신청서 40건을 점검했습니다."),
+        ("1월부터 3월까지 표를 작성했습니다.", "2월부터 3월까지 표를 작성했습니다."),
+        ("1월 표를 작성했습니다. 팀에 공유했습니다.", "2월 표를 작성했습니다. 팀에 공유했습니다."),
+    ],
+)
+def test_other_monthly_sentences_are_left_as_written(comments):
+    body = goal_items.draft(monthly(*comments)).body
+    assert "1월, 2월" not in body
+    assert "1월" in body and "2월" in body

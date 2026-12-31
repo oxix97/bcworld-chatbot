@@ -725,6 +725,18 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+/* 임시 응답 시간 표시(#309)입니다. */
+.goal-time {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.goal-time:empty {
+  display: none;
+}
 /* 크게 확대하면 화면이 낮아져 막대만으로 가득 찹니다. 누른 버튼의 까닭인 안내만 붙여 둡니다. */
 @media (max-height: 480px) {
   .goal-steps,

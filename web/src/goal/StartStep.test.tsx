@@ -52,3 +52,22 @@ it("세션이 만료되면 새로 시작만 누를 수 있다", () => {
   expect(html).toMatch(/<button[^>]*disabled[^>]*>시작하기/);
   expect(html).toMatch(/<button(?![^>]*disabled)[^>]*>새로 시작/);
 });
+
+// 팀원 검수 의견(2026-12-31)입니다. '평가 쓰기'는 직책자의 하향 평가로 읽힐 수 있습니다.
+it("쓰기를 고르는 이름은 팀원에게도 맞는 리뷰 쓰기다", () => {
+  const html = render(samples.empty);
+  expect(html).toContain("리뷰 쓰기");
+  expect(html).not.toContain("평가 쓰기");
+});
+
+it("가상 사례만 적는 것은 지금 시험 단계의 안내라고 알린다", () => {
+  const html = render(samples.empty);
+  expect(html).toContain("지금은 시험 단계라 가상 사례만 입력하세요.");
+  expect(html).toContain("글을 보관할 DB와 보안 환경이 아직 없습니다.");
+});
+
+it("한 컴퓨터를 함께 쓸 때 글을 지우는 방법을 알린다", () => {
+  expect(render(samples.empty)).toContain(
+    "한 컴퓨터를 함께 쓰면 앞사람이 쓰던 글이 보일 수 있습니다. 다 쓴 글은 복사한 뒤 새로 시작을 눌러 지우세요.",
+  );
+});

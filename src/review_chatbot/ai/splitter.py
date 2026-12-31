@@ -222,6 +222,12 @@ _COMPLETED_VERB_RE = re.compile(
 )
 _NON_WORK_TODO_RE = re.compile(r"(?:필요|예정|해야|할\s*것|할\s*일|확인\s*요망)[.]?$")
 _NON_WORK_MEAL_RE = re.compile(r"점심|저녁|식사|회식|간식")
+_DAY = r"(?:\d{1,2}[./]\s?\d{1,2}\.?|\d{1,2}월(?:\s?\d{1,2}일)?|\d{1,2}일)"
+# '7/10 연차', '- 7/17 팀 회식'처럼 휴가나 회식만 적은 줄입니다. '휴가 신청서를 확인함'은 업무입니다(#319).
+_DAY_OFF_RE = re.compile(
+    rf"(?:{_DAY}(?:\s*[~-]\s*{_DAY})?\s*)?(?:(?:오전|오후|여름|겨울|팀|부서)\s*)?"
+    r"(?:연차|월차|반차|휴가|병가|회식)(?:\s*(?:휴가|사용함?|다녀옴|참석함?))?\.?"
+)
 _SHORTFALL_PREFIX_RE = re.compile(r"^(.+?),\s*(.+)$", re.DOTALL)
 _TASK_ROLE_RE = re.compile(r"담당|맡았|책임")
 _FORBIDDEN_CLAIMS = ("정정 완료", "비용 절감", "단축", "총괄", "재발 방지 완료")
@@ -380,7 +386,7 @@ def _is_header(line: str, total_lines: int) -> bool:
 
 def _is_non_work(block: str) -> bool:
     stripped = block.strip()
-    if not stripped:
+    if not stripped or _DAY_OFF_RE.fullmatch(_BULLET_RE.sub("", stripped)):
         return True
     if _BULLET_RE.match(stripped) or ":" in stripped:
         return False

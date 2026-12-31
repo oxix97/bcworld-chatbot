@@ -1,5 +1,6 @@
 // 임시 기능(#309): 답변이 나오기까지 걸린 시간을 모델 이름 옆에 보입니다. 2027-01-11 주의 직원 테스트 전에 지웁니다.
-// 지울 곳: 이 파일과 responseTime.test.tsx, api.ts의 timed, main.tsx의 <ResponseTime />, style.css의 responseTime 묶음,
+// 지울 곳: 이 파일과 responseTime.test.tsx, api.ts의 timed, main.tsx와 goal/GoalApp.tsx의 <ResponseTime />,
+// style.css의 responseTime 묶음, goal.css의 .goal-time,
 // api.test.ts와 test_provider_ui.py의 확인, README의 개발 주소 설명
 import { useState, useSyncExternalStore } from "react";
 
@@ -7,12 +8,16 @@ import { useState, useSyncExternalStore } from "react";
 const LABELS: Record<string, string> = {
   chat: "질문 답변",
   import: "메모 정리",
+  goals_read: "목표 읽기",
+  sort: "한 일 나누기",
   analyze: "업무 분석",
   feedback: "AI 피드백",
   revise: "수정 요청",
   overall: "종합평가",
 };
 const MAX_ROWS = 10;
+// 항목 하나가 아니라 리뷰 전체를 다루는 명령입니다.
+const WHOLE = ["import", "goals_read", "sort", "overall"];
 type Usage = { elapsed_ms?: number; attempts?: number };
 type Timing = {
   name: string;
@@ -51,7 +56,7 @@ export async function timed<T>(
   const { op = "", key } = (body ?? {}) as { op?: string; key?: string };
   const label = LABELS[op];
   const timing: Timing = {
-    name: op === "import" || op === "overall" ? label : `${label} · ${key}`,
+    name: WHOLE.includes(op) ? label : `${label} · ${key}`,
     start: performance.now(),
   };
   let timer: ReturnType<typeof setInterval> | undefined;

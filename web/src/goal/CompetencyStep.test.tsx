@@ -129,3 +129,10 @@ it("버튼마다 어느 역량인지 이름에 들어 있다", () => {
   );
   expect(render(drafted)).toContain(`role="group" aria-label="${expert} 질문"`);
 });
+
+it("셀프 평가에서만 필요한 역량을 골라 적어도 된다고 알린다", () => {
+  const guide =
+    "실제 사내 평가에서는 7개를 모두 적습니다. 여기서는 도움이 필요한 역량만 골라 적어도 됩니다.";
+  expect(render(drafted)).toContain(guide);
+  expect(render({ ...drafted, stage: "하향 1차" })).not.toContain(guide);
+});
