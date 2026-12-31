@@ -224,7 +224,7 @@ export const defaultChoice = (data: Data, kept = false): StartChoice => ({
   role: roleOf(data),
   stage: stageOf(data),
 });
-// 한 일을 한 줄이라도 적었으면 언제나 평가 쓰기입니다.
+// 한 일을 한 줄이라도 적었으면 언제나 리뷰 쓰기입니다.
 export const isGoalsOnly = (data: Data, choice: StartChoice) =>
   choice.goalsOnly && !data.review.lines?.length;
 // 시작할 때 보낼 명령입니다. 서버는 직책자만 하향을, 셀프 평가에서만 팀원을 받습니다.

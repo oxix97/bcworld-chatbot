@@ -317,7 +317,7 @@ describe("목표와 한 일", () => {
     expect(sortReplacesText(edited)).toBe(true);
   });
 
-  it("올해 목표 적기는 새로고침해도 남고 줄이 있으면 언제나 평가 쓰기다", () => {
+  it("올해 목표 적기는 새로고침해도 남고 줄이 있으면 언제나 리뷰 쓰기다", () => {
     const only = (data: Data, kept: boolean) =>
       isGoalsOnly(data, defaultChoice(data, kept));
     expect(only(empty, false)).toBe(false);

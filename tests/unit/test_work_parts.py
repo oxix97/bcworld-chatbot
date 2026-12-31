@@ -223,3 +223,35 @@ def test_nothing_disappears(seed):
 
 def test_text_without_letters_has_no_parts():
     assert work_parts(" \n---\n") == []
+
+
+# 업무가 아닌 기록(#319)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- 7/10 연차", "- 7월 10일 연차", "- 7/17 팀 회식", "- 오후 반차", "- 8/3~8/5 여름휴가",
+        "- 7.10 연차 사용함", "• 병가", "- 7/10 휴가 다녀옴",
+    ],
+)  # fmt: skip
+def test_day_off_and_dinner_are_not_work(line):
+    [first, off] = work_parts(f"- 신청서 40건을 점검함\n{line}")
+    assert (first.is_work, off.is_work) == (True, False)
+
+
+def test_day_off_without_a_bullet_is_not_work():
+    parts = work_parts("신청서 40건을 점검함\n7월 10일 연차\n안내문을 고침")
+    assert [part.is_work for part in parts] == [True, False, True]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- 휴가 신청서 30건을 확인함", "- 연차 관리 양식을 새로 만듦", "- 팀 회식 장소 예약 절차를 정리함",
+        "- 7/10 연차 촉진 안내문 발송", "- 휴가자 업무 3건을 대신 처리함",
+    ],
+)  # fmt: skip
+def test_work_about_days_off_is_still_work(line):
+    [_, work] = work_parts(f"- 신청서 40건을 점검함\n{line}")
+    assert work.is_work

@@ -503,7 +503,7 @@ export function GoalsStep({
   onDraft: (changed: Partial<Drafts>) => void;
   send: Send;
   onWrite: () => void;
-  // 목표만 적다가 평가 쓰기로 바꿉니다.
+  // 목표만 적다가 리뷰 쓰기로 바꿉니다.
   onReview: () => void;
 }) {
   const [adding, add] = useState(false);
@@ -536,7 +536,7 @@ export function GoalsStep({
   const saved = data.review.reference ?? "";
   const reference = drafts.reference ?? saved;
   const opinionUnsent = secondReview && reference.trim() !== saved.trim();
-  // 목표만 적는 화면에 적어 둔 목표가 있어 평가 쓰기로 넘어갈 수 있습니다.
+  // 목표만 적는 화면에 적어 둔 목표가 있어 리뷰 쓰기로 넘어갈 수 있습니다.
   const canReview = goalsOnly && goals.length > 0;
   const goalsUnsent = Boolean(drafts.goals.trim() || editing);
   const hint = [
@@ -625,8 +625,15 @@ export function GoalsStep({
       {groups.ask.length > 0 && (
         <div className="goal-ask">
           <h2 className="goal-legend">
-            {goals.length ? "어느 목표인지 확인해 주세요" : "먼저 목표를 적어 주세요"}
+            {goals.length
+              ? "목표와 연결되지 않은 일입니다. 맞는 목표를 골라 주세요"
+              : "먼저 목표를 적어 주세요"}
           </h2>
+          {goals.length > 0 && (
+            <small className="goal-hint">
+              목표와 관계없는 일은 목표 외 업무를, 쓰지 않을 일은 쓰지 않음을 고르세요.
+            </small>
+          )}
           <Lines {...lineProps} lines={groups.ask} asking />
         </div>
       )}
@@ -834,7 +841,7 @@ export function GoalsStep({
             disabled={paused || goalsUnsent}
             onClick={onReview}
           >
-            이 목표로 평가 쓰기
+            이 목표로 리뷰 쓰기
           </button>
         )}
         <button

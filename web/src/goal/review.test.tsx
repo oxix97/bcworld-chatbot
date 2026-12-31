@@ -214,12 +214,12 @@ it("다시 확인할 까닭을 직접 고친 글과 바뀐 근거로 나눠 알�
 });
 
 // 9번
-it("처음에는 평가 쓰기가 골라져 있다", () => {
+it("처음에는 리뷰 쓰기가 골라져 있다", () => {
   expect(isGoalsOnly(samples.empty, defaultChoice(samples.empty))).toBe(false);
 });
-it("목표만 적는 화면에서 평가 쓰기로 넘어갈 수 있다", () => {
+it("목표만 적는 화면에서 리뷰 쓰기로 넘어갈 수 있다", () => {
   const only = { goalsOnly: true };
-  const button = (html: string) => html.match(/<button[^>]*>이 목표로 평가 쓰기/)?.[0];
+  const button = (html: string) => html.match(/<button[^>]*>이 목표로 리뷰 쓰기/)?.[0];
   expect(button(renderGoals(samples.goalsOnly, {}, only))).not.toContain("disabled");
   const unsent = renderGoals(samples.goalsOnly, { goals: "적던 목표" }, only);
   expect(button(unsent)).toContain("disabled");
@@ -295,7 +295,7 @@ it("분석이 실패한 카드도 적지 않고 끝낼 수 있다", () => {
   };
   expect(renderCard(entry(), over)).toContain("이번에는 적지 않기");
 });
-it("평가 쓰기로 넘어가기 전에 이어질 역할과 평가를 알린다", () => {
+it("리뷰 쓰기로 넘어가기 전에 이어질 역할과 평가를 알린다", () => {
   const note =
     "팀원의 셀프 평가로 이어집니다. 직책자이거나 하향 평가를 쓰려면 목표를 복사하고 새로 시작하세요.";
   expect(renderGoals(samples.goalsOnly, {}, { goalsOnly: true })).toContain(note);

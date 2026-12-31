@@ -74,7 +74,7 @@ it("글을 붙여넣는 곳에서도 외부 AI가 켜졌을 때만 전송을 안
   expect(render(live)).toContain("입력한 내용은 가상 AI에 전송됩니다.");
 });
 
-it("평가 쓰기에서는 줄마다 고치기가, 목표마다 한 일 더하기가 있다", () => {
+it("리뷰 쓰기에서는 줄마다 고치기가, 목표마다 한 일 더하기가 있다", () => {
   const html = render(samples.toCheck);
   for (const { text } of samples.toCheck.review.lines!)
     expect(html).toContain(`aria-label="한 일 고치기: ${text}"`);
@@ -95,7 +95,7 @@ it("목표마다 한 일 더하기의 이름이 다르다", () => {
 it("목표가 없으면 어느 목표인지 묻지 않고 목표부터 적으라고 한다", () => {
   const { review } = samples.toCheck;
   const html = render({ ...samples.toCheck, cards: {}, review: { ...review, goals: [] } });
-  expect(html).not.toContain("어느 목표인지 확인해 주세요");
+  expect(html).not.toContain("맞는 목표를 골라 주세요");
   expect(html).toContain("먼저 목표를 적어 주세요");
 });
 
@@ -106,4 +106,16 @@ it("목표가 다 찼으면 0개까지 적으라고 하지 않는다", () => {
   const html = render(data, { drafts: { goals: "적던 목표", work: "" } });
   expect(html).not.toContain("0개까지");
   expect(html).toContain("목표는 5개까지 적을 수 있습니다.");
+});
+
+it("목표와 연결되지 않은 일은 맞는 목표를 고르라고 한다", () => {
+  const html = render(samples.toCheck);
+  expect(html).toContain("목표와 연결되지 않은 일입니다. 맞는 목표를 골라 주세요");
+  expect(html).toContain(
+    "목표와 관계없는 일은 목표 외 업무를, 쓰지 않을 일은 쓰지 않음을 고르세요.",
+  );
+});
+
+it("목표만 적다가 넘어가는 버튼도 리뷰 쓰기다", () => {
+  expect(render(samples.goalsOnly, { goalsOnly: true })).toContain("이 목표로 리뷰 쓰기");
 });

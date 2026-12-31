@@ -37,6 +37,12 @@ def test_response_time_is_next_to_model_name():
     assert source.count("<ResponseTime />") == 1
 
 
+def test_response_time_is_on_every_step_of_the_new_screen():
+    source = re.sub(r"\s+", " ", (WEB / "goal" / "GoalApp.tsx").read_text(encoding="utf-8"))
+    assert '{data.provider !== "mock" && ( <div className="goal-time">' in source
+    assert source.count("<ResponseTime />") == 1
+
+
 def test_web_accepts_missing_provider_name():
     assert "provider: string;" in API
     assert "provider_name?: string;" in API
