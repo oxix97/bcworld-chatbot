@@ -739,16 +739,22 @@ def own_item(x: Experience, number: int, text: str, *, downward: bool = False) -
         sentence = safety.evaluator_voice(sentence)
     plain = _plain(text)
     mine = _own(plain, len(plain), len(plain), downward)
-    is_actual = bool(number) and number == x.short_number
-    # 실적을 읽은 줄의 수치는 앱 문장이 쓰므로 결과로 다시 쓰지 않습니다.
-    result = sentence if quantities(text) and not is_actual else ""
+    action = sentence
+    result = sentence if quantities(text) else ""
+    if number and number == x.short_number:
+        # 실적을 적은 문장만 결과입니다. 앱 문장과 겹치면 _card_line이 빼고, 앱 문장이 없으면 남습니다(#338).
+        actual = _cell(x.actual, x.unit)
+        result = (
+            _filtered(sentence, lambda s: any(_has(q, actual) for q in quantities(s))) or sentence
+        )
+        action = _filtered(sentence, lambda s: s not in result)
     return WorkItem(
         number=number,
-        action=sentence if mine and not is_actual else "",
+        action=action if mine else "",
         result=result,
         team_action="" if mine else sentence,
         achievement=result,
-        comment="" if result else sentence,
+        comment=action if action != result else "",
         unfinished=False,
     )
 
