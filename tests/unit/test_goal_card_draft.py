@@ -306,9 +306,30 @@ def test_team_goal_in_the_contribution():
 def test_own_words():
     x = training("신입 교육에 28명이 참여함", "강의 3회를 진행함", "교육 자료를 수정함", actual="28", short_number=1)
     first, second, third = (goal_items.own_words(x, n) for n in (1, 2, 3))
-    assert (first.comment, first.achievement, first.action) == ("신입 교육에 28명이 참여했습니다.", "", "")
+    assert (first.comment, first.achievement, first.action) == ("", "신입 교육에 28명이 참여했습니다.", "")
     assert (second.comment, second.achievement, second.result) == ("", "강의 3회를 진행했습니다.", "강의 3회를 진행했습니다.")
     assert (third.comment, third.achievement, third.action) == ("교육 자료를 수정했습니다.", "", "교육 자료를 수정했습니다.")
+
+
+@pytest.mark.parametrize(("line", "actual", "result", "rest"), [
+    # 실적이 아닌 수치를 적은 문장은 결과가 아니다
+    ("2.5시간에 마감을 끝냄. 전산 교체로 2주 동안 멈춤. 제가 점검표를 만듦", "2.5",
+     "2.5시간에 마감을 끝냈습니다.", "전산 교체로 2주 동안 멈췄습니다. 제가 점검표를 만들었습니다."),
+    # 앱이 수치를 읽지 못해도 실적을 적은 줄이다
+    ("월 마감을 두 시간 반에 끝냄", "2.5", "월 마감을 두 시간 반에 끝냈습니다.", ""),
+])  # fmt: skip
+def test_own_words_of_the_line_with_the_actual(line, actual, result, rest):
+    """앱 문장이 없을 때도 실적을 적은 문장은 주요 실적에 남는다(#338)."""
+    x = card(line, actual=actual, short_number=1)
+    own = goal_items.own_words(x, 1)
+    assert (own.achievement, own.comment, own.action) == (result, rest, rest)
+
+
+def test_other_lines_with_a_number_stay_whole():
+    line = "제가 자료 35종을 모아 제출함. 추가 요청 없이 감사가 끝났음"
+    own = goal_items.own_words(card("월 마감을 2.5시간에 끝냄", line, actual="2.5", short_number=1), 2)
+    whole = "제가 자료 35종을 모아 제출했습니다. 추가 요청 없이 감사가 끝났습니다."
+    assert (own.achievement, own.comment, own.action) == (whole, "", whole)
 
 
 def test_own_words_of_an_evaluator():

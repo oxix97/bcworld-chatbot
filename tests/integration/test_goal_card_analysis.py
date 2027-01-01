@@ -610,6 +610,49 @@ def test_blocked_line_falls_back_to_its_own_words():
     assert line_views(s) == [("included", [])] * 2 and judged(s) == ("2.5", True, "")
 
 
+FILES = {"text": "증빙 파일 80건 정비", "name": "증빙 파일 정비", "target": "80", "unit": "건"}
+FILES_MISSED = "목표 80건 이상 대비 실적은 62건으로 목표에 미치지 못했습니다."
+
+
+def own_words_card(of):
+    """AI가 목표 이야기를 써서 실적을 적은 줄이 사용자의 문장으로 바뀐 카드입니다(#338)."""
+    line = "증빙 파일 목표 80건 중 실제 62건만 정비해 미달함. 제가 자주 쓰는 파일부터 정비하도록 순서를 바꿈"
+    s, _ = cards([FILES], [[line]], answer(
+        item(1, "자주 쓰는 파일부터 정비하도록 순서를 바꿨습니다.", "증빙 파일 목표 80건 중 62건을 정비했습니다."),
+        actuals=[actual(1, "62", "건", "실제 62건", of=of)],
+    ))  # fmt: skip
+    s.run(FIRST, "analyze")
+    return s
+
+
+def test_result_is_shown_until_the_actual_is_confirmed():
+    """확인 전에는 앱 문장이 없어 적은 결과를 보여 주고, 확인하면 앱 문장이 대신한다."""
+    s = own_words_card(of="목표나 계획")
+    e = s.r.entries[FIRST]
+    assert judged(s) == ("62", True, "")
+    assert e.achievement == "증빙 파일 목표 80건 중 실제 62건만 정비해 미달했습니다."
+    assert e.body == "제가 자주 쓰는 파일부터 정비하도록 순서를 바꿨습니다."
+    s.run(FIRST, "actual", "62")
+    e = s.r.entries[FIRST]
+    assert e.achievement == FILES_MISSED
+    assert e.body == f"{FILES_MISSED} 제가 자주 쓰는 파일부터 정비하도록 순서를 바꿨습니다."
+
+
+def test_written_action_is_not_asked_again():
+    s = own_words_card(of="목표나 계획")
+    assert "순서를 바꿨습니다." in work(s, FIRST).action
+    assert "행동" not in work(s, FIRST).asked
+
+
+def test_result_comes_back_when_the_judgement_is_withdrawn():
+    """목표의 단위를 바꾸면 판정과 앱 문장이 사라진다."""
+    s = own_words_card(of="이룬 값")
+    assert s.r.entries[FIRST].achievement == FILES_MISSED
+    s.run(FIRST, "goals", goals=[s.r.goals[0].model_copy(update={"unit": "개"})])
+    assert outcome(work(s, FIRST)) == ""
+    assert "62건만 정비해" in s.r.entries[FIRST].achievement
+
+
 def test_line_replaced_by_the_app_sentence_is_included():
     s, sent = cards([TRAINING], [[MISSED_LINES[0]]], answer(
         item(1, achievement="신입 교육에 28명이 참여했습니다."), actuals=[actual(1, "28", "명", "28명")],
